@@ -23,10 +23,11 @@ pub(super) fn local_audio(files: impl Iterator<Item = (std::fs::File, String)>) 
     None
 }
 
-pub(super) fn load_track(api: &Api, t: &Track, quality: u8) -> Res<Audio> {
+pub(super) fn load_track(api: Option<&Api>, t: &Track, quality: u8) -> Res<Audio> {
     if let Some(audio) = crate::player::LOCAL_AUDIO.get().and_then(|open| local_audio(open(t))) {
         return Ok(audio);
     }
+    let api = api.ok_or("Локальная копия недоступна. Войди в аккаунт для прослушивания онлайн")?;
     let link = api.stream_url(&t.id, quality)?;
     if !link.expects_flac() {
         return open_track(api, t, link);
@@ -95,12 +96,14 @@ impl Engine {
     }
 
     pub(super) fn start_download(&mut self) {
-        let (Some(api), Some(t)) = (self.api.clone(), self.q.current.clone()) else { return };
+        let Some(t) = self.q.current.clone() else { return };
+        // После ошибки входа API может исчезнуть, но файлы на устройстве всё ещё доступны.
+        let api = self.api.clone();
         let gen = self.gen;
         let tx = self.tx.clone();
         let quality = crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed);
         thread::spawn(move || {
-            let res = load_track(&api, &t, quality);
+            let res = load_track(api.as_ref(), &t, quality);
             let _ = tx.send(Msg::Audio { gen, res });
         });
     }
@@ -130,7 +133,7 @@ impl Engine {
         if have || self.prefetching.as_ref().is_some_and(|key| key.matches(&next.id)) {
             return;
         }
-        let Some(api) = self.api.clone() else { return };
+        let api = self.api.clone();
         let next = next.clone();
         let key = PrefetchKey::current(&next.id);
         self.prefetch_request = self.prefetch_request.wrapping_add(1);
@@ -138,7 +141,7 @@ impl Engine {
         self.prefetching = Some(key.clone());
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let res = load_track(&api, &next, key.quality);
+            let res = load_track(api.as_ref(), &next, key.quality);
             let _ = tx.send(Msg::Prefetch { request, key, res });
         });
     }
@@ -208,7 +211,7 @@ impl Engine {
         if network && self.errors_in_row < 5 && !self.paused && self.api.is_some() {
             self.sh().loading = true;
             self.retry_audio = Some(Instant::now() + std::time::Duration::from_secs(1 << (self.errors_in_row - 1)));
-        } else if !network && self.errors_in_row < 5 && !self.paused {
+        } else if !network && self.errors_in_row < 5 && !self.paused && self.api.is_some() {
             self.q.current = None;
             self.stop_audio();
             self.play_from_queue();

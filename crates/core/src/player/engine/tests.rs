@@ -93,13 +93,28 @@ fn excellent_quality_opens_flac_and_falls_back_to_playable_mp3() {
             }
         });
         let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
-        let (_, mut decoder, label) = load_track(&api, &track, 0).unwrap();
+        let (_, mut decoder, label) = load_track(Some(&api), &track, 0).unwrap();
         assert_eq!(label, expected);
         assert!(decoder.next().is_some());
         let requests = worker.join().unwrap();
         assert!(requests[0].contains("quality=lossless"));
         assert_eq!(requests.iter().any(|p| p.contains("download-info")), expected == "MP3");
     }
+}
+
+#[test]
+fn failed_login_still_completes_local_lookup() {
+    let (tx, rx) = mpsc::channel();
+    let mut engine = Engine::new(tx, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    engine.q.current = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"}));
+    engine.paused = false;
+    engine.start_current();
+    assert!(engine.sh().loading);
+    let msg = rx.recv_timeout(Duration::from_secs(3)).expect("нет результата поиска локальной копии");
+    engine.handle(msg);
+    assert!(!engine.sh().loading);
+    assert!(engine.paused);
+    assert!(engine.sh().error.as_ref().unwrap().0.contains("Локальная копия"));
 }
 
 #[test]
