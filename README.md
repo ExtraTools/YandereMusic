@@ -1,0 +1,40 @@
+# YandereMusic · Архив
+
+[**Последняя версия**](https://github.com/ExtraTools/YandereMusic/releases/latest)  ·  [История изменений](https://github.com/ExtraTools/YandereMusic/blob/main/CHANGELOG.md)  ·  [SHA-256](SHA256SUMS)  ·  [Код приложения](https://github.com/ExtraTools/YandereMusic/tree/main)
+
+| Версия | Android · ARM64 | Патч | Исходники |
+|:--|:--|:--|:--|
+| [**1.7.1**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.7-build9) | [APK · 13,1 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.7-build9/Music-1.7-build9-arm64.apk) | [с 1.7](https://github.com/ExtraTools/YandereMusic/releases/download/v1.7-build9/Music-1.7-to-1.7-arm64.ympatch) | [ZIP](sources/YandereMusic-1.7.1-build9-source.zip) |
+| [**1.7**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.7-build8) | [APK · 13,0 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.7-build8/Music-1.7-build8-arm64.apk) | [с 1.6](https://github.com/ExtraTools/YandereMusic/releases/download/v1.7-build8/Music-1.6-to-1.7-arm64.ympatch) | [ZIP](sources/YandereMusic-1.7-build8-source.zip) |
+| [**1.6**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.6-build7) | [APK · 12,9 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.6-build7/Music-1.6-build7-arm64.apk) | [с 1.5](https://github.com/ExtraTools/YandereMusic/releases/download/v1.6-build7/Music-1.5-to-1.6-arm64.ympatch) | [ZIP](sources/YandereMusic-1.6-build7-source.zip) |
+| [**1.5**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.5-build6) | [APK · 12,9 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.5-build6/Music-1.5-build6-arm64.apk) | [с 1.4](https://github.com/ExtraTools/YandereMusic/releases/download/v1.5-build6/Music-1.4-to-1.5-arm64.ympatch) | [ZIP](sources/YandereMusic-1.5-build6-source.zip) |
+| [**1.4**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.4-build5) | [APK · 12,7 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.4-build5/Music-1.4-build5-arm64.apk) | [с 1.3](https://github.com/ExtraTools/YandereMusic/releases/download/v1.4-build5/Music-1.3-to-1.4-arm64.ympatch) | [ZIP](sources/YandereMusic-1.4-build5-source.zip) |
+| [**1.3**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.3-build4) | [APK · 12,6 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.3-build4/Music-1.3-build4-arm64.apk) | — | [ZIP](sources/YandereMusic-1.3-build4-source.zip) |
+| [**1.2**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.2-build3) | [APK · 12,5 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.2-build3/Music-1.2-build3-arm64.apk) | — | [Git](https://github.com/ExtraTools/YandereMusic/tree/v1.2-build3) |
+| [**1.1**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.1-build2) | [Тестовый APK · 12,5 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.1-build2/Music-1.1-build2-arm64-DEBUG.apk) | — | [Git](https://github.com/ExtraTools/YandereMusic/tree/v1.1-build2) |
+| [**1.0**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.0-build1) | [Архивный APK · 12,4 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.0-build1/YandexMusic-1.0-build1-arm64.apk) | — | [Git](https://github.com/ExtraTools/YandereMusic/tree/v1.0-build1) |
+
+## Установка
+
+- **С 1.2** действует постоянная подпись. При переходе через несколько версий скачай полный APK.
+- **1.0, 1.1 и тестовая 1.2** требуют переустановки. Сохрани музыку заранее. Вход и настройки сбросятся.
+- **1.7.1** опубликована с короткими именами файлов для клиента 1.7. В папках [apk](apk) и [patches](patches) имена полные, содержимое и SHA-256 совпадают.
+
+<a id="patch"></a>
+
+## Патчи
+
+Каждый патч подходит только для указанной исходной версии. Начиная с 1.4 файл можно открыть в настройках приложения. При обновлении с 1.3 на телефоне используй полный APK.
+
+<details>
+<summary>Применить патч на компьютере с Java 17+</summary>
+
+Скачай [утилиту JAR](tools) для нужной пары версий, исходный APK и патч. Возьми SHA-256 целевого APK из [списка](SHA256SUMS). Для перехода с 1.3 на 1.4 выполни в каталоге со скачанными файлами следующую команду.
+
+```bash
+java -jar Music-1.3-to-1.4.jar Music-1.3-build4-arm64.apk Music-1.3-to-1.4-arm64.ympatch 3677a3ee01f958d616753e0b291e06c3ee6e50a2867e7443ae71db5a0e2b4f5b Music-1.4-build5-arm64.apk
+```
+
+</details>
+
+[Лицензия GPL-3.0-only](LICENSE) · [Авторы и права на ресурсы](https://github.com/ExtraTools/YandereMusic/blob/main/docs/CREDITS.md)
