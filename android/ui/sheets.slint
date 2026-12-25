@@ -1,6 +1,6 @@
 // Шторки плеера на светлом фоне: меню трека, настройки звука, таймер сна.
 
-import { Now, Sheet, Cover, QualityOption, DeviceIcon, T } from "common.slint";
+import { Now, Sheet, Cover, Toggle, AudioQualityList, DeviceIcon, T } from "common.slint";
 import { Pages } from "pages.slint";
 
 component MenuItem inherits Rectangle {
@@ -9,21 +9,24 @@ component MenuItem inherits Rectangle {
     in property <bool> grey;
     callback clicked();
     height: 48px;
+    background: tap.pressed ? T.pressed : transparent;
     Image {
         x: 22.4px;
         width: 24px;
         height: 24px;
         source: root.icon;
-        colorize: root.grey ? T.fg.with-alpha(0.55) : T.fg.with-alpha(0.90);
+        colorize: root.grey ? T.secondary : T.fg.with-alpha(0.90);
     }
     Text {
         x: 60px;
+        width: parent.width - 76px;
+        overflow: elide;
         text: root.text;
-        color: root.grey ? T.fg.with-alpha(0.55) : T.fg.with-alpha(0.90);
+        color: root.grey ? T.secondary : T.fg.with-alpha(0.90);
         font-size: 17px;
         vertical-alignment: center;
     }
-    TouchArea {
+    tap := TouchArea {
         clicked => { root.clicked(); }
     }
 }
@@ -41,7 +44,7 @@ component RoundItem inherits Rectangle {
         width: 64px;
         height: 64px;
         border-radius: 32px;
-        background: T.fg.with-alpha(0.06);
+        background: tap.pressed ? T.pressed : T.card;
         Image {
             width: 28px;
             height: 28px;
@@ -54,10 +57,11 @@ component RoundItem inherits Rectangle {
         width: parent.width;
         text: root.text;
         color: T.fg.with-alpha(0.90);
-        font-size: 15px;
+        font-size: 14px;
+        wrap: word-wrap;
         horizontal-alignment: center;
     }
-    TouchArea {
+    tap := TouchArea {
         clicked => { root.clicked(); }
     }
 }
@@ -76,9 +80,9 @@ export component TrackSheet inherits Sheet {
         source: Pages.menu-track.cover;
     }
     Text {
-        x: 108px;
+        x: Now.artwork ? 108px : T.gutter;
         y: 55px;
-        width: parent.width - 124px;
+        width: parent.width - self.x - T.gutter;
         text: Pages.menu-track.title;
         color: T.fg;
         font-size: 22px;
@@ -86,11 +90,11 @@ export component TrackSheet inherits Sheet {
         overflow: elide;
     }
     Text {
-        x: 108px;
+        x: Now.artwork ? 108px : T.gutter;
         y: 84px;
-        width: parent.width - 124px;
+        width: parent.width - self.x - T.gutter;
         text: Pages.menu-track.subtitle;
-        color: T.fg.with-alpha(0.55);
+        color: T.secondary;
         font-size: 15px;
         overflow: elide;
     }
@@ -257,7 +261,7 @@ export component PickSheet inherits Sheet {
         x: 16px;
         y: 84px;
         text: "Нет плейлистов";
-        color: T.fg.with-alpha(0.55);
+        color: T.secondary;
         font-size: 16px;
     }
     for row[i] in Now.playlists: Rectangle {
@@ -286,7 +290,7 @@ export component PickSheet inherits Sheet {
             y: 40px;
             width: parent.width - 100px;
             text: row.subtitle;
-            color: T.fg.with-alpha(0.55);
+            color: T.secondary;
             font-size: 14px;
             overflow: elide;
         }
@@ -326,7 +330,7 @@ export component AboutSheet inherits Sheet {
         y: 94px;
         width: parent.width - 32px;
         text: Pages.about-artists;
-        color: T.fg.with-alpha(0.55);
+        color: T.secondary;
         font-size: 15px;
         overflow: elide;
     }
@@ -335,7 +339,7 @@ export component AboutSheet inherits Sheet {
         y: 134px;
         width: parent.width - 32px;
         text: Pages.about-status;
-        color: T.fg.with-alpha(0.55);
+        color: T.secondary;
         font-size: 15px;
     }
     for role[i] in Pages.about-roles: Rectangle {
@@ -346,7 +350,7 @@ export component AboutSheet inherits Sheet {
             y: 8px;
             width: parent.width - 32px;
             text: role;
-            color: T.fg.with-alpha(0.55);
+            color: T.secondary;
             font-size: 13px;
             overflow: elide;
         }
@@ -409,9 +413,9 @@ export component MenuSheet inherits Sheet {
         source: Now.cover;
     }
     Text {
-        x: 108px;
+        x: Now.artwork ? 108px : T.gutter;
         y: 55px;
-        width: parent.width - 124px;
+        width: parent.width - self.x - T.gutter;
         text: Now.title;
         color: T.fg;
         font-size: 22px;
@@ -419,10 +423,10 @@ export component MenuSheet inherits Sheet {
         overflow: elide;
     }
     Text {
-        x: 108px;
+        x: Now.artwork ? 108px : T.gutter;
         y: 84px;
         text: Now.duration-text;
-        color: T.fg.with-alpha(0.55);
+        color: T.secondary;
         font-size: 15px;
     }
     Cover {
@@ -435,9 +439,9 @@ export component MenuSheet inherits Sheet {
         source: Now.avatar;
     }
     Text {
-        x: 60px;
+        x: Now.artwork ? 60px : T.gutter;
         y: 141px;
-        width: parent.width - 76px;
+        width: parent.width - self.x - T.gutter;
         text: Now.artists;
         color: T.fg.with-alpha(0.90);
         font-size: 17px;
@@ -638,52 +642,22 @@ export component SortSheet inherits Sheet {
 }
 
 export component QualitySheet inherits Sheet {
-    panel-height: 470px;
+    panel-height: options.y + options.height + 20px;
     Text {
-        y: 38px;
+        y: 30px;
         width: parent.width;
-        text: "Настройки звука";
+        text: "Качество звука";
         color: T.fg;
-        font-family: "YS Music Headline";
+        font-family: T.display-font;
         font-weight: 700;
-        font-size: 22px;
+        font-size: T.heading;
         horizontal-alignment: center;
     }
-    QualityOption {
-        y: 94px;
-        height: 88px;
-        width: parent.width;
-        title: "Автоматическое";
-        text: "Лучший доступный MP3. Если его нет, используется другой доступный формат";
-        checked: Now.quality == 0;
-        clicked => { Now.set-quality(0); }
-    }
-    QualityOption {
-        y: 182.2px;
-        height: 103px;
-        width: parent.width;
-        title: "Превосходное";
-        text: "Музыка в lossless и других высококачественных форматах — для безлимитного интернета и хорошей акустики";
-        checked: Now.quality == 1;
-        clicked => { Now.set-quality(1); }
-    }
-    QualityOption {
-        y: 285.4px;
-        height: 88px;
-        width: parent.width;
-        title: "Оптимальное";
-        text: "Сбалансированный звук для большинства устройств, со средним расходом трафика";
-        checked: Now.quality == 2;
-        clicked => { Now.set-quality(2); }
-    }
-    QualityOption {
-        y: 373.4px;
-        height: 70px;
-        width: parent.width;
-        title: "Экономичное";
-        text: "Для медленного интернета, с минимальным расходом трафика";
-        checked: Now.quality == 3;
-        clicked => { Now.set-quality(3); }
+    options := AudioQualityList {
+        x: 12px;
+        y: 78px;
+        width: parent.width - 24px;
+        height: self.preferred-height;
     }
 }
 
@@ -713,7 +687,7 @@ component DeviceItem inherits Rectangle {
         y: 34px;
         width: max(0px, parent.width - 96px);
         text: root.subtitle;
-        color: T.fg.with-alpha(0.55);
+        color: T.secondary;
         font-size: 13px;
         overflow: elide;
     }
@@ -782,7 +756,7 @@ export component DevicesSheet inherits Sheet {
         y: 158px;
         width: parent.width - 40px;
         text: Now.devices-loading ? "Ищем устройства…" : Now.devices-hint;
-        color: T.fg.with-alpha(0.55);
+        color: T.secondary;
         font-size: 14px;
         wrap: word-wrap;
         horizontal-alignment: center;
@@ -793,9 +767,9 @@ export component TimerSheet inherits Sheet {
     in-out property <int> minutes: 30;
     in-out property <bool> end-of-track;
     // Центр циферблата и радиусы кольца и подписей.
-    property <length> cx: self.width / 2;
+    property <length> cx: min(self.width, 520px) / 2;
     property <length> cy: 325.8px;
-    property <length> r: 132px;
+    property <length> r: min(132px, root.cx - 50px);
     property <int> max-minutes: 240;
     property <int> rem: root.minutes - Math.floor(root.minutes / 60) * 60;
     property <float> turn: (root.minutes > 0 && root.rem == 0 ? 59.99 : root.rem) / 60;
@@ -820,40 +794,28 @@ export component TimerSheet inherits Sheet {
         horizontal-alignment: center;
     }
     Text {
-        x: 20.4px;
-        y: 116.9px;
+        x: T.gutter;
+        y: 100px;
+        width: parent.width - 96px;
+        height: 48px;
+        vertical-alignment: center;
+        wrap: word-wrap;
         text: "Конец трека или выпуска";
-        color: T.fg.with-alpha(0.90);
+        color: T.fg;
         font-size: 16px;
     }
-    Rectangle {
-        x: parent.width - 54px;
-        y: 117px;
-        width: 34px;
-        height: 24px;
-        Rectangle {
-            y: 5px;
-            height: 14px;
-            border-radius: 7px;
-            background: root.end-of-track ? T.fg.with-alpha(0.70) : T.fg.with-alpha(0.30);
-        }
-        Rectangle {
-            x: root.end-of-track ? parent.width - self.width : 0;
-            animate x { duration: 150ms; }
-            width: 22px;
-            height: 22px;
-            y: 1px;
-            border-radius: 11px;
-            background: #fff;
-            drop-shadow-blur: 3px;
-            drop-shadow-color: #0000004d;
-        }
-        TouchArea {
-            clicked => { root.end-of-track = !root.end-of-track; }
-        }
+    Toggle {
+        x: parent.width - self.width - T.gutter;
+        y: 110px;
+        on: root.end-of-track;
+    }
+    TouchArea {
+        y: 100px;
+        height: 48px;
+        clicked => { root.end-of-track = !root.end-of-track; }
     }
 
-    // Циферблат: серое кольцо, чёрная дуга от нуля до выбранных минут, кружок на конце.
+    // Циферблат: серое кольцо, цветная дуга от нуля до выбранных минут, кружок на конце.
     Path {
         x: root.cx - root.r;
         y: root.cy - root.r;
@@ -861,7 +823,7 @@ export component TimerSheet inherits Sheet {
         height: 2 * root.r;
         viewbox-width: 2 * root.r / 1px;
         viewbox-height: 2 * root.r / 1px;
-        stroke: root.minutes >= 60 ? #1a1a1a4d : T.fg.with-alpha(0.08);
+        stroke: T.fg.with-alpha(root.minutes >= 60 ? 0.30 : 0.10);
         stroke-width: 3px;
         commands: "M " + (root.r / 1px) + " 1.5 A " + (root.r / 1px - 1.5) + " " + (root.r / 1px - 1.5) + " 0 1 1 " + (root.r / 1px - 0.01) + " 1.5";
         opacity: root.end-of-track ? 0.4 : 1;
@@ -873,7 +835,7 @@ export component TimerSheet inherits Sheet {
         height: 2 * root.r;
         viewbox-width: 2 * root.r / 1px;
         viewbox-height: 2 * root.r / 1px;
-        stroke: #1a1a1a;
+        stroke: T.mark;
         stroke-width: 3px;
         commands: "M " + (root.r / 1px) + " 1.5 A " + (root.r / 1px - 1.5) + " " + (root.r / 1px - 1.5) + " 0 " + (root.turn > 0.5 ? 1 : 0) + " 1 " + (root.r / 1px + (root.r / 1px - 1.5) * Math.sin(root.turn * 360deg)) + " " + (root.r / 1px - (root.r / 1px - 1.5) * Math.cos(root.turn * 360deg));
         opacity: root.end-of-track ? 0.4 : 1;
@@ -884,16 +846,16 @@ export component TimerSheet inherits Sheet {
         width: 19px;
         height: 19px;
         border-radius: 9.5px;
-        background: #1a1a1a;
+        background: T.mark;
         opacity: root.end-of-track ? 0.4 : 1;
     }
     for i in 12: Text {
-        x: root.cx + 160px * Math.sin(i * 30deg) - 20px;
-        y: root.cy - 160px * Math.cos(i * 30deg) - 12px;
+        x: root.cx + (root.r + 26px) * Math.sin(i * 30deg) - 20px;
+        y: root.cy - (root.r + 26px) * Math.cos(i * 30deg) - 12px;
         width: 40px;
         height: 24px;
         text: i * 5;
-        color: T.fg.with-alpha(0.55);
+        color: T.secondary;
         font-size: 17px;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -979,7 +941,7 @@ export component TimerSheet inherits Sheet {
         width: 253px;
         height: 47px;
         border-radius: 23.5px;
-        background: go.pressed ? #f0d400 : #ffe100;
+        background: go.pressed ? T.accent-down : T.accent;
         Text {
             text: Now.timer-on ? "Остановить" : "Запустить";
             color: #000;

@@ -270,8 +270,6 @@ struct St {
     cache: PageCache,
     credits_seq: u64,
     search_timer: slint::Timer,
-    /// Номер запроса поиска: устаревшие ответы не показываются.
-    search_seq: u64,
     menu_track: Option<Track>,
 }
 
@@ -312,13 +310,22 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
             cache: PageCache::default(),
             credits_seq: 0,
             search_timer: slint::Timer::default(),
-            search_seq: 0,
             menu_track: None,
         })
     });
     ui.on_tab_clicked(tab);
     let p = ui.global::<Pages>();
     p.on_back(back);
+    p.on_retry(|| {
+        with(|s| {
+            if let Some(entry) = s.stack.last_mut().filter(|e| !e.error.is_empty()) {
+                entry.error.clear();
+                let (id, key) = (entry.id, entry.key.clone());
+                s.show();
+                s.fetch_page(id, key);
+            }
+        });
+    });
     p.on_open_search(|| push(Key::Search));
     p.on_card(|b, i| {
         let (b, first) = part(b);
@@ -463,6 +470,10 @@ impl St {
         {
             return;
         }
+        self.fetch_page(id, key);
+    }
+
+    fn fetch_page(&self, id: u64, key: Key) {
         let (api, uid) = (self.api.clone(), now::uid());
         crate::Session::spawn(move |session| {
             let res = fetch(&api, &uid, &key);
@@ -488,7 +499,7 @@ impl St {
             Err(err) => {
                 log(format!("страница {key:?}: {err}"));
                 if e.data.is_none() {
-                    e.error = format!("Не удалось загрузить: {err}");
+                    e.error = "Не удалось загрузить страницу".into();
                 }
             }
         }
@@ -1055,17 +1066,26 @@ fn action(b: usize, n: i32) {
 
 fn search_edited(text: String, delay: Duration) {
     with(|s| {
-        s.search_seq += 1;
-        let seq = s.search_seq;
+        let Some(entry) = s.stack.last_mut().filter(|e| e.key == Key::Search) else { return };
+        // Выдача и начальные подсказки приходят независимо. Меняем id, чтобы
+        // ответ от предыдущего запроса не заменял текущую страницу.
+        s.serial += 1;
+        entry.id = s.serial;
+        let id = entry.id;
+        entry.error.clear();
+        entry.data = None;
+        entry.scroll = 0.0;
         let text = text.trim().to_string();
         if text.is_empty() {
             s.search_timer.stop();
-            if let Some(e) = s.stack.last_mut().filter(|e| e.key == Key::Search) {
-                e.data = s.cache.get(&Key::Search).cloned();
-                s.show();
+            entry.data = s.cache.get(&Key::Search).cloned();
+            if entry.data.is_none() {
+                s.fetch_page(id, Key::Search);
             }
+            s.show();
             return;
         }
+        s.show();
         let api = s.api.clone();
         let run = move || {
             let (api, text) = (api.clone(), text.clone());
@@ -1073,16 +1093,14 @@ fn search_edited(text: String, delay: Duration) {
                 let res = fetch(&api, "", &Key::Results(text));
                 session.post(move || {
                     with(|s| {
-                        if s.search_seq != seq {
-                            return;
-                        }
-                        let Some(e) = s.stack.last_mut().filter(|e| e.key == Key::Search) else { return };
+                        let Some(e) = s.stack.iter_mut().find(|e| e.id == id) else { return };
                         match res {
                             Ok(d) => e.data = Some(d),
-                            Err(err) => e.error = format!("Поиск не удался: {err}"),
+                            Err(_) => e.error = "Не удалось выполнить поиск".into(),
                         }
-                        e.scroll = 0.0;
-                        s.show();
+                        if s.top().is_some_and(|e| e.id == id) {
+                            s.show();
+                        }
                     });
                 });
             });

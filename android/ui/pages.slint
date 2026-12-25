@@ -80,6 +80,7 @@ export global Pages {
     // Кнопки шапок: блок и номер кнопки.
     callback action(int, int);
     callback back();
+    callback retry();
     callback open-search();
     callback search-edited(string);
     callback search-submit(string);
@@ -149,6 +150,8 @@ export global K {
     out property <int> empty: 24;
     out property <int> heading: 25;
     out property <int> album-head: 26;
+    out property <length> album-height: Now.artwork ? 532px : 284px;
+    out property <length> list-height: Now.artwork ? 436px : 188px;
     out property <int> numbered: 27;
     out property <int> releases: 28;
 }
@@ -207,7 +210,7 @@ component CardsRow inherits Flickable {
             y: 0;
             width: root.size;
             height: root.size;
-            radius: c.round || root.round ? root.size / 2 : 8px;
+            radius: c.round || root.round ? root.size / 2 : 14px;
             visible: Now.artwork;
             source: c.cover;
         }
@@ -225,7 +228,7 @@ component CardsRow inherits Flickable {
             y: root.size + 28px;
             width: root.size;
             text: c.subtitle;
-            color: T.fg.with-alpha(0.50);
+            color: T.secondary;
             font-size: 13px;
             overflow: elide;
             horizontal-alignment: (root.center || c.round) ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
@@ -244,7 +247,7 @@ component TrackLine inherits Rectangle {
     callback menu();
     height: 76px;
     property <bool> current: root.item.id != "" && root.item.id == Now.track-id;
-    background: self.current ? T.card : transparent;
+    background: tap.pressed ? T.pressed : self.current ? T.selected : transparent;
     // Место трека в альбоме, у играющего вместо него точка.
     if root.item.pos != "" && !(root.plain && root.current): Text {
         x: root.plain ? 16px : 8px;
@@ -262,9 +265,10 @@ component TrackLine inherits Rectangle {
         width: 12px;
         height: 12px;
         source: root.icons.best;
-        colorize: T.fg.with-alpha(0.50);
+        colorize: T.secondary;
     }
     property <length> left: root.plain ? -12px : root.item.pos != "" ? 36px : 16px;
+    property <length> text-left: root.plain || Now.artwork ? root.left + 64px : (root.item.pos != "" ? 44px : 20px);
     if !root.plain: Cover {
         x: root.left;
         y: 12px;
@@ -274,17 +278,17 @@ component TrackLine inherits Rectangle {
         source: root.item.cover;
     }
     if root.current: Rectangle {
-        x: root.plain ? 28px : root.left + 22px;
+        x: root.plain ? 28px : Now.artwork ? root.left + 22px : 5px;
         y: 34px;
         width: 8px;
         height: 8px;
         border-radius: 4px;
-        background: #ffdb4d;
+        background: T.mark;
     }
     HorizontalLayout {
-        x: root.left + 64px;
+        x: root.text-left;
         y: root.item.subtitle == "" ? 27px : 16px;
-        width: root.width - root.left - 64px - 48px;
+        width: root.width - self.x - 52px;
         height: 22px;
         spacing: 4px;
         alignment: start;
@@ -300,19 +304,19 @@ component TrackLine inherits Rectangle {
             width: 16px;
             height: 16px;
             source: root.icons.explicit;
-            colorize: T.fg.with-alpha(0.50);
+            colorize: T.secondary;
         }
     }
     Text {
-        x: root.left + 64px;
+        x: root.text-left;
         y: 40px;
-        width: root.width - root.left - 64px - 48px;
+        width: root.width - self.x - 52px;
         text: root.item.subtitle;
-        color: T.fg.with-alpha(0.50);
+        color: T.secondary;
         font-size: 14px;
         overflow: elide;
     }
-    TouchArea {
+    tap := TouchArea {
         clicked => { root.clicked(); }
     }
     Rectangle {
@@ -395,7 +399,7 @@ component ArtistHead inherits Rectangle {
         color: #fff;
         font-family: "YS Music Headline";
         font-weight: 900;
-        font-size: 40px;
+        font-size: min(40px, root.width / 9);
         horizontal-alignment: center;
         overflow: elide;
     }
@@ -413,6 +417,8 @@ component ArtistHead inherits Rectangle {
         }
         Text {
             text: root.block.subtitle;
+            max-width: root.width - 60px;
+            overflow: elide;
             color: #fff;
             font-size: 15px;
             font-weight: 500;
@@ -424,26 +430,30 @@ component ArtistHead inherits Rectangle {
         alignment: center;
         spacing: 4px;
         RoundButton {
+            width: min(96px, (root.width - 16px) / 4);
             icon: root.block.liked ? root.icons.liked : root.icons.like;
-            tint: root.block.liked ? #ff0 : #fff;
+            tint: root.block.liked ? T.accent : #fff;
             label: root.block.text;
             clicked => { root.action(0); }
         }
         RoundButton {
+            width: min(96px, (root.width - 16px) / 4);
             icon: root.icons.trailer;
             label: "Трейлер";
             clicked => { root.action(1); }
         }
         RoundButton {
+            width: min(96px, (root.width - 16px) / 4);
             icon: Pages.here && Now.playing ? root.icons.pause : root.icons.play;
-            fill: #ff0;
+            fill: T.accent;
             tint: #000;
             label: Pages.here && Now.playing ? "Пауза" : "Слушать";
             clicked => { root.action(2); }
         }
         RoundButton {
+            width: min(96px, (root.width - 16px) / 4);
             icon: root.icons.dislike;
-            tint: root.block.disliked ? #ff0 : #fff;
+            tint: root.block.disliked ? T.accent : #fff;
             label: "Не нравится";
             clicked => { root.action(3); }
         }
@@ -455,15 +465,15 @@ component AlbumHead inherits Rectangle {
     in property <PBlock> block;
     in property <Icons> icons;
     callback action(int);
-    height: 532px;
+    height: K.album-height;
     background: root.block.bg;
-    TouchArea {
+    if Now.artwork: TouchArea {
         x: (root.width - 238px) / 2;
         y: 96px;
         width: 238px;
         height: 238px;
         Cover {
-            radius: 8px;
+            radius: T.radius;
             visible: Now.artwork;
             source: root.block.image;
         }
@@ -471,7 +481,7 @@ component AlbumHead inherits Rectangle {
     }
     Text {
         x: 16px;
-        y: 344px;
+        y: root.height - 188px;
         width: root.width - 32px;
         text: root.block.title;
         color: #fffbe6;
@@ -482,11 +492,11 @@ component AlbumHead inherits Rectangle {
         overflow: elide;
     }
     HorizontalLayout {
-        y: 388px;
+        y: root.height - 144px;
         height: 24px;
         alignment: center;
         spacing: 8px;
-        if root.block.cards.length > 0: Cover {
+        if Now.artwork && root.block.cards.length > 0: Cover {
             width: 24px;
             height: 24px;
             radius: 12px;
@@ -495,6 +505,8 @@ component AlbumHead inherits Rectangle {
         }
         Text {
             text: root.block.subtitle;
+            max-width: root.width - 72px;
+            overflow: elide;
             color: #fffbe6;
             font-size: 16px;
             font-weight: 500;
@@ -503,16 +515,16 @@ component AlbumHead inherits Rectangle {
     }
     TouchArea {
         x: 40px;
-        y: 384px;
+        y: root.height - 148px;
         width: root.width - 80px;
         height: 32px;
         clicked => { root.action(5); }
     }
     HorizontalLayout {
-        y: 428px;
+        y: root.height - 104px;
         height: 100px;
         alignment: center;
-        spacing: 16px;
+        spacing: min(16px, max(0px, (root.width - 288px) / 3));
         RoundButton {
             icon: root.icons.download;
             fill: #ffffff33;
@@ -524,14 +536,14 @@ component AlbumHead inherits Rectangle {
         RoundButton {
             icon: root.block.liked ? root.icons.liked : root.icons.like;
             fill: #ffffff33;
-            tint: #fffbe6;
+            tint: root.block.liked ? T.accent : #fffbe6;
             label-color: #fffbe6;
             label: root.block.text;
             clicked => { root.action(0); }
         }
         RoundButton {
             icon: Pages.here && Now.playing ? root.icons.pause : root.icons.play;
-            fill: #ff0;
+            fill: T.accent;
             tint: #000;
             label-color: #fffbe6;
             label: Pages.here && Now.playing ? "Пауза" : "Слушать";
@@ -545,19 +557,19 @@ component ListHead inherits Rectangle {
     in property <PBlock> block;
     in property <Icons> icons;
     callback action(int);
-    height: 436px;
+    height: K.list-height;
     Cover {
         x: (root.width - 240px) / 2;
         y: 8px;
         width: 240px;
         height: 240px;
-        radius: 12px;
+        radius: T.radius;
         visible: Now.artwork;
         source: root.block.image;
     }
     Text {
         x: 16px;
-        y: 264px;
+        y: root.height - 172px;
         width: root.width - 32px;
         text: root.block.title;
         color: T.fg;
@@ -571,16 +583,16 @@ component ListHead inherits Rectangle {
     }
     Text {
         x: 16px;
-        y: 298px;
+        y: root.height - 138px;
         width: root.width - 32px;
         text: root.block.subtitle;
-        color: T.fg.with-alpha(0.50);
+        color: T.secondary;
         font-size: 15px;
         horizontal-alignment: center;
         overflow: elide;
     }
     HorizontalLayout {
-        y: 326px;
+        y: root.height - 110px;
         height: 100px;
         alignment: center;
         spacing: 8px;
@@ -589,7 +601,7 @@ component ListHead inherits Rectangle {
             icon: root.icons.download;
             fill: T.card;
             tint: T.fg;
-            label-color: T.fg.with-alpha(0.50);
+            label-color: T.secondary;
             label: "Скачать";
             clicked => { root.action(6); }
         }
@@ -597,17 +609,17 @@ component ListHead inherits Rectangle {
             width: min(96px, (root.width - 32px) / 4);
             icon: root.block.liked ? root.icons.liked : root.icons.like;
             fill: T.card;
-            tint: root.block.liked ? #f5c400 : T.fg;
-            label-color: T.fg.with-alpha(0.50);
+            tint: root.block.liked ? T.mark : T.fg;
+            label-color: T.secondary;
             label: root.block.text;
             clicked => { root.action(0); }
         }
         RoundButton {
             width: min(96px, (root.width - 32px) / 4);
             icon: Pages.here && Now.playing ? root.icons.pause : root.icons.play;
-            fill: #ff0;
+            fill: T.accent;
             tint: #000;
-            label-color: T.fg.with-alpha(0.50);
+            label-color: T.secondary;
             label: Pages.here && Now.playing ? "Пауза" : "Слушать";
             clicked => { root.action(2); }
         }
@@ -616,7 +628,7 @@ component ListHead inherits Rectangle {
             icon: root.icons.share;
             fill: T.card;
             tint: T.fg;
-            label-color: T.fg.with-alpha(0.50);
+            label-color: T.secondary;
             label: "Поделиться";
             clicked => { root.action(3); }
         }
@@ -628,7 +640,9 @@ component Chips inherits Flickable {
     in property <int> chip;
     callback clicked(int);
     height: 52px;
-    HorizontalLayout {
+    content-width: row.preferred-width + 32px;
+    row := HorizontalLayout {
+        width: self.preferred-width;
         x: 16px;
         y: 6px;
         height: 40px;
@@ -636,15 +650,13 @@ component Chips inherits Flickable {
         alignment: start;
         for c[i] in root.chips: Rectangle {
             border-radius: 20px;
-            background: i == root.chip ? T.bg : T.card;
-            border-width: i == root.chip ? 2px : 0;
-            border-color: T.fg;
+            background: i == root.chip ? T.strong : T.card;
             HorizontalLayout {
                 padding-left: 18px;
                 padding-right: 18px;
                 Text {
                     text: c;
-                    color: T.fg;
+                    color: i == root.chip ? T.bg : T.fg;
                     font-size: 15px;
                     font-weight: 500;
                     vertical-alignment: center;
@@ -692,7 +704,7 @@ component Grid inherits Rectangle {
             y: root.cell + 28px;
             width: root.cell;
             text: c.subtitle;
-            color: T.fg.with-alpha(0.50);
+            color: T.secondary;
             font-size: 13px;
             overflow: elide;
         }
@@ -729,7 +741,7 @@ component ConcertGrid inherits Rectangle {
             width: 64px;
             height: 84px;
             border-radius: 8px;
-            background: #ffe033;
+            background: T.accent;
             VerticalLayout {
                 alignment: center;
                 Text { text: c.month; color: #000; font-size: 14px; horizontal-alignment: center; }
@@ -750,7 +762,7 @@ component ConcertGrid inherits Rectangle {
             y: root.h + 32px;
             width: root.cell;
             text: c.subtitle;
-            color: T.fg.with-alpha(0.50);
+            color: T.secondary;
             font-size: 14px;
             overflow: elide;
         }
@@ -758,7 +770,7 @@ component ConcertGrid inherits Rectangle {
             y: root.h + 52px;
             width: root.cell;
             text: c.sub2;
-            color: T.fg.with-alpha(0.50);
+            color: T.secondary;
             font-size: 14px;
             overflow: elide;
         }
@@ -790,7 +802,7 @@ component BlockView inherits Rectangle {
         : root.kind == K.artists ? 194px
         : root.kind == K.mixes ? 150px
         : root.kind == K.tracks || root.kind == K.numbered ? root.block.rows.length * 76px
-        : root.kind == K.album-head ? 532px
+        : root.kind == K.album-head ? K.album-height
         : root.kind == K.releases ? root.release-w - 16px + 52px
         : root.kind == K.rows ? root.block.cards.length * 76px
         : root.kind == K.pair ? 84px
@@ -805,7 +817,7 @@ component BlockView inherits Rectangle {
         : root.kind == K.tiles ? root.pairs * 92px
         : root.kind == K.suggest ? 72px
         : root.kind == K.artist-head ? root.artist-h
-        : root.kind == K.list-head ? 436px
+        : root.kind == K.list-head ? K.list-height
         : root.kind == K.play ? (root.favorites ? 100px : 88px)
         : root.kind == K.banners ? (root.width - 32px) * 0.613 + 64px
         : root.kind == K.grid ? root.card-rows * (root.cell + 64px)
@@ -889,7 +901,7 @@ component BlockView inherits Rectangle {
                 y: 40px;
                 width: parent.width - 100px;
                 text: c.subtitle;
-                color: T.fg.with-alpha(0.50);
+                color: T.secondary;
                 font-size: 14px;
                 overflow: elide;
             }
@@ -936,7 +948,7 @@ component BlockView inherits Rectangle {
                 width: parent.width - 84px;
                 height: 36px;
                 text: c.subtitle;
-                color: T.fg.with-alpha(0.50);
+                color: T.secondary;
                 font-size: 14px;
                 wrap: word-wrap;
                 overflow: elide;
@@ -1014,7 +1026,7 @@ component BlockView inherits Rectangle {
                 y: promo.w * 0.56 + 34px;
                 width: promo.width;
                 text: c.subtitle;
-                color: T.fg.with-alpha(0.50);
+                color: T.secondary;
                 font-size: 15px;
                 overflow: elide;
             }
@@ -1051,7 +1063,7 @@ component BlockView inherits Rectangle {
                         padding-right: 16px;
                         Text {
                             text: c;
-                            color: i == root.block.chip ? T.fg : T.fg.with-alpha(0.50);
+                            color: i == root.block.chip ? T.fg : T.secondary;
                             font-size: 16px;
                             font-weight: 500;
                             vertical-alignment: center;
@@ -1251,7 +1263,7 @@ component BlockView inherits Rectangle {
             y: 50px;
             width: parent.width - 150px;
             text: root.block.subtitle;
-            color: T.fg.with-alpha(0.50);
+            color: T.secondary;
             font-size: 15px;
             overflow: elide;
         }
@@ -1351,7 +1363,7 @@ component BlockView inherits Rectangle {
                 width: parent.width - 84px;
                 height: 36px;
                 text: c.subtitle;
-                color: T.fg.with-alpha(0.50);
+                color: T.secondary;
                 font-size: 14px;
                 wrap: word-wrap;
                 overflow: elide;
@@ -1508,7 +1520,7 @@ component BlockView inherits Rectangle {
             width: 56px;
             height: 56px;
             border-radius: 28px;
-            background: play-touch.pressed ? #e4d500 : #ff0;
+            background: play-touch.pressed ? T.accent-down : T.accent;
             Image {
                 width: 28px;
                 height: 28px;
@@ -1569,7 +1581,7 @@ component BlockView inherits Rectangle {
                 width: parent.width * Pages.likes-fraction;
                 height: 3px;
                 border-radius: 2px;
-                background: #e9c000;
+                background: T.mark;
             }
         }
     }
@@ -1582,12 +1594,12 @@ component BlockView inherits Rectangle {
             width: 80px;
             height: 80px;
             border-radius: 40px;
-            background: #ff0;
+            background: T.accent;
             Image {
                 width: 36px;
                 height: 36px;
                 source: Pages.here && Now.playing ? root.icons.pause : root.icons.play;
-                colorize: T.fg;
+                colorize: #111;
             }
             TouchArea {
                 clicked => { Pages.action(root.index, 2); }
@@ -1625,7 +1637,7 @@ component BlockView inherits Rectangle {
                 y: banners.h + 32px;
                 width: banners.w;
                 text: c.subtitle;
-                color: T.fg.with-alpha(0.50);
+                color: T.secondary;
                 font-size: 16px;
                 overflow: elide;
             }
@@ -1654,7 +1666,7 @@ component BlockView inherits Rectangle {
         y: root.top;
         height: 120px;
         text: root.block.text;
-        color: T.fg.with-alpha(0.50);
+        color: T.secondary;
         font-size: 16px;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -1698,108 +1710,11 @@ component BlockView inherits Rectangle {
             x: 108px;
             y: 62px;
             text: root.block.subtitle;
-            color: T.fg.with-alpha(0.50);
+            color: T.secondary;
             font-size: 15px;
         }
         TouchArea {
             clicked => { Pages.more(root.index); }
-        }
-    }
-}
-
-// Мини-плеер над вкладками.
-export component MiniPlayer inherits Rectangle {
-    in property <Icons> icons;
-    callback open();
-    height: 60px;
-    border-radius: 14px;
-    clip: true;
-    background: T.mini;
-    Rectangle {
-        x: 0;
-        width: parent.width * clamp(Now.progress, 0, 1);
-        background: T.mini-fill;
-    }
-    Rectangle {
-        x: 0;
-        width: parent.width - 104px;
-        height: parent.height;
-        clip: true;
-        Rectangle {
-            x: swipe.shift;
-            animate x { duration: swipe.pressed ? 0ms : 200ms; }
-            width: parent.width;
-            height: parent.height;
-            Cover {
-                x: 10px;
-                y: 8px;
-                width: 44px;
-                height: 44px;
-                visible: Now.artwork;
-                source: Now.cover;
-            }
-            Text {
-                x: 66px;
-                y: 10px;
-                width: parent.width - 66px;
-                text: Now.title;
-                color: T.fg;
-                font-size: 17px;
-                font-weight: 500;
-                overflow: elide;
-            }
-            Text {
-                x: 66px;
-                y: 32px;
-                width: parent.width - 66px;
-                text: Now.artists;
-                color: T.fg.with-alpha(0.50);
-                font-size: 14px;
-                overflow: elide;
-            }
-        }
-    }
-    swipe := TouchArea {
-        property <length> shift: self.pressed ? self.mouse-x - self.pressed-x : 0px;
-        pointer-event(e) => {
-            if e.kind == PointerEventKind.up && abs(self.mouse-x - self.pressed-x) > abs(self.mouse-y - self.pressed-y) {
-                if self.mouse-x - self.pressed-x < -56px {
-                    Now.next();
-                } else if self.mouse-x - self.pressed-x > 56px {
-                    Now.prev();
-                }
-            }
-        }
-        clicked => {
-            if abs(self.mouse-x - self.pressed-x) <= 56px {
-                root.open();
-            }
-        }
-    }
-    Rectangle {
-        x: parent.width - 100px;
-        width: 48px;
-        Image {
-            width: 24px;
-            height: 24px;
-            source: Now.liked ? root.icons.liked : root.icons.like;
-            colorize: Now.liked ? #f5c400 : T.fg;
-        }
-        TouchArea {
-            clicked => { Now.like(); }
-        }
-    }
-    Rectangle {
-        x: parent.width - 52px;
-        width: 48px;
-        Image {
-            width: 26px;
-            height: 26px;
-            source: Now.playing ? root.icons.pause : root.icons.play;
-            colorize: T.fg;
-        }
-        TouchArea {
-            clicked => { Now.play-pause(); }
         }
     }
 }
@@ -1831,32 +1746,62 @@ export component PageView inherits Rectangle {
             }
         }
     }
-    if root.page.loading: Text {
+    if root.page.loading || root.page.error != "": Flickable {
         y: list.y;
-        height: 160px;
-        text: "Загружаем…";
-        color: T.fg.with-alpha(0.40);
-        font-size: 16px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    if root.page.error != "": Text {
-        x: 16px;
-        y: list.y;
-        width: root.width - 32px;
-        height: 160px;
-        text: root.page.error;
-        color: T.fg.with-alpha(0.50);
-        font-size: 15px;
-        wrap: word-wrap;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+        height: max(0px, root.height - self.y - root.bottom);
+        content-width: self.width;
+        content-height: max(self.height, state.preferred-height + 24px);
+        state := VerticalLayout {
+            width: min(parent.width - 32px, 400px);
+            height: self.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: max(12px, (parent.height - self.height) / 2);
+            spacing: 16px;
+            Image {
+                width: 52px;
+                height: 52px;
+                x: (parent.width - self.width) / 2;
+                source: root.icons.tab-wave;
+                colorize: T.secondary;
+            }
+            Text {
+                text: root.page.loading ? "Загружаем…" : root.page.error;
+                color: T.fg;
+                font-family: T.display-font;
+                font-size: 20px;
+                font-weight: 700;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            if !root.page.loading: Rectangle {
+                x: (parent.width - self.width) / 2;
+                width: min(parent.width, 220px);
+                height: 48px;
+                border-radius: 24px;
+                background: retry.pressed ? T.accent-down : T.accent;
+                Text {
+                    text: "Попробовать снова";
+                    color: #111;
+                    font-size: 16px;
+                    font-weight: 600;
+                }
+                retry := TouchArea {
+                    clicked => {
+                        if root.page.search && Pages.query != "" {
+                            Pages.search-submit(Pages.query);
+                        } else {
+                            Pages.retry();
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Шапка: над фото исполнителя прозрачная, пока страницу не прокрутили.
     // Лёжа на планшете фото не выше трёх четвертей экрана.
-    property <length> artist-h: min(root.width * 1.39, 580px, root.height * 0.72);
-    property <length> head-h: root.page.blocks.length > 0 && root.page.blocks[0].kind == K.album-head ? 532px : root.artist-h;
+    property <length> artist-h: Now.artwork ? max(288px, min(root.width * 1.39, 580px, root.height * 0.72)) : 288px;
+    property <length> head-h: root.page.blocks.length > 0 && root.page.blocks[0].kind == K.album-head ? K.album-height : root.artist-h;
     property <bool> solid: !root.page.overlay || -list.content-y > root.head-h - root.bar-y - root.bar-h - 40px;
     Rectangle {
         y: 0;
@@ -1866,14 +1811,14 @@ export component PageView inherits Rectangle {
     if !root.page.search: Text {
         x: root.page.root ? 16px : 64px;
         y: root.bar-y;
-        width: root.width - self.x - 64px;
+        width: root.width - self.x - (root.page.root && root.page.title == "Коллекция" ? 104px : 64px);
         height: root.bar-h;
         text: root.page.title;
         visible: root.solid;
         color: T.fg;
         font-family: T.display-font;
         font-weight: 800;
-        font-size: 22px;
+        font-size: root.page.root ? 28px : T.heading;
         horizontal-alignment: root.page.root ? left : center;
         vertical-alignment: center;
         overflow: elide;
@@ -1947,9 +1892,9 @@ export component PageView inherits Rectangle {
         width: root.width - 24px;
         height: 52px;
         border-radius: 26px;
-        background: T.bg;
-        border-width: 1.5px;
-        border-color: #d9c6ff;
+        background: T.card;
+        border-width: query-input.has-focus ? 1.5px : 0px;
+        border-color: T.accent;
         TouchArea {
             x: 50px;
             y: 0;

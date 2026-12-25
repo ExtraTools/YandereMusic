@@ -1,10 +1,10 @@
 // Фон «Моей волны» рисует OpenGL под прозрачным окном.
 
-import { Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Cover, T } from "common.slint";
+import { Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Cover, MiniPlayer, T } from "common.slint";
 import { Player } from "player.slint";
 import { MenuSheet, QualitySheet, DevicesSheet, TimerSheet, TrackSheet, PickSheet, ArtistsSheet, AboutSheet, SortSheet } from "sheets.slint";
 import { Prof, ProfileScreens, AboutPage, LogoutSheet, SaveSheet } from "profile.slint";
-import { Pages, PageView, MiniPlayer, PCard, PRow, PBlock, PPage } from "pages.slint";
+import { Pages, PageView, PCard, PRow, PBlock, PPage } from "pages.slint";
 
 export { Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Pages, PCard, PRow, PBlock, PPage, Prof, T }
 
@@ -25,37 +25,39 @@ component TabIcon inherits Rectangle {
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
 
-    if root.rail && root.selected: Rectangle {
-        y: 4px;
+    if root.selected || tap.pressed: Rectangle {
+        y: 5px;
         width: 52px;
         height: 32px;
         border-radius: 16px;
-        background: root.tint.with-alpha(0.14);
+        background: root.selected ? T.accent : root.tint.with-alpha(0.12);
     }
     Image {
         source: root.icon;
-        y: root.rail ? 8px : (parent.height - self.height) / 2;
+        y: 9px;
         width: 24px;
         height: 24px;
-        colorize: root.tint;
+        colorize: root.selected ? #141414 : root.tint;
     }
-    if root.rail: Text {
-        y: 37px;
+    Text {
+        y: 38px;
         width: parent.width;
         height: 18px;
         text: root.label;
         color: root.tint;
-        font-size: 11px;
+        font-size: min(11px, parent.width / 7);
+        font-weight: root.selected ? 700 : 500;
+        overflow: elide;
         horizontal-alignment: center;
     }
-    TouchArea {
+    tap := TouchArea {
         clicked => { root.clicked(); }
     }
 }
 
 component MusicTitle inherits Text {
     text: "Музыка";
-    color: #ff0;
+    color: T.accent;
     font-family: T.display-font;
     font-size: 32px;
     font-weight: 800;
@@ -74,34 +76,37 @@ component LoginScreen inherits Rectangle {
 
     Flickable {
         content-width: self.width;
-        content-height: max(self.height, form.y + form.preferred-height + 24px);
-        MusicTitle { y: max(T.top, root.height < 560px ? 24px : 58px); }
+        content-height: max(self.height, form.y + form.preferred-height + T.bottom + 24px);
+        brand := MusicTitle { y: T.top + clamp(root.height * 0.04, 8px, 36px); }
         form := VerticalLayout {
             x: (root.width - self.width) / 2;
-            y: max(T.top + 64px, 88px, min(260px, (root.height - self.preferred-height) / 2));
+            y: max(brand.y + brand.height + 24px, (root.height - self.preferred-height) / 2);
             width: min(root.width, 460px);
             height: self.preferred-height;
             alignment: start;
             spacing: 16px;
-            padding-left: 32px;
-            padding-right: 32px;
+            padding-left: 24px;
+            padding-right: 24px;
             Text {
                 text: "Вход в Яндекс";
                 color: #fff;
-                font-size: 28px;
+                font-size: 30px;
+                font-family: T.display-font;
                 font-weight: 700;
                 horizontal-alignment: center;
             }
             // Под формой бежит пятно волны, и жёлтый код на нём терялся (#192): код и подсказка — на тёмной плашке.
             Rectangle {
-                background: #000000b3;
-                border-radius: 20px;
+                background: #111115d9;
+                border-radius: 24px;
+                border-width: 1px;
+                border-color: #ffffff22;
                 VerticalLayout {
                     padding: 16px;
                     spacing: 8px;
                     Text {
-                        text: root.can-retry ? "Нет кода" : root.code == "" ? "…" : root.code;
-                        color: #ffdb4d;
+                        text: root.can-retry ? "Код недоступен" : root.code == "" ? "…" : root.code;
+                        color: T.accent;
                         font-family: T.display-font;
                         font-size: root.can-retry ? 20px : min(44px, root.width / 9);
                         font-weight: 700;
@@ -120,7 +125,7 @@ component LoginScreen inherits Rectangle {
             Rectangle {
                 height: 56px;
                 border-radius: 28px;
-                background: open-ta.pressed ? #e6e600 : #ff0;
+                background: open-ta.pressed ? T.accent-down : T.accent;
                 Text {
                     text: root.can-retry ? "Попробовать снова" : root.code == "" ? "Получаем код…" : "Открыть ya.ru/device";
                     color: #000;
@@ -161,6 +166,7 @@ component LoginScreen inherits Rectangle {
         read-only: true;
         text: root.code;
     }
+    changed code => { self.copied = false; }
     property <bool> copied;
     function copy-code() {
         if root.code == "" {
@@ -314,7 +320,7 @@ export component App inherits EdgeSwipeGuard {
                         font-weight: 500;
                         vertical-alignment: center;
                         overflow: elide;
-                        max-width: 240px;
+                        max-width: clamp(wave.width - 178px, 72px, 240px);
                     }
                     Rectangle {
                         width: 32px;
@@ -338,7 +344,7 @@ export component App inherits EdgeSwipeGuard {
                 width: parent.width;
                 height: 44px;
                 text: "Моя волна";
-                color: #ff0;
+                color: T.accent;
                 font-family: "YS Music Headline";
                 font-weight: 900;
                 font-size: 20px;
@@ -365,7 +371,7 @@ export component App inherits EdgeSwipeGuard {
                 width: wave.art-size;
                 height: wave.art-size;
                 border-radius: self.width / 2;
-                background: play-ta.pressed ? #e6e600 : #ff0;
+                background: play-ta.pressed ? T.accent-down : T.accent;
                 Image {
                     source: Now.playing ? root.icons.pause : root.icons.play;
                     width: 41.6px;
@@ -389,7 +395,7 @@ export component App inherits EdgeSwipeGuard {
                 property <length> portrait-y: wave.header-y + 132px;
                 property <length> portrait-height: max(0px, wave.track-y - portrait-y - 12px);
                 // Обложка перекрывает низ фото, на низком экране от него осталась бы одна голова.
-                property <bool> show-portrait: Now.cutout.width > 0 && portrait-height >= wave.art-size * 2;
+                property <bool> show-portrait: Now.artwork && Now.cutout.width > 0 && portrait-height >= wave.art-size * 2;
                 property <length> name-y: show-portrait ? wave.header-y + 62px : max(wave.header-y + 40px, wave.play-y - 80px);
                 TouchArea {
                     y: parent.name-y;
@@ -404,7 +410,8 @@ export component App inherits EdgeSwipeGuard {
                     color: #fff;
                     font-family: "YS Music Headline";
                     font-weight: 900;
-                    font-size: 56px * min(1, (parent.width - 32px) / max(1px, probe.preferred-width));
+                    font-size: max(22px, 56px * min(1, (parent.width - 32px) / max(1px, probe.preferred-width)));
+                    overflow: elide;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -432,7 +439,7 @@ export component App inherits EdgeSwipeGuard {
                     Cover {
                         visible: Now.artwork;
                         source: Now.cover;
-                        radius: 9px;
+                        radius: T.radius;
                     }
                     clicked => { player.open = true; }
                 }
@@ -450,8 +457,9 @@ export component App inherits EdgeSwipeGuard {
                 Rectangle {
                     x: 0;
                     width: parent.width * clamp(Now.progress, 0, 1);
-                    height: parent.height;
-                    background: #ffffff14;
+                    y: parent.height - 3px;
+                    height: 3px;
+                    background: T.accent;
                 }
                 HorizontalLayout {
                     x: (root.started ? 16px : 56px) + plate-swipe.shift;
@@ -461,7 +469,7 @@ export component App inherits EdgeSwipeGuard {
                     spacing: 6px;
                     Text {
                         text: Now.title != "" ? Now.title : Now.status;
-                        color: #ffffff99;
+                        color: #fff;
                         font-family: "YS Music Headline";
                         font-weight: 700;
                         font-size: 17px;
@@ -504,7 +512,7 @@ export component App inherits EdgeSwipeGuard {
                         source: Now.liked ? root.icons.liked : root.icons.like;
                         width: 24px;
                         height: 24px;
-                        colorize: Now.liked ? #ff0 : #ffffffcc;
+                        colorize: Now.liked ? T.accent : #ffffffcc;
                     }
                     TouchArea {
                         clicked => { Now.like(); }
@@ -517,12 +525,12 @@ export component App inherits EdgeSwipeGuard {
                 width: 56px;
                 height: 56px;
                 border-radius: 28px;
-                background: #ffffff14;
+                background: T.accent;
                 Image {
                     source: Now.playing ? root.icons.pause : root.icons.play;
                     width: 28px;
                     height: 28px;
-                    colorize: #ffffffcc;
+                    colorize: #111;
                 }
                 TouchArea {
                     clicked => { Now.play-pause(); }
@@ -539,7 +547,7 @@ export component App inherits EdgeSwipeGuard {
                     source: Now.liked ? root.icons.liked : root.icons.like;
                     width: 24px;
                     height: 24px;
-                    colorize: Now.liked ? #ff0 : #ffffffcc;
+                    colorize: Now.liked ? T.accent : #ffffffcc;
                 }
                 TouchArea {
                     clicked => { Now.like(); }
@@ -691,9 +699,8 @@ export component App inherits EdgeSwipeGuard {
 
     if root.logged-in && Pages.shown && Now.has-track && !Pages.viewer-open: MiniPlayer {
         x: root.rail-width + (root.width - root.rail-width - self.width) / 2;
-        y: root.height - root.nav-height - self.height;
+        y: root.height - root.nav-height - self.height - 6px;
         width: min(root.width - root.rail-width - 24px, 680px);
-        icons: root.icons;
         open => { player.open = true; }
     }
 
@@ -728,7 +735,7 @@ export component App inherits EdgeSwipeGuard {
             label: item.label;
             rail: root.rail;
             selected: root.tab == i;
-            tint: Pages.shown ? (self.selected ? T.fg : T.fg.with-alpha(0.55)) : (self.selected ? #ff0 : #ffffffa6);
+            tint: Pages.shown ? (self.selected ? T.fg : T.secondary) : (self.selected ? #fff : #ffffffbf);
             clicked => {
                 Prof.screen = 0;
                 root.tab-clicked(i);

@@ -1,6 +1,6 @@
 // Профиль, настройки и «О приложении», сняты с мобильного клиента.
 
-import { Icons, Now, Sheet, QualityOption, T } from "common.slint";
+import { Icons, Now, Sheet, Toggle, QualityOption, AudioQualityList, T } from "common.slint";
 
 export global Prof {
     // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер.
@@ -107,25 +107,7 @@ component Chevron inherits Path {
     commands: "M9.5 5.5l6.5 6.5-6.5 6.5";
 }
 
-component Toggle inherits Rectangle {
-    in property <bool> on;
-    width: 52px;
-    height: 32px;
-    border-radius: 16px;
-    background: root.on ? T.strong : T.bg;
-    border-width: root.on ? 0 : 2.5px;
-    border-color: T.strong;
-    Rectangle {
-        x: root.on ? root.width - 28px : 7.6px;
-        width: root.on ? 24px : 16.8px;
-        height: self.width;
-        border-radius: self.width / 2;
-        background: root.on ? T.bg : T.strong;
-        animate x, width { duration: 150ms; }
-    }
-}
-
-// Справа: 0 стрелка, 1 переключатель, 2 внешняя ссылка.
+// Справа: 0 стрелка, 1 переключатель, 2 внешняя ссылка, 3 загрузка, 4 только статус.
 component SetRow inherits Rectangle {
     in property <Icons> icons;
     in property <string> title;
@@ -133,22 +115,25 @@ component SetRow inherits Rectangle {
     in property <int> kind;
     in property <bool> on;
     callback clicked();
-    height: max(56px, lay.preferred-height + 36px);
+    height: max(56px, lay.preferred-height + 24px);
+    background: tap.pressed ? T.pressed : transparent;
     lay := VerticalLayout {
-        x: 16px;
+        x: T.gutter;
+        spacing: 3px;
         y: (root.height - self.preferred-height) / 2;
         width: root.width - (root.kind == 1 ? 100px : 72px);
         height: self.preferred-height;
         Text {
             text: root.title;
             color: T.fg;
-            font-size: 17px;
+            font-size: 16px;
+            font-weight: 500;
             wrap: word-wrap;
         }
         if root.text != "": Text {
             text: root.text;
-            color: T.fg.with-alpha(0.48);
-            font-size: 15px;
+            color: T.secondary;
+            font-size: 14px;
             wrap: word-wrap;
         }
     }
@@ -162,7 +147,7 @@ component SetRow inherits Rectangle {
     if root.kind == 3: Rectangle {
         x: root.width - 54px;
         width: 38px; height: 38px; border-radius: 19px;
-        background: #ff0;
+        background: T.accent;
         Image {
             width: 21px; height: 21px;
             source: root.icons.download; colorize: #111;
@@ -175,19 +160,21 @@ component SetRow inherits Rectangle {
         source: root.icons.open;
         colorize: T.fg.with-alpha(0.30);
     }
-    TouchArea {
+    tap := TouchArea {
+        enabled: root.kind != 4;
         clicked => { root.clicked(); }
     }
 }
 
 component Section inherits Text {
-    height: 72px;
-    vertical-alignment: bottom;
+    height: 54px;
+    vertical-alignment: center;
+    overflow: elide;
     x: 16px;
     color: T.fg;
     font-family: T.display-font;
     font-weight: 800;
-    font-size: 24px;
+    font-size: T.heading;
 }
 
 component ThemeCard inherits Rectangle {
@@ -199,9 +186,9 @@ component ThemeCard inherits Rectangle {
     callback clicked();
     height: 116px;
     border-radius: 14px;
-    background: T.card;
-    border-width: root.selected ? 2.6px : 0;
-    border-color: T.strong;
+    background: root.selected ? T.selected : T.card;
+    border-width: root.selected ? 2px : 0;
+    border-color: T.accent;
     Image {
         y: 16px;
         width: 64px;
@@ -234,7 +221,7 @@ component ThemeCard inherits Rectangle {
             width: 26px;
             height: 26px;
             border-radius: 13px;
-            background: #ff0;
+            background: T.accent;
         }
         for i in 2: Rectangle {
             x: 6px;
@@ -247,9 +234,12 @@ component ThemeCard inherits Rectangle {
     }
     Text {
         y: 83px;
+        width: root.width - 6px;
+        horizontal-alignment: center;
         text: root.title;
         color: T.fg;
-        font-size: 17px;
+        overflow: elide;
+        font-size: min(15px, root.width / 6.8);
     }
     TouchArea {
         clicked => { root.clicked(); }
@@ -262,21 +252,24 @@ component MenuRow inherits Rectangle {
     in property <bool> last;
     callback clicked();
     height: 56px;
+    background: tap.pressed ? T.pressed : transparent;
     Text {
-        x: 16px;
+        x: T.gutter;
+        width: root.width - 62px;
         text: root.title;
         color: T.fg;
-        font-size: 17px;
+        overflow: elide;
+        font-size: 16px;
     }
     Chevron {
-        x: root.width - 52px;
+        x: root.width - 34px;
     }
     if !root.last: Rectangle {
         y: root.height - 1px;
         height: 1px;
         background: T.line;
     }
-    TouchArea {
+    tap := TouchArea {
         clicked => { root.clicked(); }
     }
 }
@@ -286,7 +279,7 @@ component EqSlider inherits Rectangle {
     in property <bool> enabled;
     callback changed(float);
     property <float> k: (root.value + 12) / 24;
-    width: 28px;
+    width: 24px;
     Rectangle {
         y: 8px;
         width: 4px;
@@ -324,12 +317,16 @@ component Screen inherits Rectangle {
     TouchArea { }
     flick := Flickable {
         y: T.top + 56px;
-        height: root.height - self.y;
+        height: max(0px, root.height - self.y - root.bottom);
+        x: (root.width - self.width) / 2;
+        width: min(root.width, 680px);
         content-width: self.width;
-        content-height: root.content-height + 46px + root.bottom;
+        content-height: root.content-height + 62px;
         Text {
             x: 16px;
             y: 6px;
+            width: flick.width - 32px;
+            overflow: elide;
             text: root.title;
             color: T.fg;
             font-family: T.display-font;
@@ -356,6 +353,8 @@ component Screen inherits Rectangle {
         x: 56px;
         y: T.top;
         height: 56px;
+        width: root.width - 72px;
+        overflow: elide;
         text: root.title;
         color: T.fg;
         font-family: T.display-font;
@@ -406,6 +405,9 @@ component ProfilePage inherits Rectangle {
         content-height: 372px;
         Rectangle {
             y: 0px;
+            x: T.gutter;
+            width: profile-scroll.width - 2 * T.gutter;
+            border-radius: T.radius;
             height: 112px;
             background: @linear-gradient(160deg, #172430 0%, #1f1a28 55%, #210d17 100%);
             Rectangle {
@@ -418,7 +420,13 @@ component ProfilePage inherits Rectangle {
                     width: 57px;
                     height: 57px;
                     border-radius: self.width / 2;
-                    background: #000;
+                    background: #201e2a;
+                    if !Now.artwork || Prof.avatar.width == 0: Image {
+                        width: 28px;
+                        height: 28px;
+                        source: root.icons.profile;
+                        colorize: #fff;
+                    }
                 }
                 Rectangle {
                     width: 53.7px;
@@ -437,8 +445,8 @@ component ProfilePage inherits Rectangle {
             Text {
                 x: 102px;
                 y: 34px;
-                width: profile-scroll.width - 118px;
-                text: Prof.name;
+                width: parent.width - 118px;
+                text: Prof.name == "" ? "Мой профиль" : Prof.name;
                 color: #fff;
                 font-size: 22px;
                 font-weight: 700;
@@ -447,7 +455,7 @@ component ProfilePage inherits Rectangle {
             Text {
                 x: 102px;
                 y: 60px;
-                width: profile-scroll.width - 118px;
+                width: parent.width - 118px;
                 text: Prof.login;
                 color: #ffffffcc;
                 font-size: 16px;
@@ -459,7 +467,8 @@ component ProfilePage inherits Rectangle {
             y: 128px;
             width: profile-scroll.width - 32px;
             height: 4 * 56px;
-            border-radius: 14px;
+            border-radius: T.radius;
+            clip: true;
             background: T.card;
             VerticalLayout {
                 MenuRow {
@@ -520,9 +529,11 @@ component SettingsPage inherits Screen {
         if Prof.queue-status != "": SetRow {
             icons: root.icons;
             title: Prof.queue-active ? "Остановить скачивание" : "Последняя загрузка";
+            kind: Prof.queue-active ? 0 : 4;
             text: Prof.queue-status;
             clicked => { if Prof.queue-active { Prof.cancel-download(); } }
         }
+        Rectangle { height: 1px; background: T.line; }
         Section { text: "Батарея и сеть"; }
         SetRow {
             icons: root.icons;
@@ -556,6 +567,7 @@ component SettingsPage inherits Screen {
             on: Prof.allow-motion;
             clicked => { Prof.allow-motion = !Prof.allow-motion; Prof.changed(); }
         }
+        Rectangle { height: 1px; background: T.line; }
         Section { text: "Звук и управление"; }
         SetRow {
             icons: root.icons;
@@ -580,6 +592,7 @@ component SettingsPage inherits Screen {
                 Prof.less-ai-changed();
             }
         }
+        Rectangle { height: 1px; background: T.line; }
         Section { text: "Детский контент"; }
         SetRow {
             icons: root.icons;
@@ -592,6 +605,7 @@ component SettingsPage inherits Screen {
                 Prof.changed();
             }
         }
+        Rectangle { height: 1px; background: T.line; }
         Section { text: "Тема оформления"; }
         Rectangle {
             height: 132px;
@@ -644,7 +658,7 @@ component SettingsPage inherits Screen {
                 Prof.changed();
             }
         }
-        Rectangle { height: 19px; }
+        Rectangle { height: 1px; background: T.line; }
         Section { text: "Коллекция"; }
         SetRow {
             icons: root.icons;
@@ -656,6 +670,7 @@ component SettingsPage inherits Screen {
                 Prof.changed();
             }
         }
+        Rectangle { height: 1px; background: T.line; }
         Section { text: "Воспроизведение"; }
         SetRow {
             icons: root.icons;
@@ -668,6 +683,7 @@ component SettingsPage inherits Screen {
                 Prof.changed();
             }
         }
+        Rectangle { height: 1px; background: T.line; }
         Section { text: "О приложении и помощь"; }
         SetRow {
             icons: root.icons;
@@ -687,38 +703,12 @@ component SettingsPage inherits Screen {
 component QualityPage inherits Screen {
     title: "Качество звука";
     back => { Prof.back(); }
-    content-height: 420px;
-    QualityOption {
-        y: 16px;
-        height: 88px;
-        title: "Автоматическое";
-        text: "Лучший доступный MP3. Если его нет, используется другой доступный формат";
-        checked: Now.quality == 0;
-        clicked => { Now.set-quality(0); }
-    }
-    QualityOption {
-        y: 120px;
-        height: 105px;
-        title: "Превосходное";
-        text: "Музыка в lossless и других высококачественных форматах — для безлимитного интернета и хорошей акустики";
-        checked: Now.quality == 1;
-        clicked => { Now.set-quality(1); }
-    }
-    QualityOption {
-        y: 225px;
-        height: 88px;
-        title: "Оптимальное";
-        text: "Сбалансированный звук для большинства устройств, со средним расходом трафика";
-        checked: Now.quality == 2;
-        clicked => { Now.set-quality(2); }
-    }
-    QualityOption {
-        y: 313px;
-        height: 88px;
-        title: "Экономичное";
-        text: "Для медленного интернета, с минимальным расходом трафика";
-        checked: Now.quality == 3;
-        clicked => { Now.set-quality(3); }
+    content-height: options.preferred-height + 24px;
+    options := AudioQualityList {
+        x: 12px;
+        y: 12px;
+        width: parent.width - 24px;
+        height: self.preferred-height;
     }
 }
 
@@ -764,7 +754,7 @@ component EqPage inherits Screen {
     HorizontalLayout {
         x: 16px;
         y: 132px;
-        width: root.width - 32px;
+        width: parent.width - 32px;
         height: 270px;
         alignment: space-between;
         for g[i] in Prof.eq-gains: VerticalLayout {
@@ -776,8 +766,8 @@ component EqPage inherits Screen {
             }
             Text {
                 text: ["60", "170", "310", "600", "1K", "3K", "6K", "12K", "14K", "16K"][i];
-                color: T.fg.with-alpha(0.48);
-                font-size: 12px;
+                color: T.secondary;
+                font-size: root.width < 360px ? 10px : 12px;
                 horizontal-alignment: center;
             }
         }
@@ -865,13 +855,14 @@ export component AboutPage inherits Rectangle {
             }
             Rectangle { height: 8px; }
             Text {
-                text: "Что нового";
+                text: "Что нового в 1.3";
                 color: T.fg;
-                font-size: 18px;
+                font-size: T.heading;
+                font-family: T.display-font;
                 font-weight: 700;
             }
             Text {
-                text: "• Плеер сначала ищет скачанный трек.\n• Перед скачиванием виден примерный размер.\n• Экономия отключает обложки, предзагрузку и анимацию.";
+                text: "• У вкладок появились подписи, у мини-плеера — полоса прогресса.\n• Качество звука в плеере и настройках выбирается одинаково.\n• Если страница не загрузилась, запрос можно повторить.";
                 color: T.fg;
                 font-size: 15px;
                 wrap: word-wrap;
@@ -968,7 +959,7 @@ export component LogoutSheet inherits Sheet {
 export component SaveSheet inherits Sheet {
     open <=> Prof.save-dialog;
     property <int> selected;
-    panel-height: 472px;
+    panel-height: choices.y + choices.height + 86px;
     changed open => {
         if self.open { self.selected = Prof.save-quality; }
         else { Prof.dismiss-save(); }
@@ -985,42 +976,29 @@ export component SaveSheet inherits Sheet {
         wrap: word-wrap; font-size: 14px; color: T.fg.with-alpha(0.65);
         text: Prof.save-prefs ? "Для новых лайков и по умолчанию при ручной загрузке" : Prof.save-caption;
     }
-    for option[index] in [
-        { title: "Без потерь", detail: "FLAC или лучший MP3", size: Prof.size-flac },
-        { title: "Высокое", detail: "MP3 до 320 кбит/с", size: Prof.size-high },
-        { title: "Оптимальное", detail: "MP3 до 192 кбит/с", size: Prof.size-normal },
-        { title: "Экономичное", detail: "Минимальный битрейт", size: Prof.size-low }
-    ]: Rectangle {
-        x: 12px; y: 110px + index * 70px;
-        width: parent.width - 24px; height: 66px;
-        border-radius: 16px;
-        background: choice.pressed ? T.line : root.selected == index ? #ffd00021 : transparent;
-        Rectangle {
-            x: 12px; width: 20px; height: 20px; border-radius: 10px;
-            border-width: 2px;
-            border-color: root.selected == index ? #ffcc00 : T.fg.with-alpha(0.35);
-            if root.selected == index: Rectangle {
-                width: 10px; height: 10px; border-radius: 5px; background: #ffcc00;
-            }
+    choices := VerticalLayout {
+        x: 12px;
+        y: 110px;
+        width: parent.width - 24px;
+        height: self.preferred-height;
+        spacing: 4px;
+        for option[index] in [
+            { title: "Без потерь", detail: "FLAC или лучший MP3", size: Prof.size-flac },
+            { title: "Высокое", detail: "MP3 до 320 кбит/с", size: Prof.size-high },
+            { title: "Оптимальное", detail: "MP3 до 192 кбит/с", size: Prof.size-normal },
+            { title: "Экономичное", detail: "Минимальный битрейт", size: Prof.size-low }
+        ]: QualityOption {
+            title: option.title;
+            text: option.detail;
+            size: Prof.save-prefs ? "" : option.size;
+            checked: root.selected == index;
+            clicked => { root.selected = index; }
         }
-        Text {
-            x: 46px; y: 10px; height: 24px;
-            text: option.title; color: T.fg; font-size: 16px; font-weight: 600;
-        }
-        Text {
-            x: 46px; y: 34px; height: 22px;
-            text: option.detail; color: T.fg.with-alpha(0.64); font-size: 13px;
-        }
-        if !Prof.save-prefs: Text {
-            x: parent.width - self.width - 12px; y: 10px; height: 24px;
-            text: option.size; font-size: 14px; font-weight: 600; color: T.fg;
-        }
-        choice := TouchArea { clicked => { root.selected = index; } }
     }
     Rectangle {
-        x: 16px; y: 400px; height: 54px; width: parent.width - 32px;
+        x: 16px; y: choices.y + choices.height + 14px; height: 54px; width: parent.width - 32px;
         border-radius: 27px;
-        background: confirm.pressed ? #e4d500 : #ff0;
+        background: confirm.pressed ? T.accent-down : T.accent;
         Text {
             text: Prof.save-prefs ? "Сохранить" : "Скачать";
             font-weight: 700; font-size: 17px; color: #111;

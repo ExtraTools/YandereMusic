@@ -163,13 +163,15 @@ export component IconButton inherits Rectangle {
     callback clicked();
     width: 48px;
     height: 48px;
+    border-radius: self.height / 2;
+    background: tap.pressed ? root.tint.with-alpha(0.14) : transparent;
     Image {
         source: root.icon;
         width: root.icon-size;
         height: root.icon-size;
         colorize: root.tint;
     }
-    TouchArea {
+    tap := TouchArea {
         clicked => { root.clicked(); }
     }
 }
@@ -213,13 +215,20 @@ export component CollapseIcon inherits Path {
 /// Обложка с плейсхолдером, пока картинка грузится.
 export component Cover inherits Rectangle {
     in property <image> source;
-    in property <length> radius: 6px;
+    in property <length> radius: 10px;
     border-radius: self.radius;
     clip: true;
-    background: #ffffff14;
+    background: #88889122;
+    if root.source.width == 0 && Now.artwork: Image {
+        width: min(parent.width * 0.52, 88px);
+        height: self.width;
+        source: Now.icons.tab-wave;
+        colorize: #92929d;
+    }
     Image {
         width: parent.width;
         height: parent.height;
+        visible: Now.artwork;
         source: root.source;
         image-fit: cover;
     }
@@ -240,7 +249,7 @@ export component TrackRow inherits Rectangle {
         source: root.item.cover;
     }
     Text {
-        x: 92.6px;
+        x: Now.artwork ? 92px : 28px;
         y: 12.8px;
         width: max(0px, root.width - self.x - 24px);
         text: root.item.title;
@@ -250,7 +259,7 @@ export component TrackRow inherits Rectangle {
         overflow: elide;
     }
     Text {
-        x: 92.6px;
+        x: Now.artwork ? 92px : 28px;
         y: 34.9px;
         width: max(0px, root.width - self.x - 24px);
         text: root.item.subtitle;
@@ -263,12 +272,13 @@ export component TrackRow inherits Rectangle {
     }
 }
 
-/// Шторка снизу на светлом фоне, как у оригинала. Закрывается тапом мимо и «Назад».
+/// Нижняя шторка. Закрывается тапом мимо и «Назад».
 export component Sheet inherits Rectangle {
     in-out property <bool> open;
     in property <length> panel-height;
     in property <color> panel-color: T.sheet;
     visible: root.open || panel.y < root.height - 1px;
+    changed open => { if self.open { list.content-y = 0px; } }
     // Насколько шторку утянули пальцем вниз.
     property <length> drag: swipe.swiping ? max(0px, swipe.current-position.y - swipe.pressed-position.y) : 0px;
 
@@ -297,8 +307,8 @@ export component Sheet inherits Rectangle {
             width: min(root.width, 520px);
             height: min(root.panel-height + T.bottom, max(0px, root.height - T.top));
             background: root.panel-color;
-            border-top-left-radius: 24px;
-            border-top-right-radius: 24px;
+            border-top-left-radius: 28px;
+            border-top-right-radius: 28px;
             clip: true;
             TouchArea { }
             list := Flickable {
@@ -318,7 +328,7 @@ export component Sheet inherits Rectangle {
                         width: 36px;
                         height: 4px;
                         border-radius: 2px;
-                        background: T.fg.with-alpha(0.12);
+                        background: T.fg.with-alpha(0.24);
                     }
                     @children
                 }
@@ -327,38 +337,195 @@ export component Sheet inherits Rectangle {
     }
 }
 
+// Единые кнопки и жесты над вкладками и внутри прокрученного плеера.
+export component MiniPlayer inherits Rectangle {
+    in property <bool> immersive;
+    property <color> ink: root.immersive ? #fff : T.fg;
+    property <length> text-left: Now.artwork ? 64px : 16px;
+    callback open();
+    height: 60px;
+    border-radius: 18px;
+    clip: true;
+    background: root.immersive ? #ffffff1f : T.mini;
+    border-width: 1px;
+    border-color: root.immersive ? #ffffff1a : T.line;
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(Now.progress, 0, 1);
+        y: parent.height - self.height;
+        height: 3px;
+        background: root.immersive ? T.accent : T.mark;
+    }
+    Rectangle {
+        x: 0;
+        width: parent.width - 104px;
+        height: parent.height;
+        clip: true;
+        Rectangle {
+            x: swipe.shift;
+            animate x { duration: swipe.pressed ? 0ms : 200ms; }
+            width: parent.width;
+            height: parent.height;
+            Cover {
+                x: 8px;
+                y: 8px;
+                width: 44px;
+                height: 44px;
+                visible: Now.artwork;
+                source: Now.cover;
+            }
+            Text {
+                x: root.text-left;
+                y: 10px;
+                width: parent.width - root.text-left;
+                text: Now.title;
+                color: root.ink;
+                font-size: 16px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                x: root.text-left;
+                y: 32px;
+                width: parent.width - root.text-left;
+                text: Now.loading ? "Загрузка…" : Now.artists;
+                color: root.immersive ? #ffffffb3 : T.secondary;
+                font-size: 14px;
+                overflow: elide;
+            }
+        }
+    }
+    swipe := TouchArea {
+        property <length> shift: self.pressed ? self.mouse-x - self.pressed-x : 0px;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && abs(self.mouse-x - self.pressed-x) > abs(self.mouse-y - self.pressed-y) {
+                if self.mouse-x - self.pressed-x < -56px {
+                    Now.next();
+                } else if self.mouse-x - self.pressed-x > 56px {
+                    Now.prev();
+                }
+            }
+        }
+        clicked => {
+            if abs(self.mouse-x - self.pressed-x) <= 56px {
+                root.open();
+            }
+        }
+    }
+    Rectangle {
+        x: parent.width - 100px;
+        width: 48px;
+        Image {
+            width: 24px;
+            height: 24px;
+            source: Now.liked ? Now.icons.liked : Now.icons.like;
+            colorize: Now.liked ? (root.immersive ? T.accent : T.mark) : root.ink;
+        }
+        TouchArea {
+            clicked => { Now.like(); }
+        }
+    }
+    Rectangle {
+        x: parent.width - 52px;
+        width: 48px;
+        Image {
+            width: 26px;
+            height: 26px;
+            source: Now.playing ? Now.icons.pause : Now.icons.play;
+            colorize: root.ink;
+        }
+        TouchArea {
+            clicked => { Now.play-pause(); }
+        }
+    }
+}
+
+export component Toggle inherits Rectangle {
+    in property <bool> on;
+    width: 48px;
+    height: 28px;
+    border-radius: 14px;
+    background: root.on ? T.accent : T.fg.with-alpha(0.22);
+    animate background { duration: 150ms; }
+    Rectangle {
+        x: root.on ? root.width - self.width - 3px : 3px;
+        width: 22px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.on ? #171717 : #fff;
+        animate x { duration: 150ms; }
+    }
+}
+
 export component QualityOption inherits Rectangle {
     in property <string> title;
     in property <string> text;
+    in property <string> size;
     in property <bool> checked;
     callback clicked();
-    VerticalLayout {
-        x: 16.7px;
-        width: parent.width - 60px;
-        alignment: start;
-        spacing: 2px;
-        Text {
-            text: root.title;
-            color: T.fg;
-            font-size: 16px;
+    height: max(68px, labels.preferred-height + 24px);
+    border-radius: T.radius;
+    background: tap.pressed ? T.pressed : root.checked ? T.selected : transparent;
+    Rectangle {
+        x: 12px;
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        background: root.checked ? T.accent : transparent;
+        border-width: root.checked ? 0px : 1.5px;
+        border-color: T.secondary;
+        if root.checked: Image {
+            width: 16px;
+            height: 16px;
+            source: Now.icons.check;
+            colorize: #111;
+        }
+    }
+    labels := VerticalLayout {
+        x: 46px;
+        width: root.width - self.x - 12px;
+        height: self.preferred-height;
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: root.title;
+                color: T.fg;
+                font-size: 16px;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+            if root.size != "": Text {
+                text: root.size;
+                color: T.fg;
+                font-size: 14px;
+                font-weight: 600;
+            }
         }
         Text {
             text: root.text;
-            color: T.fg.with-alpha(0.55);
+            color: T.secondary;
             font-size: 14px;
             wrap: word-wrap;
         }
     }
-    if root.checked: Image {
-        x: parent.width - 42px;
-        y: 6px;
-        width: 24px;
-        height: 24px;
-        source: Now.icons.check;
-        colorize: T.fg;
-    }
-    TouchArea {
-        clicked => { root.clicked(); }
+    tap := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Один список для настроек и шторки плеера. Высота зависит от переноса текста.
+export component AudioQualityList inherits VerticalLayout {
+    spacing: 4px;
+    for option[i] in [
+        { title: "Автоматическое", detail: "Лучший доступный MP3 или другой доступный формат" },
+        { title: "Превосходное", detail: "Lossless и другие форматы высокого качества. Больше трафика" },
+        { title: "Оптимальное", detail: "Баланс качества звука и расхода трафика" },
+        { title: "Экономичное", detail: "Минимум трафика при медленном интернете" }
+    ]: QualityOption {
+        title: option.title;
+        text: option.detail;
+        checked: Now.quality == i;
+        clicked => { Now.set-quality(i); }
     }
 }
 
@@ -371,10 +538,18 @@ export global T {
     in-out property <length> bottom: 0px;
     out property <color> bg: root.dark ? #000 : #fff;
     out property <color> fg: root.dark ? #fff : #000;
-    out property <color> card: root.dark ? #141414 : #f5f5f5;
+    out property <color> card: root.dark ? #19191c : #f4f4f6;
     out property <color> line: root.dark ? #262626 : #0000000d;
     out property <color> strong: root.dark ? #e6e6e6 : #1f1f1f;
-    out property <color> mini: root.dark ? #1a1b21 : #ececec;
-    out property <color> mini-fill: root.dark ? #25262d : #e0e0e0;
-    out property <color> sheet: root.dark ? #141414 : #f5f4f2;
+    out property <color> mini: root.dark ? #242429 : #f0f0f3;
+    out property <color> accent: #ffeb00;
+    out property <color> accent-down: #e5cf00;
+    out property <color> mark: root.dark ? root.accent : #bb7700;
+    out property <color> selected: root.dark ? #373220 : #fff5c6;
+    out property <color> secondary: root.dark ? #adadb4 : #61616b;
+    out property <color> pressed: root.fg.with-alpha(0.09);
+    out property <length> gutter: 16px;
+    out property <length> radius: 18px;
+    out property <length> heading: 22px;
+    out property <color> sheet: root.dark ? #19191c : #fff;
 }
