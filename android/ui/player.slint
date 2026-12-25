@@ -213,6 +213,9 @@ export component Player inherits Rectangle {
                 y: root.controls-y;
                 width: body.width - self.x;
                 height: 300px;
+                // Пять непересекающихся зон касания в узком окне и рядом с обложкой.
+                property <length> inset: clamp((self.width - 256px) / 4, 0px, 16px);
+                property <length> skip-offset: (self.width / 2 - self.inset - 16px) / 2;
                 property <length> text-left: root.side + (Now.artwork ? 64px : 0px);
                 Cover {
                     x: root.side;
@@ -288,7 +291,7 @@ export component Player inherits Rectangle {
                     y: 51px;
                     width: controls.width - self.x - 112px;
                     text: Now.artists;
-                    color: #ffffff80;
+                    color: #ffffffb3;
                     font-size: 17px;
                     overflow: elide;
                 }
@@ -359,14 +362,14 @@ export component Player inherits Rectangle {
                 }
 
                 IconButton {
-                    x: 16.8px;
+                    x: controls.inset;
                     y: 150.7px;
                     icon: Now.icons.dislike;
                     tint: #ffffffcc;
                     clicked => { Now.dislike(); }
                 }
                 TouchArea {
-                    x: controls.width / 2 - 83.8px - 12px;
+                    x: controls.width / 2 - controls.skip-offset - self.width / 2;
                     y: 150.7px;
                     width: 48px;
                     height: 48px;
@@ -394,7 +397,7 @@ export component Player inherits Rectangle {
                     }
                 }
                 TouchArea {
-                    x: controls.width / 2 + 60.2px - 12px;
+                    x: controls.width / 2 + controls.skip-offset - self.width / 2;
                     y: 150.7px;
                     width: 48px;
                     height: 48px;
@@ -406,7 +409,7 @@ export component Player inherits Rectangle {
                     clicked => { Now.next(); }
                 }
                 IconButton {
-                    x: controls.width - 63.6px;
+                    x: controls.width - controls.inset - self.width;
                     y: 150.7px;
                     icon: Now.liked ? Now.icons.liked : Now.icons.like;
                     tint: Now.liked ? T.accent : #ffffffcc;
@@ -616,10 +619,13 @@ export component Player inherits Rectangle {
             if root.playlist-preview > 0: HorizontalLayout {
                 x: root.side;
                 y: root.playlists-y;
+                width: root.w;
+                alignment: start;
                 height: 29.3px;
                 spacing: 6px;
                 Text {
                     text: "Добавить в плейлист";
+                    overflow: elide;
                     color: #fff;
                     font-family: "YS Music Headline";
                     font-weight: 700;
@@ -647,9 +653,9 @@ export component Player inherits Rectangle {
                     source: item.cover;
                 }
                 Text {
-                    x: 120.4px;
+                    x: Now.artwork ? root.side + 92px : root.side;
                     y: 21px;
-                    width: 227px;
+                    width: max(0px, body.width - self.x - 68px);
                     text: item.title;
                     color: #fff;
                     font-size: 17px;
@@ -657,10 +663,11 @@ export component Player inherits Rectangle {
                     overflow: elide;
                 }
                 Text {
-                    x: 120.4px;
+                    x: Now.artwork ? root.side + 92px : root.side;
                     y: 43.1px;
-                    width: 227px;
+                    width: max(0px, body.width - self.x - 68px);
                     text: item.subtitle;
+                    overflow: elide;
                     color: #ffffff80;
                     font-size: 14px;
                 }
@@ -891,7 +898,7 @@ export component Player inherits Rectangle {
         }
     }
     Rectangle {
-        x: 327.6px - 12px + root.width - 411.4px;
+        x: root.width - 96px;
         y: root.header-y;
         width: 48px;
         height: 48px;
@@ -901,7 +908,7 @@ export component Player inherits Rectangle {
         }
     }
     IconButton {
-        x: root.width - 47.8px;
+        x: root.width - 48px;
         y: root.header-y;
         icon: Now.icons.queue;
         tint: #ffffffe6;

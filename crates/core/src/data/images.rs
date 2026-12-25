@@ -1,6 +1,9 @@
 //! Фоновая загрузка и декодирование обложек в RGBA без привязки к UI-фреймворку.
 //! Последний запрос обслуживается первым — при прокрутке видимые обложки приходят раньше.
 
+mod disk;
+pub use disk::{clear_cache, set_cache_limit};
+
 use crate::config::log;
 use reqwest::blocking::Client;
 use std::io::{Cursor, Read};
@@ -33,16 +36,21 @@ pub enum Ask {
 type Queue = Arc<(Mutex<Vec<(String, u32, Ask)>>, Condvar)>;
 type OnDone = Arc<dyn Fn(String, Option<RgbaImage>) + Send + Sync>;
 
-/// Декодировать картинку и уменьшить так, чтобы большая сторона не превышала `px`.
-pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
-    if px == 0 || bytes.len() > MAX_BYTES { return None; }
+fn original(bytes: &[u8]) -> Option<image::DynamicImage> {
+    if bytes.len() > MAX_BYTES { return None; }
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(32 << 20);
     reader.limits(limits);
-    let mut img = reader.decode().ok()?.into_rgba8();
+    reader.decode().ok()
+}
+
+/// Декодировать картинку и уменьшить так, чтобы большая сторона не превышала `px`.
+pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
+    if px == 0 { return None; }
+    let mut img = original(bytes)?.into_rgba8();
     if img.width() > px || img.height() > px {
         let (w, h) = if img.width() >= img.height() {
             (px, (px as u64 * img.height() as u64 / img.width() as u64).max(1) as u32)
@@ -69,12 +77,29 @@ pub fn artwork() -> bool {
 
 pub fn fetch(http: &Client, url: &str) -> Option<Vec<u8>> {
     if !artwork() { return None; }
+    disk::fetch(url, || download(http, url).filter(|bytes| original(bytes).is_some()))
+}
+
+fn load_image(http: &Client, url: &str, px: u32) -> Option<RgbaImage> {
+    if !artwork() { return None; }
+    // В кэш попадают только полностью декодированные ответы. При промахе используем
+    // результат проверки и для показа, чтобы не декодировать картинку второй раз.
+    let mut fresh = None;
+    let bytes = disk::fetch(url, || {
+        let bytes = download(http, url)?;
+        fresh = Some(decode(&bytes, px)?);
+        Some(bytes)
+    })?;
+    fresh.or_else(|| decode(&bytes, px))
+}
+
+fn download(http: &Client, url: &str) -> Option<Vec<u8>> {
     let resp = http.get(url).send().and_then(|r| r.error_for_status())
         .map_err(|e| log(format!("обложка: {}", e.without_url()))).ok()?;
     if resp.content_length().is_some_and(|n| n > MAX_BYTES as u64) { return None; }
     let mut bytes = Vec::new();
     resp.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() <= MAX_BYTES).then_some(bytes)
+    (bytes.len() <= MAX_BYTES && !bytes.is_empty()).then_some(bytes)
 }
 
 fn worker(http: Client, queue: Queue, on_done: OnDone) {
@@ -89,7 +114,7 @@ fn worker(http: Client, queue: Queue, on_done: OnDone) {
             (key, px)
         };
         let src = key.rsplit_once('#').map_or(key.as_str(), |(u, _)| u);
-        let img = fetch(&http, src).and_then(|b| decode(&b, px));
+        let img = load_image(&http, src, px);
         on_done(key, img);
     }
 }

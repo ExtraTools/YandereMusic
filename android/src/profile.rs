@@ -15,6 +15,7 @@ const SUPPORT_CHAT: &str =
     "https://yandex.ru/chat?context=%7B%22entrypoint%22%3A%22web_desktop%22%7D#/user/ee219503-b69b-9484-405b-6877a510e13c";
 
 thread_local! {
+    static RELEASE: RefCell<Option<yamusic_core::update::AndroidRelease>> = const { RefCell::new(None) };
     static API: RefCell<Option<Arc<Api>>> = const { RefCell::new(None) };
 }
 
@@ -49,6 +50,7 @@ fn apply_saving(ui: &App, config: &yamusic_core::config::Config) {
         crate::request_refresh();
         if art {
             crate::now::refresh_art();
+            crate::pages::refresh_art();
         } else {
             crate::IMAGES.with(|images| images.reset());
         }
@@ -59,27 +61,33 @@ fn check_update() {
     use yamusic_core::update::{check_android, AppInfo};
     let Some(ui) = crate::ui_weak().and_then(|w| w.upgrade()) else { return };
     let p = ui.global::<Prof>();
-    if p.get_checking_update() { return; }
+    if p.get_checking_update() || p.get_downloading() { return; }
+    RELEASE.with(|release| release.take());
     p.set_checking_update(true);
     p.set_update_status("Проверяем обновления…".into());
-    p.set_apk_url("".into());
-    p.set_patch_url("".into());
-    crate::Session::spawn(|session| {
+    p.set_apk_size("".into());
+    p.set_patch_size("".into());
+    // Проверка относится к окну и не должна прерываться при смене аккаунта.
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
         let app = AppInfo {
             name: "YandereMusic",
             version: env!("ANDROID_VERSION_NAME"),
             repository: env!("CARGO_PKG_REPOSITORY"),
         };
         let result = check_android(app, env!("ANDROID_VERSION_CODE").parse().unwrap());
-        session.post(move || {
-            let Some(ui) = crate::ui_weak().and_then(|w| w.upgrade()) else { return };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
             let p = ui.global::<Prof>();
             p.set_checking_update(false);
             match result {
                 Ok(Some(release)) => {
                     p.set_update_status(format!("Доступна версия {}", release.version).into());
-                    p.set_apk_url(release.apk.unwrap_or_default().into());
-                    p.set_patch_url(release.patch.unwrap_or_default().into());
+                    let size = |asset: &yamusic_core::update::AndroidAsset| {
+                        SharedString::from(format!("{:.1} МБ", asset.bytes as f64 / 1_000_000.0))
+                    };
+                    p.set_apk_size(release.apk.as_ref().map(size).unwrap_or_default());
+                    p.set_patch_size(release.patch.as_ref().map(size).unwrap_or_default());
+                    RELEASE.with(|slot| slot.replace(Some(release)));
                 }
                 Ok(None) => p.set_update_status("Установлена актуальная версия".into()),
                 Err(error) if error.starts_with("GitHub ограничил запросы") => p.set_update_status(error.into()),
@@ -87,6 +95,34 @@ fn check_update() {
             }
         });
     });
+}
+
+fn download_update(patch: bool) {
+    let Some(ui) = crate::ui_weak().and_then(|w| w.upgrade()) else { return };
+    let p = ui.global::<Prof>();
+    if p.get_downloading() || p.get_checking_update() { return; }
+    let started = RELEASE.with(|slot| {
+        let release = slot.borrow();
+        let Some(release) = release.as_ref() else { return false };
+        let file = if patch { &release.patch } else { &release.apk };
+        file.as_ref().is_some_and(|asset| sys::download_update(asset, patch))
+    });
+    p.set_downloading(started);
+    p.set_update_status(if started { "Подключаемся к GitHub…" } else { "Повтори проверку обновлений" }.into());
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_updateStatus(
+    mut env: jni::EnvUnowned, _: jni::objects::JClass, value: jni::objects::JString, busy: i32,
+) {
+    if let jni::Outcome::Ok(status) = env.with_env(|env| value.try_to_string(env)).into_outcome() {
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = crate::ui_weak().and_then(|w| w.upgrade()) else { return };
+            let p = ui.global::<Prof>();
+            p.set_downloading(busy != 0);
+            p.set_update_status(status.into());
+        });
+    }
 }
 
 /// Настройки из config.json в интерфейс и плеер, кнопки экранов настроек.
@@ -102,7 +138,13 @@ pub fn bind(ui: &App, player: &Player) {
     p.set_kids(!c.allow_explicit);
     p.set_to_end(c.add_to_end);
     p.set_wave_motion(c.wave_motion);
+    p.set_cache_mb(c.cover_cache_mb.min(512) as i32);
+    p.on_clear_covers(|| {
+        crate::IMAGES.with(|images| images.clear());
+        settings::clear_covers();
+    });
     p.set_saving(c.power_saving);
+    p.set_auto_check(c.check_updates);
     p.set_allow_art(c.save_allow_art);
     p.set_allow_preload(c.save_allow_prefetch);
     p.set_allow_motion(c.save_allow_motion);
@@ -137,8 +179,10 @@ pub fn bind(ui: &App, player: &Player) {
         c.allow_explicit = allow;
         c.add_to_end = p.get_to_end();
         c.wave_motion = p.get_wave_motion();
+        c.cover_cache_mb = p.get_cache_mb().clamp(0, 512) as u32;
         let saving_changed = c.power_saving != p.get_saving();
         c.power_saving = p.get_saving();
+        c.check_updates = p.get_auto_check();
         c.save_allow_art = p.get_allow_art();
         c.save_allow_prefetch = p.get_allow_preload();
         c.save_allow_motion = p.get_allow_motion();
@@ -207,6 +251,8 @@ pub fn bind(ui: &App, player: &Player) {
     });
 
     p.on_check_update(check_update);
+    p.on_download_update(download_update);
+    if c.check_updates { check_update(); }
     p.on_pick_update(sys::pick_update);
     p.on_link(|id| {
         let url = match id.as_str() {
@@ -217,9 +263,7 @@ pub fn bind(ui: &App, player: &Player) {
             "terms" => "https://yandex.ru/legal/music_mobile_agreement/".into(),
             "privacy" => "https://yandex.ru/legal/confidential/".into(),
             "recommendations" => "https://music.yandex.ru/legal/recommendations/ru/#music".into(),
-            path if path.starts_with(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/download/")) => path.to_string(),
             "update" => concat!(env!("CARGO_PKG_REPOSITORY"), "/releases").into(),
-            "latest" => concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest").into(),
             _ => return,
         };
         if !url.is_empty() {

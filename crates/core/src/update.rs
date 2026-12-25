@@ -103,10 +103,17 @@ fn latest(app: AppInfo<'_>) -> Result<serde_json::Value, String> {
 }
 
 #[derive(Debug)]
+pub struct AndroidAsset {
+    pub url: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug)]
 pub struct AndroidRelease {
     pub version: String,
-    pub apk: Option<String>,
-    pub patch: Option<String>,
+    pub apk: Option<AndroidAsset>,
+    pub patch: Option<AndroidAsset>,
 }
 
 pub fn check_android(app: AppInfo<'_>, installed: u32) -> Result<Option<AndroidRelease>, String> {
@@ -123,7 +130,15 @@ fn android_release(app: AppInfo<'_>, installed: u32, data: &serde_json::Value) -
     let assets = data["assets"].as_array().ok_or("Нет списка файлов")?;
     // Строим ссылки только на файлы этого репозитория с известными именами.
     let url = |name: String| {
-        assets.iter().any(|a| a["name"] == name).then(|| format!("{}/releases/download/{tag}/{name}", app.repository))
+        let asset = assets.iter().find(|a| a["name"] == name)?;
+        let bytes = asset["size"].as_u64().filter(|n| (1..=128 << 20).contains(n))?;
+        let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?;
+        if sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_hexdigit()) { return None; }
+        Some(AndroidAsset {
+            url: format!("{}/releases/download/{tag}/{name}", app.repository),
+            bytes,
+            sha256: sha256.to_ascii_lowercase(),
+        })
     };
     let apk = url(format!("Music-{version}-build{build}-arm64.apk"));
     let patch = if build == installed + 1 {
@@ -131,6 +146,9 @@ fn android_release(app: AppInfo<'_>, installed: u32, data: &serde_json::Value) -
     } else {
         None
     };
+    if apk.is_none() && patch.is_none() {
+        return Err("Нет подходящих файлов обновления".into());
+    }
     Ok(Some(AndroidRelease { version: version.into(), apk, patch }))
 }
 
@@ -179,18 +197,25 @@ mod tests {
     #[test]
     fn android_patch_requires_the_previous_build_and_matching_file() {
         let mut app = AppInfo { name: "Music", version: "1.3", repository: "https://github.com/ExtraTools/YandereMusic" };
-        let data = serde_json::json!({
+        let mut data = serde_json::json!({
             "tag_name": "v1.4-build5",
             "assets": [
-                {"name": "Music-1.4-build5-arm64.apk"},
-                {"name": "Music-1.3-to-1.4-arm64.ympatch"}
+                {"name": "Music-1.4-build5-arm64.apk", "size": 512, "digest": format!("sha256:{}", "a".repeat(64))},
+                {"name": "Music-1.3-to-1.4-arm64.ympatch", "size": 256, "digest": format!("sha256:{}", "b".repeat(64))}
             ]
         });
         let update = android_release(app, 4, &data).unwrap().unwrap();
-        assert!(update.patch.unwrap().ends_with("/v1.4-build5/Music-1.3-to-1.4-arm64.ympatch"));
+        assert!(update.patch.unwrap().url.ends_with("/v1.4-build5/Music-1.3-to-1.4-arm64.ympatch"));
         let skipped = android_release(app, 3, &data).unwrap().unwrap();
         assert!(skipped.apk.is_some() && skipped.patch.is_none());
         assert!(android_release(app, 5, &data).unwrap().is_none());
+        data["assets"][1]["digest"] = "sha256:broken".into();
+        let fallback = android_release(app, 4, &data).unwrap().unwrap();
+        assert!(fallback.patch.is_none() && fallback.apk.is_some());
+        data["assets"][0]["size"] = 0.into();
+        assert!(android_release(app, 4, &data).is_err());
+        data["assets"][0]["size"] = 512.into();
+        data["assets"][1]["digest"] = format!("sha256:{}", "b".repeat(64)).into();
         app.version = "1.2";
         assert!(android_release(app, 4, &data).unwrap().unwrap().patch.is_none());
     }

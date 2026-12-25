@@ -3,7 +3,7 @@
 import { Icons, Now, Sheet, Toggle, QualityOption, AudioQualityList, T } from "common.slint";
 
 export global Prof {
-    // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления.
+    // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления, 6 обложки.
     in-out property <int> screen;
     in-out property <bool> about-open;
     in-out property <bool> logout-open;
@@ -32,12 +32,17 @@ export global Prof {
     in property <string> queue-status;
     in property <bool> queue-active;
     callback find-music();
+    in-out property <int> cache-mb;
+    callback clear-covers();
     callback pick-update(bool);
     callback check-update();
     in property <bool> checking-update;
     in property <string> update-status;
-    in property <string> apk-url;
-    in property <string> patch-url;
+    in property <string> apk-size;
+    in property <string> patch-size;
+    in-out property <bool> auto-check;
+    in property <bool> downloading;
+    callback download-update(bool);
     callback cancel-download();
     in-out property <bool> saving;
     in-out property <bool> allow-art;
@@ -542,6 +547,11 @@ component SettingsPage inherits Screen {
         Rectangle { height: 1px; background: T.line; }
         Section { text: "Батарея и сеть"; }
         SetRow {
+            title: "Кэш обложек";
+            text: Prof.cache-mb == 0 ? "Только в памяти" : "До " + Prof.cache-mb + " МБ на устройстве";
+            clicked => { Prof.screen = 6; }
+        }
+        SetRow {
             icons: root.icons;
             title: "Режим экономии";
             text: "Отключает обложки, предзагрузку и движение волны";
@@ -694,8 +704,16 @@ component SettingsPage inherits Screen {
         SetRow {
             icons: root.icons;
             title: "Обновить";
-            text: "Полный APK или патч";
+            text: Prof.update-status == "" ? "Полный APK или патч" : Prof.update-status;
             clicked => { Prof.screen = 5; }
+        }
+        SetRow {
+            icons: root.icons;
+            title: "Проверять при запуске";
+            text: "Искать обновления на GitHub";
+            kind: 1;
+            on: Prof.auto-check;
+            clicked => { Prof.auto-check = !Prof.auto-check; Prof.changed(); }
         }
         SetRow {
             icons: root.icons;
@@ -725,19 +743,60 @@ component UpdateButton inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     Text {
         text: root.title;
+        width: parent.width - 16px;
+        horizontal-alignment: center;
+        x: 8px;
+        font-size: min(16px, parent.width / 9);
+        overflow: elide;
         color: root.primary ? #141414 : T.fg;
-        font-size: 16px;
         font-weight: 700;
     }
     tap := TouchArea { clicked => { root.clicked(); } }
 }
 
+component CachePage inherits Screen {
+    title: "Кэш обложек";
+    back => { Prof.back(); }
+    content-height: col.preferred-height;
+    col := VerticalLayout {
+        padding: T.gutter;
+        spacing: 6px;
+        alignment: start;
+        Text {
+            text: "Сохранённые обложки доступны после перезапуска и без интернета. Когда место закончится, старые картинки удалятся.";
+            color: T.secondary;
+            font-size: 15px;
+            wrap: word-wrap;
+        }
+        for mb in [64, 128, 256, 512, 0]: QualityOption {
+            title: mb == 0 ? "Только в памяти" : mb + " МБ";
+            text: mb == 0 ? "Удалить кэш с диска" : "";
+            checked: Prof.cache-mb == mb;
+            clicked => { Prof.cache-mb = mb; Prof.changed(); }
+        }
+        if Prof.cache-mb > 0: UpdateButton {
+            title: "Очистить кэш обложек";
+            clicked => { Prof.clear-covers(); }
+        }
+        Text {
+            text: "Скачанная музыка сохранится.";
+            color: T.secondary;
+            font-size: 14px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
 component UpdatePage inherits Screen {
     title: "Обновление";
     back => { Prof.back(); }
-    property <bool> patch;
-    property <string> download-url: root.patch ? Prof.patch-url : Prof.apk-url;
-    init => { Prof.check-update(); }
+    property <bool> full;
+    property <bool> patch: Prof.patch-size != "" && (!root.full || Prof.apk-size == "");
+    property <bool> idle: !Prof.checking-update && !Prof.downloading;
+    init => {
+        if Prof.apk-size == "" && Prof.patch-size == "" { Prof.check-update(); }
+    }
     content-height: col.preferred-height;
     col := VerticalLayout {
         padding: T.gutter;
@@ -778,36 +837,43 @@ component UpdatePage inherits Screen {
             font-size: 15px;
             color: T.secondary;
         }
-        QualityOption {
-            title: "Полный APK";
-            text: "Можно перейти сразу на последнюю версию";
-            checked: !root.patch;
-            clicked => { root.patch = false; }
-        }
-        QualityOption {
+        if root.idle && Prof.patch-size != "": QualityOption {
             title: "Патч";
-            text: "Только на следующую сборку. Обычно меньше по размеру";
+            size: Prof.patch-size;
+            text: "Для установленной сборки";
             checked: root.patch;
-            clicked => { root.patch = true; }
+            clicked => { root.full = false; }
         }
-        Text {
-            text: root.patch ? "Скачай файл .ympatch для своей сборки в GitHub Releases. Затем выбери его здесь."
-                : "Скачай APK из последнего релиза на GitHub. Затем выбери его здесь.";
-            wrap: word-wrap;
-            font-size: 15px;
-            color: T.secondary;
+        if root.idle && Prof.apk-size != "": QualityOption {
+            title: "Полный APK";
+            size: Prof.apk-size;
+            text: "Полная версия приложения";
+            checked: !root.patch;
+            clicked => { root.full = true; }
         }
-        UpdateButton {
-            title: root.download-url == "" ? "Выпуски на GitHub" : (root.patch ? "Скачать патч" : "Скачать APK");
+        if root.idle && (root.patch || Prof.apk-size != ""): UpdateButton {
+            title: root.patch ? "Обновить патчем" : "Установить APK";
             primary: true;
-            clicked => {
-                if root.download-url != "" { Prof.link(root.download-url); }
-                else { Prof.link(root.patch ? "update" : "latest"); }
-            }
+            clicked => { Prof.download-update(root.patch); }
         }
-        UpdateButton {
-            title: root.patch ? "Выбрать патч" : "Выбрать APK";
-            clicked => { Prof.pick-update(root.patch); }
+        if root.idle: UpdateButton {
+            title: "Проверить ещё раз";
+            clicked => { root.full = false; Prof.check-update(); }
+        }
+        if root.idle: UpdateButton {
+            title: "Выпуски на GitHub";
+            clicked => { Prof.link("update"); }
+        }
+        if root.idle: HorizontalLayout {
+            spacing: 8px;
+            UpdateButton {
+                title: "Открыть патч";
+                clicked => { Prof.pick-update(true); }
+            }
+            UpdateButton {
+                title: "Открыть APK";
+                clicked => { Prof.pick-update(false); }
+            }
         }
     }
 }
@@ -900,6 +966,9 @@ export component ProfileScreens inherits Rectangle {
     if Prof.screen == 3: QualityPage {
         bottom: root.bottom;
     }
+    if Prof.screen == 6: CachePage {
+        bottom: root.bottom;
+    }
     if Prof.screen == 5: UpdatePage {
         bottom: root.bottom;
     }
@@ -970,14 +1039,14 @@ export component AboutPage inherits Rectangle {
             }
             Rectangle { height: 8px; }
             Text {
-                text: "Что нового в 1.5";
+                text: "Что нового в 1.6";
                 color: T.fg;
                 font-size: T.heading;
                 font-family: T.display-font;
                 font-weight: 700;
             }
             Text {
-                text: "• Длинные списки загружаются по мере прокрутки.\n• Обложки очереди загружаются при её открытии.\n• Исправлена смена обложки в меню трека.";
+                text: "• Обложки сохраняются на устройстве.\n• Приложение находит и устанавливает подходящий патч.\n• Кнопки плеера адаптируются к ширине экрана.";
                 color: T.fg;
                 font-size: 15px;
                 wrap: word-wrap;

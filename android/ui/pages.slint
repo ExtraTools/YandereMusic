@@ -164,6 +164,11 @@ component Heading inherits Rectangle {
     in property <Icons> icons;
     callback clicked();
     height: 56px;
+    accessible-role: button;
+    accessible-label: root.more ? "Просмотреть все · " + root.text : root.text;
+    accessible-enabled: root.more;
+    accessible-action-default => { if root.more { root.clicked(); } }
+    background: heading-touch.pressed && root.more ? T.pressed : transparent;
     HorizontalLayout {
         x: 16px;
         y: 16px;
@@ -189,7 +194,7 @@ component Heading inherits Rectangle {
             colorize: T.fg;
         }
     }
-    TouchArea {
+    heading-touch := TouchArea {
         enabled: root.more;
         clicked => { root.clicked(); }
     }
@@ -334,7 +339,7 @@ component TrackLine inherits Rectangle {
             width: 24px;
             height: 24px;
             source: root.icons.more;
-            colorize: T.fg.with-alpha(0.40);
+            colorize: T.secondary;
         }
         TouchArea {
             clicked => { root.menu(); }
@@ -352,12 +357,12 @@ component RoundButton inherits Rectangle {
     width: 96px;
     height: 100px;
     Rectangle {
-        x: (root.width - 64px) / 2;
-        width: 64px;
-        height: 64px;
+        x: (root.width - self.width) / 2;
+        width: min(64px, root.width - 4px);
+        height: self.width;
         y: 0;
-        border-radius: 32px;
-        background: root.fill;
+        border-radius: self.width / 2;
+        background: tap.pressed ? root.fill.darker(0.14) : root.fill;
         Image {
             width: 28px;
             height: 28px;
@@ -366,8 +371,11 @@ component RoundButton inherits Rectangle {
         }
     }
     Text {
-        y: 72px;
+        y: min(70px, root.width + 2px);
         width: root.width;
+        height: parent.height - self.y;
+        wrap: word-wrap;
+        vertical-alignment: top;
         text: root.label;
         color: root.label-color;
         overflow: elide;
@@ -375,7 +383,7 @@ component RoundButton inherits Rectangle {
         font-weight: 500;
         horizontal-alignment: center;
     }
-    TouchArea {
+    tap := TouchArea {
         clicked => { root.clicked(); }
     }
 }
@@ -534,6 +542,7 @@ component AlbumHead inherits Rectangle {
         alignment: center;
         spacing: min(16px, max(0px, (root.width - 288px) / 3));
         RoundButton {
+            width: min(96px, root.width / 3);
             icon: root.icons.download;
             fill: #ffffff33;
             tint: #fffbe6;
@@ -542,6 +551,7 @@ component AlbumHead inherits Rectangle {
             clicked => { root.action(6); }
         }
         RoundButton {
+            width: min(96px, root.width / 3);
             icon: root.block.liked ? root.icons.liked : root.icons.like;
             fill: #ffffff33;
             tint: root.block.liked ? T.accent : #fffbe6;
@@ -550,6 +560,7 @@ component AlbumHead inherits Rectangle {
             clicked => { root.action(0); }
         }
         RoundButton {
+            width: min(96px, root.width / 3);
             icon: Pages.here && Now.playing ? root.icons.pause : root.icons.play;
             fill: T.accent;
             tint: #000;
@@ -1281,7 +1292,7 @@ component BlockView inherits Rectangle {
             width: 24px;
             height: 24px;
             source: root.icons.arrow-right;
-            colorize: T.fg.with-alpha(0.40);
+            colorize: T.secondary;
         }
         TouchArea {
             clicked => { Pages.more(root.index); }

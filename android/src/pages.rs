@@ -255,7 +255,8 @@ impl PageCache {
     }
 
     fn insert(&mut self, key: Key, data: &PageData) {
-        if matches!(key, Key::Likes | Key::Dislikes | Key::History) || data.tracks().len() > 300 {
+        // «Мне нравится» хранит общий Arc со стеком, даже у большой коллекции.
+        if matches!(key, Key::Dislikes | Key::History) || (key != Key::Likes && data.tracks().len() > 300) {
             return;
         }
         self.0.retain(|(k, _)| *k != key);
@@ -287,6 +288,16 @@ fn with<R>(f: impl FnOnce(&mut St) -> R) -> Option<R> {
 
 pub fn trim() {
     with(|s| s.cache.0.clear());
+}
+
+pub fn refresh_art() {
+    with(|s| {
+        if let Some(page) = s.stack.last_mut() {
+            for index in std::mem::take(&mut page.loaded) {
+                s.load_part(index);
+            }
+        }
+    });
 }
 
 pub fn clear(ui: &App) {
@@ -480,8 +491,16 @@ impl St {
 
     fn fetch_page(&self, id: u64, key: Key) {
         let (api, uid) = (self.api.clone(), now::uid());
+        let previous = self.top().filter(|e| e.id == id && key == Key::Likes)
+            .and_then(|e| e.data.as_ref())
+            .and_then(|d| d.head.iter().find(|b| b.kind == TRACKS))
+            .map(|b| b.tracks.clone());
         crate::Session::spawn(move |session| {
             let res = fetch(&api, &uid, &key);
+            // Сравниваем длинный список вне UI. Совпавшие строки и картинки уже на экране.
+            if let (Some(old), Ok(new)) = (previous, &res) {
+                if old.as_slice() == new.tracks() { return; }
+            }
             session.post(move || {
                 with(|s| s.loaded(id, key, res));
             });
@@ -490,6 +509,7 @@ impl St {
 
     fn loaded(&mut self, id: u64, key: Key, res: Result<PageData, String>) {
         let Some(e) = self.stack.iter_mut().find(|e| e.id == id) else {
+            if key == Key::Likes { return; }
             if let Ok(d) = res {
                 self.cache.insert(key, &d);
             }
@@ -1283,6 +1303,7 @@ fn card_dp(kind: i32) -> f32 {
 }
 
 fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Block, shown_rows: Range<usize>, scale: f32) {
+    if !yamusic_core::data::images::artwork() { return; }
     let (shown_cards, shown_rows) = if b.kind == GRID { (&b.shown_cards()[shown_rows], 0..0) } else { (b.shown_cards(), shown_rows) };
     let Some(pb) = blocks.row_data(bi) else { return };
     let px = |dp: f32| ((dp * scale).round() as u32).clamp(1, 1000);
@@ -1298,16 +1319,17 @@ fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Block, shown_
                 }
             });
         }
-        let cards = pb.cards.clone();
+        let Ok(cards): Result<Rc<dyn Model<Data = PCard>>, _> = pb.cards.try_into() else { return };
         let size = px(card_dp(b.kind));
         for (i, c) in shown_cards.iter().enumerate() {
             if c.extra.starts_with("icon:") {
                 continue;
             }
             for (slot, uri) in c.covers.iter().filter(|u| !u.is_empty()).take(2).enumerate() {
-                let m = cards.clone();
+                let weak = Rc::downgrade(&cards);
                 let url = if b.kind == BANNERS { api::pic_wide(uri) } else { api::pic(uri, size) };
                 images.get_cancellable(&url, size, move |img| {
+                    let Some(m) = weak.upgrade() else { return };
                     if let Some(mut row) = m.row_data(i) {
                         if slot == 0 {
                             row.cover = img.clone();

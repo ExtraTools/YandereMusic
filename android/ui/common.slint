@@ -510,7 +510,7 @@ export component QualityOption inherits Rectangle {
                 font-weight: 600;
             }
         }
-        Text {
+        if root.text != "": Text {
             text: root.text;
             color: T.secondary;
             font-size: 14px;

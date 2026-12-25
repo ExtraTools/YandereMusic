@@ -7,7 +7,7 @@ use std::rc::Rc;
 use yamusic_core::data::images::{Ask, Loader, RgbaImage};
 
 /// Бюджет кэша обложек на телефоне.
-const BUDGET: usize = 8 << 20;
+const BUDGET: usize = 16 << 20;
 
 type Waiter = Box<dyn FnOnce(&Image)>;
 

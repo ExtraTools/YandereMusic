@@ -148,7 +148,7 @@ export component TrackSheet inherits Sheet {
         x: parent.width / 2 - 144px;
         y: 232px;
         icon: Pages.menu-liked ? Now.icons.liked : Now.icons.like;
-        tint: Pages.menu-liked ? #f2c200 : T.fg.with-alpha(0.90);
+        tint: Pages.menu-liked ? T.mark : T.fg.with-alpha(0.90);
         text: "Нравится";
         clicked => { Pages.menu-action(1); }
     }
@@ -505,7 +505,7 @@ export component MenuSheet inherits Sheet {
         x: parent.width / 2 - 96px;
         y: 307.4px;
         icon: Now.liked ? Now.icons.liked : Now.icons.like;
-        tint: Now.liked ? #f2c200 : T.fg.with-alpha(0.90);
+        tint: Now.liked ? T.mark : T.fg.with-alpha(0.90);
         text: "Нравится";
         clicked => { Now.like(); }
     }
@@ -936,11 +936,12 @@ export component TimerSheet inherits Sheet {
     }
 
     Rectangle {
-        x: (parent.width - 253px) / 2;
+        x: (parent.width - self.width) / 2;
         y: 523px;
-        width: 253px;
+        width: min(253px, parent.width - 32px);
         height: 47px;
         border-radius: 23.5px;
+        opacity: go.enabled ? 1 : 0.45;
         background: go.pressed ? T.accent-down : T.accent;
         Text {
             text: Now.timer-on ? "Остановить" : "Запустить";
@@ -949,6 +950,7 @@ export component TimerSheet inherits Sheet {
             font-weight: 500;
         }
         go := TouchArea {
+            enabled: Now.timer-on || root.end-of-track || root.minutes > 0;
             clicked => {
                 if Now.timer-on {
                     Now.stop-timer();

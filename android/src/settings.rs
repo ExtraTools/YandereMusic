@@ -41,6 +41,8 @@ enum Write {
     Save(Box<Config>, bool),
     Forget(String),
     Downloads(usize, bool),
+    CoverLimit(u32),
+    ClearCovers,
     Flush,
 }
 
@@ -66,6 +68,14 @@ fn store() -> &'static Store {
             while let Some(task) = pending.take().or_else(|| rx.recv().ok()) {
                 match task {
                     Write::Flush => {}
+                    Write::CoverLimit(mb) => yamusic_core::data::images::set_cache_limit(mb),
+                    Write::ClearCovers => {
+                        if yamusic_core::data::images::clear_cache() {
+                            crate::toast("Кэш обложек очищен");
+                        } else {
+                            crate::toast("Не удалось полностью очистить кэш обложек");
+                        }
+                    }
                     Write::Downloads(quality, auto) => {
                         let path = sys::config_base().join("download-settings.json");
                         let tmp = path.with_extension("tmp");
@@ -110,8 +120,14 @@ fn store() -> &'static Store {
             .ok().and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok()).unwrap_or_default();
         let quality = json["quality"].as_u64().filter(|q| *q < 4).unwrap_or_default() as usize;
         let auto = json["auto"].as_bool().unwrap_or_default();
-        Store { current: Mutex::new(Config::load()), downloads: Mutex::new((quality, auto)), tx }
+        let config = Config::load();
+        let _ = tx.send(Write::CoverLimit(config.cover_cache_mb));
+        Store { current: Mutex::new(config), downloads: Mutex::new((quality, auto)), tx }
     })
+}
+
+pub fn clear_covers() {
+    let _ = store().tx.send(Write::ClearCovers);
 }
 
 pub fn downloads() -> (usize, bool) {
@@ -138,6 +154,9 @@ pub fn save_band(config: Config) {
 
 fn write(config: Config, delay: bool) {
     let store = store();
-    *store.current.lock().unwrap() = config.clone();
+    let previous = std::mem::replace(&mut *store.current.lock().unwrap(), config.clone());
+    if config.cover_cache_mb != previous.cover_cache_mb {
+        let _ = store.tx.send(Write::CoverLimit(config.cover_cache_mb));
+    }
     let _ = store.tx.send(Write::Save(Box::new(config), delay));
 }

@@ -158,8 +158,7 @@ fn android_main(app: slint::android::AndroidApp) {
     *UI.lock().unwrap() = None;
 }
 
-/// Приложение скрыто или системе не хватает памяти: обложки скачаются заново, когда понадобятся,
-/// а освобождённое аллокатор сразу отдаёт системе.
+/// При нехватке памяти освобождаем декодированные обложки, оставляя сжатые на диске.
 fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     use slint::android::android_activity::{MainEvent, PollEvent};
     match event {
@@ -182,10 +181,10 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
         _ => {}
     }
     if let PollEvent::Main(MainEvent::Stop | MainEvent::LowMemory) = event {
-        IMAGES.with(|i| i.clear());
         pages::trim();
     }
     if let PollEvent::Main(MainEvent::LowMemory) = event {
+        IMAGES.with(|i| i.clear());
         // Полную очистку аллокатора запрашиваем только при нехватке памяти.
         // M_PURGE_ALL у scudo, Android 12+. На старых версиях вызов просто ничего не делает.
         const M_PURGE_ALL: i32 = -104;

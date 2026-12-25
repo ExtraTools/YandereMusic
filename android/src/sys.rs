@@ -186,6 +186,16 @@ pub fn saved_audio(folder: &str) -> Option<String> {
     }).flatten()
 }
 
+pub fn download_update(asset: &yamusic_core::update::AndroidAsset, patch: bool) -> bool {
+    with_env(|env, activity| {
+        let url = env.new_string(&asset.url)?;
+        let hash = env.new_string(&asset.sha256)?;
+        env.call_method(activity, jni_str!("downloadUpdate"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;JZ)V"),
+            &[(&url).into(), (&hash).into(), JValue::Long(asset.bytes as i64), JValue::Bool(patch)])?;
+        Ok(())
+    }).is_some()
+}
+
 pub fn pick_update(patch: bool) {
     with_env(|env, activity| {
         env.call_method(activity, jni_str!("pickUpdate"), jni_sig!("(Z)V"), &[JValue::Bool(patch)])?;

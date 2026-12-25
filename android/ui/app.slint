@@ -303,6 +303,7 @@ export component App inherits EdgeSwipeGuard {
         Rectangle {
             x: root.wide-wave ? 0px : (wave.width - self.width) / 2;
             width: root.wide-wave ? min(600px, wave.width * 0.52) : min(560px, wave.width);
+            property <length> edge: clamp((self.width - 296px) / 3, 8px, 32px);
             height: wave.height;
             if !root.started: MusicTitle {
                 x: (parent.width - self.width) / 2;
@@ -326,7 +327,7 @@ export component App inherits EdgeSwipeGuard {
                         font-weight: 500;
                         vertical-alignment: center;
                         overflow: elide;
-                        max-width: clamp(wave.width - 178px, 72px, 240px);
+                        max-width: clamp(wave.width * (root.wide-wave ? 0.52 : 1) - 148px, 72px, 240px);
                     }
                     Rectangle {
                         width: 32px;
@@ -453,9 +454,9 @@ export component App inherits EdgeSwipeGuard {
 
             // Плашка трека. Во время игры слева кружок паузы, справа кружок лайка.
             Rectangle {
-                x: root.started ? 92.2px : 32px;
+                x: parent.edge + (root.started ? 62px : 0px);
                 y: wave.track-y;
-                width: parent.width - (root.started ? 184.4px : 64px);
+                width: max(0px, parent.width - 2 * self.x);
                 height: 56px;
                 border-radius: 28px;
                 clip: true;
@@ -533,7 +534,7 @@ export component App inherits EdgeSwipeGuard {
                 }
             }
             if root.started: Rectangle {
-                x: 32px;
+                x: parent.edge;
                 y: wave.track-y;
                 width: 56px;
                 height: 56px;
@@ -550,7 +551,7 @@ export component App inherits EdgeSwipeGuard {
                 }
             }
             if root.started: Rectangle {
-                x: parent.width - 88px;
+                x: parent.width - parent.edge - self.width;
                 y: wave.track-y;
                 width: 56px;
                 height: 56px;

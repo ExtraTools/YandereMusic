@@ -17,6 +17,7 @@ import android.widget.Toast;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -34,12 +35,45 @@ public final class UpdateProvider extends ContentProvider {
         Toast.makeText(context, text, Toast.LENGTH_LONG).show();
     }
 
+    static void download(Activity activity, String url, String hash, long size, boolean patch) {
+        if (!BUSY.compareAndSet(false, true)) {
+            MusicActivity.updateStatus("Обновление уже готовится", 0);
+            return;
+        }
+        new Thread(() -> {
+            String result = "Не удалось скачать обновление. Проверь соединение и повтори";
+            try {
+                File directory = directory(activity);
+                File source = File.createTempFile("download-", ".part", directory);
+                File apk;
+                try {
+                    UpdateDownload.fetch(url, hash, size, source, percent ->
+                            MusicActivity.updateStatus("Скачиваем " + (patch ? "патч" : "APK") + " · " + percent + "%", 1));
+                    MusicActivity.updateStatus(patch ? "Применяем патч…" : "Проверяем APK…", 1);
+                    try (InputStream input = new FileInputStream(source)) {
+                        apk = stage(activity, input, patch);
+                    }
+                } finally {
+                    source.delete();
+                }
+                activity.runOnUiThread(() -> install(activity, apk));
+                result = "Файл проверен. Подтверди установку в Android";
+            } catch (IOException | RuntimeException | PackageManager.NameNotFoundException e) {
+                if (patch) result = "Не удалось применить патч. Повтори или выбери полный APK";
+            } finally {
+                BUSY.set(false);
+                MusicActivity.updateStatus(result, 0);
+            }
+        }, "music-download-update").start();
+    }
+
     static void prepare(Activity activity, Uri uri, boolean patch) {
         if (!BUSY.compareAndSet(false, true)) return;
         message(activity, patch ? "Проверяем и применяем патч…" : "Проверяем APK…");
         new Thread(() -> {
-            try {
-                File apk = stage(activity, uri, patch);
+            try (InputStream input = activity.getContentResolver().openInputStream(uri)) {
+                if (input == null) throw new IOException("Не удалось открыть файл");
+                File apk = stage(activity, input, patch);
                 activity.runOnUiThread(() -> install(activity, apk));
             } catch (IOException | RuntimeException | PackageManager.NameNotFoundException e) {
                 String error = e instanceof IOException && e.getMessage() != null
@@ -62,13 +96,18 @@ public final class UpdateProvider extends ContentProvider {
         }
     }
 
+    private static File directory(Context context) throws IOException {
+        File directory = new File(context.getCacheDir(), "updates");
+        if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Нет места для обновления");
+        return directory;
+    }
+
     @SuppressWarnings("deprecation") // На Android 8 доступен GET_SIGNATURES.
-    private static File stage(Context context, Uri uri, boolean patch)
+    private static File stage(Context context, InputStream stream, boolean patch)
             throws IOException, PackageManager.NameNotFoundException {
         PackageManager pm = context.getPackageManager();
         PackageInfo current = pm.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNATURES);
-        File directory = new File(context.getCacheDir(), "updates");
-        if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Нет места для обновления");
+        File directory = directory(context);
         File[] previous = directory.listFiles();
         if (previous != null) {
             for (File file : previous) {
@@ -79,9 +118,7 @@ public final class UpdateProvider extends ContentProvider {
         boolean verified = false;
         try {
             int target = 0;
-            try (InputStream stream = context.getContentResolver().openInputStream(uri);
-                 OutputStream output = new BufferedOutputStream(new FileOutputStream(apk))) {
-                if (stream == null) throw new IOException("Не удалось открыть файл");
+            try (OutputStream output = new BufferedOutputStream(new FileOutputStream(apk))) {
                 InputStream input = new BufferedInputStream(stream);
                 if (patch) {
                     target = UpdatePatch.apply(new File(context.getApplicationInfo().sourceDir),

@@ -13,6 +13,12 @@ public final class MusicActivity extends NativeActivity {
     private static final int PICK_APK = 10;
     private static final int PICK_PATCH = 11;
 
+    static native void updateStatus(String status, int busy);
+
+    public void downloadUpdate(String url, String hash, long size, boolean patch) {
+        UpdateProvider.download(this, url, hash, size, patch);
+    }
+
     public void pickUpdate(boolean patch) {
         runOnUiThread(() -> {
             Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
