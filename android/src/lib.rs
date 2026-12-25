@@ -620,6 +620,10 @@ fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wa
         Status::Failed(e) => e.as_str(),
     };
     let status = s.error.as_ref().map(|(e, _)| e.as_str()).unwrap_or(status);
+    // При выбранном треке вместо статуса виден заголовок песни.
+    if s.track.is_some() && s.error.is_some() && now.get_status().as_str() != status {
+        toast(status);
+    }
     now.set_status(status.into());
 
     if ui.get_queue_visible() && (!Arc::ptr_eq(&queue.borrow(), &s.upcoming)
