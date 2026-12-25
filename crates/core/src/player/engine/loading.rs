@@ -11,14 +11,21 @@ use crate::player::{Audio, Msg, PrefetchKey};
 
 use super::Engine;
 
-pub(super) fn load_track(api: &Api, t: &Track, quality: u8) -> Res<Audio> {
-    if let Some((file, format)) = crate::player::LOCAL_AUDIO.get().and_then(|open| open(t)) {
+pub(super) fn local_audio(files: impl Iterator<Item = (std::fs::File, String)>) -> Option<Audio> {
+    for (file, format) in files {
         if let Ok(buf) = Buf::local(file) {
             if let Ok(dec) = Decoded::open(buf.reader()) {
-                return Ok((buf, dec, format));
+                return Some((buf, dec, format));
             }
         }
-        log(format!("трек {}: локальный файл не читается, запрашиваем поток", t.id));
+        log(format!("не удалось прочитать локальный файл ({format})"));
+    }
+    None
+}
+
+pub(super) fn load_track(api: &Api, t: &Track, quality: u8) -> Res<Audio> {
+    if let Some(audio) = crate::player::LOCAL_AUDIO.get().and_then(|open| local_audio(open(t))) {
+        return Ok(audio);
     }
     let link = api.stream_url(&t.id, quality)?;
     if !link.expects_flac() {

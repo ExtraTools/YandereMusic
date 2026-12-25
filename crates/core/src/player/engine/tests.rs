@@ -7,6 +7,17 @@ use std::collections::VecDeque;
 use std::io::Cursor;
 
 #[test]
+fn damaged_copy_falls_back_to_local_mp3() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let copies = [
+        (std::fs::File::open(root.join("Cargo.toml")).unwrap(), "FLAC".to_string()),
+        (std::fs::File::open(root.join("tests/fixtures/silence.mp3")).unwrap(), "MP3".to_string()),
+    ];
+    let (_, _, format) = super::loading::local_audio(copies.into_iter()).unwrap();
+    assert_eq!(format, "MP3");
+}
+
+#[test]
 fn failed_download_does_not_finish_or_repeat_the_track() {
     for repeat in [Repeat::Off, Repeat::One] {
         let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());

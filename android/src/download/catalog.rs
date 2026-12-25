@@ -118,15 +118,13 @@ pub fn invalidate() {
     *INDEX.lock().unwrap() = None;
 }
 
-pub fn open(t: &Track) -> Option<(std::fs::File, String)> {
+pub fn open(t: &Track) -> Box<dyn Iterator<Item = (std::fs::File, String)>> {
     let paths = INDEX.lock().unwrap().get_or_insert_with(|| Catalog::scan(&ROOTS)).candidates(t);
-    for path in paths {
+    Box::new(paths.into_iter().filter_map(|path| {
         let file = sys::music_dir().and_then(|base| std::fs::File::open(base.join(&path)).ok())
             .or_else(|| sys::open_audio(&path));
-        if let Some(file) = file.filter(|f| f.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)) {
-            let format = path.extension()?.to_str()?.to_uppercase();
-            return Some((file, format!("Локально · {format}")));
-        }
-    }
-    None
+        let file = file.filter(|f| f.metadata().is_ok_and(|m| m.is_file() && m.len() > 0))?;
+        let format = path.extension()?.to_str()?.to_uppercase();
+        Some((file, format!("Локально · {format}")))
+    }))
 }

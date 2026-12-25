@@ -166,19 +166,19 @@ fn playback_uses_id_then_legacy_and_checks_deleted_files() {
     std::fs::write(&file, b"song").unwrap();
     std::fs::write(legacy.join("Артист - Пусто.mp3"), []).unwrap();
     assert!(catalog::refresh() >= 3);
-    assert!(catalog::open(&track("z41")).is_some());
-    assert!(catalog::open(&track("Ночь")).is_some());
-    assert!(catalog::open(&track("Пусто")).is_none());
+    assert!(catalog::open(&track("z41")).next().is_some());
+    assert!(catalog::open(&track("Ночь")).next().is_some());
+    assert!(catalog::open(&track("Пусто")).next().is_none());
     assert!(run(&["Ночь"]).is_empty());
     let live = Track { id: "live42".into(), version: "Live".into(), ..track("Ночь") };
-    assert!(catalog::open(&live).is_none());
+    assert!(catalog::open(&live).next().is_none());
     let request = queue::Request::new(Arc::new(Api), "Likes".into(), Naming::Plain, vec![live.clone()], true);
     queue::enqueue(request, 0);
     assert_eq!(finish(), ["live42"]);
     catalog::refresh();
-    assert!(catalog::open(&live).is_some());
+    assert!(catalog::open(&live).next().is_some());
     std::fs::remove_file(file).unwrap();
-    assert!(catalog::open(&track("Ночь")).is_none());
+    assert!(catalog::open(&track("Ночь")).next().is_none());
 }
 
 #[test]

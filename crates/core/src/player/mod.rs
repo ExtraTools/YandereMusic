@@ -4,7 +4,7 @@ mod engine;
 mod queue;
 pub mod trailer;
 
-type LocalAudio = fn(&crate::api::Track) -> Option<(std::fs::File, String)>;
+type LocalAudio = fn(&crate::api::Track) -> Box<dyn Iterator<Item = (std::fs::File, String)>>;
 pub static LOCAL_AUDIO: std::sync::OnceLock<LocalAudio> = std::sync::OnceLock::new();
 pub static PREFETCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 mod wave_session;
