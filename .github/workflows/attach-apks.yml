@@ -16,7 +16,9 @@ jobs:
           set -euo pipefail
           attach() {
             local tag="$1" rev="$2" name="$3" sha="$4"
-            gh api "repos/$GITHUB_REPOSITORY/contents/releases/$name?ref=$rev" -H 'Accept: application/vnd.github.raw+json' > "$name"
+            curl --fail --silent --show-error --retry 2 -H "Authorization: Bearer $GH_TOKEN" \
+              -H 'Accept: application/vnd.github.raw+json' -o "$name" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/releases/$name?ref=$rev"
             echo "$sha  $name" | sha256sum --check
             if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$name"; then
               gh release upload "$tag" "$name" -R "$GITHUB_REPOSITORY"
