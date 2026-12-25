@@ -805,7 +805,7 @@ component BlockView inherits Rectangle {
     in property <Icons> icons;
     in property <length> artist-h;
     property <int> kind: root.block.kind;
-    property <bool> favorites: root.kind == K.play && root.block.text == "likes";
+    property <bool> favorites: root.kind == K.play && root.block.text.starts-with("likes");
     property <bool> has-heading: root.block.title != "" && root.kind != K.artist-head && root.kind != K.album-head && root.kind != K.list-head && root.kind != K.likes-head && root.kind != K.wave && root.kind != K.link && root.kind != K.about && root.kind != K.text && root.kind != K.empty && root.kind != K.vibes;
     property <length> head-h: root.has-heading ? 56px : 0;
     // У волн вкладки в одной строке с заголовком.
@@ -1558,7 +1558,7 @@ component BlockView inherits Rectangle {
             HorizontalLayout {
                 alignment: center;
                 spacing: 9px;
-                if !Pages.saving-likes: Image {
+                if !Pages.saving-likes && root.block.text == "likes": Image {
                     width: 21px;
                     height: 21px;
                     y: 17px;
@@ -1566,7 +1566,9 @@ component BlockView inherits Rectangle {
                     colorize: T.fg;
                 }
                 Text {
-                    text: Pages.saving-likes ? "Остановить" : "Скачать всё";
+                    text: Pages.saving-likes ? "Остановить"
+                        : root.block.text == "likes-refresh" ? "Обновляем…"
+                        : root.block.text == "likes-retry" ? "Повторить" : "Скачать всё";
                     font-weight: 700;
                     font-size: 16px;
                     color: T.fg;
@@ -1574,6 +1576,7 @@ component BlockView inherits Rectangle {
                 }
             }
             dl-touch := TouchArea {
+                enabled: Pages.saving-likes || root.block.text != "likes-refresh";
                 clicked => { Pages.action(root.index, Pages.saving-likes ? 7 : 6); }
             }
         }

@@ -477,7 +477,14 @@ impl St {
         }
         self.serial += 1;
         let id = self.serial;
-        let cached = self.cache.get(&key).cloned();
+        let mut cached = self.cache.get(&key)
+            .filter(|d| key != Key::Likes || !d.tracks().is_empty())
+            .cloned();
+        if key == Key::Likes {
+            if let Some(header) = cached.as_mut().and_then(|d| d.head.first_mut()) {
+                header.text = "likes-refresh".into();
+            }
+        }
         let hit = cached.is_some();
         self.stack.push(Entry { id, key: key.clone(), data: cached, error: String::new(), scroll: 0.0, blocks: Rc::new(VecModel::default()), parts: Vec::new(), loaded: Vec::new() });
         self.show();
@@ -498,13 +505,29 @@ impl St {
         crate::Session::spawn(move |session| {
             let res = fetch(&api, &uid, &key);
             // Сравниваем длинный список вне UI. Совпавшие строки и картинки уже на экране.
-            if let (Some(old), Ok(new)) = (previous, &res) {
-                if old.as_slice() == new.tracks() { return; }
+            let header = match (&previous, &res) {
+                (Some(old), Ok(new)) if old.as_slice() == new.tracks() => Some("likes"),
+                (Some(_), Err(_)) => Some("likes-retry"),
+                _ => None,
+            };
+            if let Some(text) = header {
+                session.post(move || { with(|s| s.likes_header(id, text)); });
+                return;
             }
             session.post(move || {
                 with(|s| s.loaded(id, key, res));
             });
         });
+    }
+
+    // До сверки с сервером кэш можно слушать, но нельзя отправлять в очередь загрузок.
+    fn likes_header(&mut self, id: u64, text: &str) {
+        let Some(entry) = self.stack.iter_mut().find(|e| e.id == id && e.key == Key::Likes) else { return };
+        let Some(header) = entry.data.as_mut().and_then(|d| d.head.first_mut()) else { return };
+        header.text = text.into();
+        if self.top().is_some_and(|e| e.id == id) {
+            self.rebuild_block(0);
+        }
     }
 
     fn loaded(&mut self, id: u64, key: Key, res: Result<PageData, String>) {
@@ -1075,6 +1098,14 @@ fn action(b: usize, n: i32) {
                 s.rebuild_block(b);
             }
             (6, _) => {
+                if e.key == Key::Likes && block.text != "likes" {
+                    if block.text == "likes-retry" {
+                        let id = e.id;
+                        s.likes_header(id, "likes-refresh");
+                        s.fetch_page(id, Key::Likes);
+                    }
+                    return;
+                }
                 let tracks: Vec<Track> = d.tracks().to_vec();
                 if tracks.is_empty() {
                     crate::toast("Нет доступных треков");
