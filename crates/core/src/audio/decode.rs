@@ -19,7 +19,7 @@ use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::units::Time;
+use symphonia::core::units::{Time, Timestamp};
 
 /// Сколько битых пакетов подряд пропустить, прежде чем считать трек оборвавшимся (как у rodio).
 const MAX_DECODE_RETRIES: usize = 3;
@@ -211,9 +211,9 @@ impl Source for Decoded {
             .seek(self.seek_mode, SeekTo::Time { time, track_id: Some(self.track) })
             .map_err(|_| SeekError::NotSupported { underlying_source: "decode::Decoded" })?;
         self.decoder.reset();
-        // Точно на место, как у rodio: после перехода к ближайшему пакету лишние кадры
-        // пропускаются.
-        let mut skip = seeked.required_ts.duration_from(seeked.actual_ts).map_or(0, |d| d.get());
+        // Symphonia уже отбрасывает кадры до нуля при декодировании с gapless.
+        let first = seeked.actual_ts.max(Timestamp::ZERO);
+        let mut skip = seeked.required_ts.duration_from(first).map_or(0, |d| d.get());
         loop {
             if !self.decode_next() {
                 self.buffer.clear();
@@ -228,6 +228,16 @@ impl Source for Decoded {
             skip -= frames;
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn restarting_mp3_preserves_all_audible_frames() {
+    let mp3 = include_bytes!("../../tests/fixtures/silence.mp3");
+    let mut audio = Decoded::open(std::io::Cursor::new(&mp3[..])).unwrap();
+    let samples = audio.by_ref().count();
+    audio.try_seek(Duration::ZERO).unwrap();
+    assert_eq!(audio.count(), samples);
 }
 
 #[cfg(test)]
