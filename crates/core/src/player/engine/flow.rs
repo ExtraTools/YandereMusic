@@ -209,14 +209,16 @@ impl Engine {
             None => {
                 self.q.current = None;
                 self.current_buf = None;
-                if self.q.list.is_some() {
+                // После ошибки входа запрос следующей порции волны не запустится.
+                let loading = self.q.is_wave() && (self.api.is_some() || self.wave.fetching);
+                if !loading {
                     self.paused = true;
                 }
                 self.release_output();
                 self.gen += 1;
                 let mut s = self.sh();
                 s.track = None;
-                s.loading = self.q.is_wave();
+                s.loading = loading;
             }
         }
         if self.q.queue.is_empty() {

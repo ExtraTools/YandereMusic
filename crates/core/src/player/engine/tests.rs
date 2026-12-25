@@ -103,6 +103,19 @@ fn excellent_quality_opens_flac_and_falls_back_to_playable_mp3() {
 }
 
 #[test]
+fn offline_list_ends_without_waiting_for_a_wave_request() {
+    let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
+    engine.q.list = Some(ListPlay { deferred: VecDeque::new(), all: vec![track], after: After::Wave(Source::Wave) });
+    engine.paused = false;
+    engine.play_from_queue();
+    assert!(engine.q.is_wave());
+    assert!(!engine.wave.fetching);
+    assert!(!engine.sh().loading);
+    assert!(engine.paused);
+}
+
+#[test]
 fn failed_login_still_completes_local_lookup() {
     let (tx, rx) = mpsc::channel();
     let mut engine = Engine::new(tx, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
