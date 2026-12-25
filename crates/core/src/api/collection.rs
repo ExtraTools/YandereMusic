@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use super::target;
-use super::client::{now, short, Api};
+use super::client::{now, Api};
 use super::types::{
     album_card, parse_album, parse_artist, parse_pin, parse_playlist, parse_top_artist, parse_track, playlist_card, playlist_entry_track,
     playlist_remove_index, parse_vibe_room, s, tabs, Artist, Card, Collection, Pin, Playlist, Res, Track, VibeRoom,
@@ -78,11 +78,11 @@ impl Api {
 
     /// Покинуть комнату «Моей волны на двоих».
     pub fn exit_vibe_room(&self, id: &str) -> Res<()> {
-        let (status, text) = self.send_text(self.desktop_req(Method::PUT, &format!("/wave/rooms/{id}/exit")))?;
+        let (status, _) = self.send_text(self.desktop_req(Method::PUT, &format!("/wave/rooms/{id}/exit")))?;
         if status.is_success() {
             Ok(())
         } else {
-            Err(format!("HTTP {status}: {}", short(&text)))
+            Err(format!("HTTP {status}"))
         }
     }
 
@@ -118,11 +118,11 @@ impl Api {
                 _ => return Err(format!("нельзя закрепить {target}")),
             }
         };
-        let (status, text) = self.send_text(self.desktop_req(method, path).query(&query).json(&body))?;
+        let (status, _) = self.send_text(self.desktop_req(method, path).query(&query).json(&body))?;
         if status.is_success() {
             Ok(())
         } else {
-            Err(format!("HTTP {status}: {}", short(&text)))
+            Err(format!("HTTP {status}"))
         }
     }
 
@@ -225,7 +225,7 @@ impl Api {
             self.req(Method::POST, &format!("/users/{uid}/dislikes/tracks/{action}"))
                 .form(&[("track-ids", track_full_id)]),
         )
-        .map(|v| crate::config::log(format!("dislike {action} {track_full_id}: {v}")))
+        .map(|_| ())
     }
 
     pub fn dislike_artist(&self, uid: &str, id: &str, remove: bool) -> Res<()> {
@@ -389,7 +389,7 @@ impl Api {
         if v.as_str() == Some("TOO_MANY_FILES") || v.get("result").and_then(Value::as_str) == Some("TOO_MANY_FILES") {
             return Ok(Upload::TooManyFiles);
         }
-        let target = v.get("post-target").and_then(Value::as_str).ok_or_else(|| format!("нет адреса загрузки: {}", short(&v.to_string())))?;
+        let target = v.get("post-target").and_then(Value::as_str).ok_or("нет адреса загрузки")?;
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let len = file.metadata().map_err(|e| e.to_string())?.len();
         let boundary = format!("----yml{:x}", now().as_nanos());
@@ -407,9 +407,9 @@ impl Api {
             .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
             .timeout(std::time::Duration::from_secs(3600))
             .body(reqwest::blocking::Body::sized(body, size));
-        let (status, text) = self.send_text(rb)?;
+        let (status, _) = self.send_text(rb)?;
         if !status.is_success() {
-            return Err(format!("HTTP {status}: {}", short(&text)));
+            return Err(format!("HTTP {status}"));
         }
         Ok(Upload::Sent)
     }

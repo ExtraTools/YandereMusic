@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn vorbis_comment() {
-        let blocks = flac_blocks(&Tags { title: "Песня", artist: "Исполнитель", album: "", year: Some(2010), track: None, cover: None }, "yamusic-rs test");
+        let blocks = flac_blocks(&Tags { title: "Песня", artist: "Исполнитель", album: "", year: Some(2010), track: None, cover: None }, "YandereMusic test");
         assert_eq!(blocks.len(), 1);
         let (kind, b) = &blocks[0];
         assert_eq!(*kind, 4);

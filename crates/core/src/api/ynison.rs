@@ -18,7 +18,8 @@ use super::Res;
 mod session;
 pub(crate) use session::{Change, Event, Session, Update};
 
-const APP: &str = "yamusic-rs";
+const APP: &str = "YandereMusic";
+const TITLE: &str = "Музыка";
 const DEVICE: (&str, u8) = if cfg!(target_os = "android") { ("ANDROID", 2) } else { ("WEB_DESKTOP", 9) };
 
 const REDIRECT: &str = "wss://ynison.music.yandex.ru/redirector.YnisonRedirectService/GetRedirectToYnison";
@@ -259,7 +260,7 @@ fn transfer_request(device_id: &str, ts: u64, target_id: &str) -> Value {
 
 fn check_error(state: &Value) -> Res<()> {
     match state.get("error").filter(|e| !e.is_null()) {
-        Some(e) => Err(format!("ynison: {e}")),
+        Some(_) => Err("ynison: сервер отклонил запрос".into()),
         None => Ok(()),
     }
 }
@@ -275,7 +276,8 @@ fn connect_with(token: &str, device_id: &str, active: Option<f32>, controller: b
     let mut redirect = open(REDIRECT, token, &protocol)?;
     let to = read_json(&mut redirect)?;
     let _ = redirect.close(None);
-    let host = to.get("host").and_then(Value::as_str).ok_or("ynison: нет host")?;
+    let host = to.get("host").and_then(Value::as_str).filter(|s| trusted_server(s))
+        .ok_or("ynison: недопустимый адрес сервера")?;
     protocol["Ynison-Redirect-Ticket"] = to.get("redirect_ticket").cloned().unwrap_or_default();
     protocol["Ynison-Session-Id"] = to.get("session_id").cloned().unwrap_or_default();
 
@@ -283,6 +285,13 @@ fn connect_with(token: &str, device_id: &str, active: Option<f32>, controller: b
     send_json(&mut ws, hello_with(device_id, active, controller))?;
     let state = read_json(&mut ws)?;
     Ok((ws, state))
+}
+
+/// Адрес второго сокета приходит от сервера. Не переносим OAuth на посторонние домены.
+fn trusted_server(value: &str) -> bool {
+    let Ok(addr) = value.parse::<tungstenite::http::uri::Authority>() else { return false };
+    !value.contains('@') && super::client::yandex_host(addr.host())
+        && (value == addr.host() || addr.port_u16().is_some())
 }
 
 fn open(url: &str, token: &str, protocol: &Value) -> Res<Socket> {
@@ -357,7 +366,7 @@ fn hello_with(device_id: &str, volume: Option<f32>, controller: bool) -> Value {
                     "volume_granularity": if player { 100 } else { 0 },
                 },
                 "info": {
-                    "device_id": device_id, "type": DEVICE.0, "title": "Яндекс Музыка RS",
+                    "device_id": device_id, "type": DEVICE.0, "title": TITLE,
                     "app_name": APP, "app_version": env!("CARGO_PKG_VERSION"),
                 },
                 "volume_info": { "volume": volume.unwrap_or_default().clamp(0.0, 1.0), "version": version },

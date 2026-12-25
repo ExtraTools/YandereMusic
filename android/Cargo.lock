@@ -4690,8 +4690,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "yamusic-rs-android"
-version = "1.0.0"
+name = "yanderemusic-android"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "glow 0.16.0",

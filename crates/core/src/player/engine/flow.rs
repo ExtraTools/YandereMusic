@@ -42,6 +42,8 @@ impl Engine {
     }
 
     pub(super) fn on_batch(&mut self, b: Batch, replace: bool) {
+        self.wave.attempts = 0;
+        self.wave.retry_at = None;
         self.wave.batch_id = b.batch_id;
         self.wave.clone_pending = false;
         self.wave.restore_last = None;
@@ -157,16 +159,25 @@ impl Engine {
 
     pub(super) fn play(&mut self) {
         self.paused = false;
+        if !self.loaded && self.q.current.is_some() && !self.sh().loading {
+            self.errors_in_row = 0;
+            self.start_current();
+            return;
+        }
         if let Some(pos) = self.held_pos.filter(|_| self.loaded && self.audio.is_none()) {
+            self.broke_at = None;
             if !self.restore_at(pos) {
                 self.paused = true;
+                self.release_output();
+                self.held_pos = Some(pos);
                 self.error(NO_OUTPUT);
                 return;
             }
+            self.sh().error = None;
         }
         let loaded = self.loaded;
         if let Some(l) = self.wave.listen.as_mut().filter(|_| loaded) {
-            l.go();
+            l.go(self.clock.as_ref());
         }
         if self.q.current.is_none() {
             if self.q.list.is_some() {

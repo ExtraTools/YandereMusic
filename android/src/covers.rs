@@ -38,7 +38,9 @@ thread_local! {
 
 impl Images {
     pub fn new() -> Images {
-        let loader = Loader::new(|key, img| {
+        // Рабочие потоки принадлежат процессу. При пересоздании Activity повторно используем пул.
+        static LOADER: std::sync::OnceLock<Loader> = std::sync::OnceLock::new();
+        let loader = LOADER.get_or_init(|| Loader::new(|key, img| {
             let _ = slint::invoke_from_event_loop(move || {
                 CURRENT.with(|c| {
                     if let Some(images) = c.borrow().as_ref() {
@@ -46,7 +48,7 @@ impl Images {
                     }
                 });
             });
-        });
+        })).clone();
         let images = Images { inner: Default::default(), loader };
         CURRENT.with(|c| *c.borrow_mut() = Some(images.clone()));
         images
@@ -101,6 +103,11 @@ impl Images {
         }
     }
 
+    pub fn reset(&self) {
+        self.cancel_pending();
+        *self.inner.borrow_mut() = Inner::default();
+    }
+
     pub fn clear(&self) {
         let mut inner = self.inner.borrow_mut();
         inner.cache.clear();
@@ -117,7 +124,7 @@ impl Images {
 
     fn done(&self, key: String, img: Option<RgbaImage>) {
         let mut inner = self.inner.borrow_mut();
-        let waiters = inner.waiting.remove(&key).unwrap_or_default();
+        let Some(waiters) = inner.waiting.remove(&key) else { return };
         let Some(img) = img else { return };
         let bytes = img.pixels.len();
         let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&img.pixels, img.width, img.height);

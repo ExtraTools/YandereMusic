@@ -19,12 +19,13 @@ $sdk = @($env:ANDROID_HOME, [Environment]::GetEnvironmentVariable('ANDROID_HOME'
 if (-not $sdk) { throw 'ANDROID_HOME не задан' }
 # Slint собирает свой Java-помощник и ищет android.jar по этой переменной.
 $env:ANDROID_HOME = $sdk
-$ndk = Get-ChildItem "$sdk\ndk" -Directory | Sort-Object { [version]$_.Name } | Select-Object -Last 1 -ExpandProperty FullName
-# Skia из Slint 1.19 собрана под libc++ из NDK r30: со старым libc++_shared.so APK падает при запуске.
-if ([version](Split-Path $ndk -Leaf) -lt [version]'30.0') { throw "Нужен NDK r30 или новее, а есть $ndk" }
-$bt = Get-ChildItem "$sdk\build-tools" -Directory | Sort-Object { [version]$_.Name } | Select-Object -Last 1 -ExpandProperty FullName
-$platform = Get-ChildItem "$sdk\platforms" -Directory | Sort-Object { [int]($_.Name -replace 'android-', '') } | Select-Object -Last 1 -ExpandProperty FullName
-if (-not $env:JAVA_HOME) { $env:JAVA_HOME = 'E:\Android\android-studio\jbr' }
+# Для Slint 1.19 используем тот же libc++ и SDK, что при сборке на Linux.
+$ndk = Join-Path $sdk 'ndk\30.0.16248370'
+$bt = Join-Path $sdk 'build-tools\35.0.0'
+$platform = Join-Path $sdk 'platforms\android-35'
+if (-not (Test-Path "$ndk\source.properties")) { throw 'Нужен Android NDK 30.0.16248370' }
+if (-not (Test-Path "$bt\aapt2.exe") -or -not (Test-Path "$platform\android.jar")) { throw 'Нужны Build Tools 35.0.0 и Android SDK 35' }
+if (-not $env:JAVA_HOME) { throw 'JAVA_HOME не задан' }
 
 $triple = @{ 'x86_64' = 'x86_64-linux-android'; 'arm64-v8a' = 'aarch64-linux-android' }[$Abi]
 $api = 26
@@ -39,13 +40,14 @@ $env:ANDROID_NDK_ROOT = $ndk
 $env:ANDROID_NDK = $ndk
 # skia-bindings не может скачать свои бинарники, если в пути есть кириллица (curl 23),
 # поэтому сборка идёт в папку с латинским путём.
-if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = 'E:\Android\cargo-target\yamusic-rs' }
+if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA 'YandereMusic\target' }
 $target = $env:CARGO_TARGET_DIR
 $env:ANDROID_NDK_HOME = $ndk
 
 $here = $PSScriptRoot
 $buildProfile = if ($DebugBuild) { 'debug' } elseif ($Fast) { 'fast' } else { 'release' }
-$cargoArgs = @('build', '--target', $triple, '--manifest-path', "$here\Cargo.toml")
+if (-not $env:RUSTFLAGS) { $env:RUSTFLAGS = '-C link-arg=-Wl,-z,max-page-size=16384' }
+$cargoArgs = @('build', '--locked', '--target', $triple, '--manifest-path', "$here\Cargo.toml")
 if (-not $DebugBuild) { $cargoArgs += @('--profile', $buildProfile) }
 & cargo @cargoArgs
 if ($LASTEXITCODE -ne 0) { throw 'cargo build упал' }
@@ -70,7 +72,7 @@ if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile упал' }
 & "$bt\aapt2.exe" link -o $unsigned --debug-mode --manifest "$here\AndroidManifest.xml" -I "$platform\android.jar" --java $gen "$out\res.zip"
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link упал' }
 
-# Java нужен только сервису шторки: у NativeActivity своего кода нет.
+# NativeActivity, медиасервис, хранилище и вспомогательные классы Android.
 $sources = Get-ChildItem "$out\java", $gen -Recurse -Filter *.java | ForEach-Object FullName
 & "$env:JAVA_HOME\bin\javac.exe" --release 11 -nowarn -encoding UTF-8 -classpath "$platform\android.jar" -d $classes @sources
 if ($LASTEXITCODE -ne 0) { throw 'javac упал' }
@@ -88,19 +90,28 @@ try {
 } finally { $zip.Dispose() }
 
 $aligned = "$out\aligned.apk"
-& "$bt\zipalign.exe" -p -f 4 $unsigned $aligned
+& "$bt\zipalign.exe" -P 16 -f 4 $unsigned $aligned
 if ($LASTEXITCODE -ne 0) { throw 'zipalign упал' }
 
 $userHome = @($env:ANDROID_USER_HOME, [Environment]::GetEnvironmentVariable('ANDROID_USER_HOME', 'User'), "$HOME\.android") | Where-Object { $_ } | Select-Object -First 1
 $keystore = Join-Path $userHome 'debug.keystore'
 if (-not (Test-Path $keystore)) {
+    Write-Warning 'Создаётся отладочный ключ только для локального тестирования.'
+    New-Item -ItemType Directory -Force $userHome | Out-Null
     & "$env:JAVA_HOME\bin\keytool.exe" -genkeypair -keystore $keystore -storepass android -alias androiddebugkey -keypass android -dname 'CN=Android Debug,O=Android,C=US' -keyalg RSA -keysize 2048 -validity 10000 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Не удалось создать отладочный ключ' }
 }
 $apk = "$out\yamusic-rs-$Abi.apk"
 & "$bt\apksigner.bat" sign --v1-signing-enabled true --ks $keystore --ks-pass pass:android --out $apk $aligned
 if ($LASTEXITCODE -ne 0) { throw 'apksigner упал' }
-"APK: $apk ({0:N1} МБ)" -f ((Get-Item $apk).Length / 1MB)
+& "$bt\apksigner.bat" verify --verbose --print-certs $apk
+if ($LASTEXITCODE -ne 0) { throw 'Не прошла проверка подписи APK' }
+& "$bt\zipalign.exe" -c -P 16 4 $apk
+if ($LASTEXITCODE -ne 0) { throw 'Не прошла проверка выравнивания APK' }
+Get-FileHash -Algorithm SHA256 $apk
+"Отладочный APK: $apk ({0:N1} МБ)" -f ((Get-Item $apk).Length / 1MB)
 
 if ($Install) {
     & "$sdk\platform-tools\adb.exe" install -r $apk
+    if ($LASTEXITCODE -ne 0) { throw 'Не удалось установить отладочный APK' }
 }

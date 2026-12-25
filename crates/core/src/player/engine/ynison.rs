@@ -72,7 +72,10 @@ impl Engine {
             }
             let Some(api) = &self.api else { return };
             let volume = self.ynison.system_volume.unwrap_or(self.volume);
-            self.ynison.session = Some(Session::start(api.token().to_owned(), volume));
+            let tx = self.tx.clone();
+            self.ynison.session = Some(Session::start(api.token().to_owned(), volume, move || {
+                let _ = tx.send(Msg::Ynison);
+            }));
         }
         self.publish_queue();
     }
@@ -150,6 +153,7 @@ impl Engine {
             done(Err("нет входа".into()));
             return;
         };
+        let session = self.session;
         if let Some(target_id) = target {
             let now = if self.ynison.session.is_some() {
                 self.publish_status();
@@ -164,7 +168,7 @@ impl Engine {
             std::thread::spawn(move || {
                 let res = crate::api::ynison::transfer(api.token(), &crate::api::ynison::device_id(), &target_id, now);
                 if res.is_ok() {
-                    let _ = tx.send(Msg::TransferOut);
+                    let _ = tx.send(Msg::TransferOut(session));
                 }
                 done(res);
             });
@@ -178,7 +182,7 @@ impl Engine {
         std::thread::spawn(move || {
             let ctl = format!("{}-ctl", crate::api::ynison::device_id());
             let res = crate::api::ynison::playing(api.token(), &ctl).and_then(|p| resolve_playing(&api, p));
-            let _ = tx.send(Msg::Claimed { res, done });
+            let _ = tx.send(Msg::Claimed { session, res, done });
         });
     }
 

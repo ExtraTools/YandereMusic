@@ -1,4 +1,4 @@
-package io.github.spolzermod.yamusicrs;
+package app.local.yamusicrs.likes;
 
 import android.app.Activity;
 import android.os.Build;

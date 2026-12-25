@@ -9,16 +9,16 @@ cd "$(dirname "$0")/.."
 
 : "${ANDROID_HOME:?ANDROID_HOME не задан}"
 : "${JAVA_HOME:?JAVA_HOME не задан}"
-latest() { ls -d "$1"/*/ | sort -V | tail -1 | sed 's:/$::'; }
+umask 077
 # Skia из Slint 1.19 собрана под libc++ из NDK r30: с libc++_shared.so из NDK постарше APK
 # падает при запуске (нет std::__hash_memory).
 NDK_VERSION=30.0.16248370
 NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
 [ -d "$NDK" ] || { echo "Нет NDK $NDK_VERSION: sdkmanager \"ndk;$NDK_VERSION\"" >&2; exit 1; }
-BT=$(latest "$ANDROID_HOME/build-tools")
+BT="$ANDROID_HOME/build-tools/35.0.0"
 # Как targetSdkVersion в манифесте: у раннера самая новая платформа бывает предварительной.
 PLATFORM="$ANDROID_HOME/platforms/android-35"
-[ -d "$PLATFORM" ] || PLATFORM=$(ls -d "$ANDROID_HOME"/platforms/android-*/ | sed 's:/$::' | sort -t- -k2 -n | tail -1)
+[ -x "$BT/aapt2" ] && [ -f "$PLATFORM/android.jar" ] || { echo "Нужны build-tools;35.0.0 и platforms;android-35" >&2; exit 1; }
 
 ABI=arm64-v8a
 TRIPLE=aarch64-linux-android
@@ -31,11 +31,12 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
 export ANDROID_NDK_ROOT="$NDK" ANDROID_NDK="$NDK" ANDROID_NDK_HOME="$NDK"
 
 TARGET="${CARGO_TARGET_DIR:-android/target}"
-cargo build --release --target "$TRIPLE" --manifest-path android/Cargo.toml --target-dir "$TARGET"
+cargo build --locked --release --target "$TRIPLE" --manifest-path android/Cargo.toml --target-dir "$TARGET"
 
-OUT=target/apk
+mkdir -p target/apk
+OUT=$(mktemp -d target/apk/.build.XXXXXXXX)
+trap 'rm -rf -- "$OUT"' EXIT
 STAGE="$OUT/stage"
-rm -rf "$OUT"
 mkdir -p "$STAGE/lib/$ABI"
 cp "$TARGET/$TRIPLE/release/libyamusic.so" "$STAGE/lib/$ABI/"
 # oboe собран с c++_shared: библиотеку надо положить рядом.
@@ -45,7 +46,7 @@ UNSIGNED="$OUT/unsigned.apk"
 "$BT/aapt2" compile --dir android/res -o "$OUT/res.zip"
 "$BT/aapt2" link -o "$UNSIGNED" --manifest android/AndroidManifest.xml -I "$PLATFORM/android.jar" --java "$OUT/gen" "$OUT/res.zip"
 
-# Java нужен только сервису шторки: у NativeActivity своего кода нет.
+# Оболочка NativeActivity, медиасервис и системные интеграции.
 find android/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 "$JAVA_HOME/bin/javac" --release 11 -nowarn -encoding UTF-8 -classpath "$PLATFORM/android.jar" -d "$OUT/classes" @"$OUT/sources.txt"
 "$BT/d8" --release --min-api "$API" --lib "$PLATFORM/android.jar" --output "$STAGE" $(find "$OUT/classes" -name '*.class')
@@ -57,8 +58,9 @@ APK="$OUT/yamusic-rs-$ABI.apk"
 # Подпись v1 apksigner при minSdk 26 пропускает, а установщики некоторых оболочек без неё пишут «нет сертификата».
 SIGN="--v1-signing-enabled true"
 if [ -n "${ANDROID_KEYSTORE:-}" ]; then
+  : "${ANDROID_KEYSTORE_PASSWORD:?Не указан пароль ключа}" "${ANDROID_KEY_ALIAS:?Не указан псевдоним ключа}"
   KS="$OUT/release.keystore"
-  echo "$ANDROID_KEYSTORE" | base64 -d > "$KS"
+  printf '%s' "$ANDROID_KEYSTORE" | base64 -d > "$KS"
   "$BT/apksigner" sign $SIGN --ks "$KS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --ks-key-alias "$ANDROID_KEY_ALIAS" --out "$APK" "$OUT/aligned.apk"
   rm -f "$KS"
 else
@@ -68,5 +70,12 @@ else
     -dname 'CN=Debug' -keyalg RSA -keysize 2048 -validity 30 >/dev/null
   "$BT/apksigner" sign $SIGN --ks "$KS" --ks-pass pass:android --out "$APK" "$OUT/aligned.apk"
 fi
-"$BT/apksigner" verify "$APK"
-ls -l "$APK"
+"$BT/apksigner" verify --verbose --print-certs "$APK"
+"$BT/zipalign" -c -P 16 4 "$APK"
+"$BT/aapt" dump badging "$APK" | grep -E '^(package:|application-label:|sdkVersion:|targetSdkVersion:|native-code:)'
+for lib in "$STAGE"/lib/"$ABI"/*.so; do
+  "$LLVM/bin/llvm-readelf" -lW "$lib" | awk '$1 == "LOAD" { count++; if ($NF !~ /^0x(4000|8000|10000)$/) bad=1 } END { exit(!count || bad) }' ||
+    { echo "Библиотека $lib не выровнена на 16 КБ" >&2; exit 1; }
+done
+mv -f "$APK" "target/apk/yamusic-rs-$ABI.apk"
+sha256sum "target/apk/yamusic-rs-$ABI.apk"

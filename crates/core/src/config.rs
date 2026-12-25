@@ -32,7 +32,7 @@ pub struct Config {
     pub volume: f32,
     pub discord_enabled: bool,
     pub discord_app_id: String,
-    /// Версия RS, в которой спрятали карточку доната: в следующей она снова видна.
+    /// Старое поле настроек, сохраняем для совместимости при откате.
     pub donate_hidden: String,
     /// system / light / dark
     pub theme: String,
@@ -106,7 +106,7 @@ impl Default for Config {
             token_plain: None,
             token_expires: None,
             volume: 0.6,
-            discord_enabled: true,
+            discord_enabled: false,
             discord_app_id: String::new(),
             donate_hidden: String::new(),
             theme: "system".into(),
@@ -127,7 +127,7 @@ impl Default for Config {
             download_flac: false,
             log_volume: false,
             hidden_blocks: Vec::new(),
-            check_updates: true,
+            check_updates: false,
             update_notify_only: false,
             allow_explicit: true,
             add_to_end: false,
@@ -224,12 +224,33 @@ impl Config {
 
     pub fn load() -> Self {
         let path = dir().join("config.json");
+        let backup = dir().join("config.json.bad");
+        if cfg!(target_os = "android") {
+            // В старой копии повреждённых настроек мог остаться вход открытым текстом.
+            if let Ok(raw) = std::fs::read_to_string(&backup) {
+                if let Some(clean) = sanitized_copy(&raw) {
+                    let tmp = backup.with_extension("bad.tmp");
+                    if write_private(&tmp, &clean).and_then(|_| std::fs::rename(tmp, &backup)).is_err() {
+                        log("не удалось очистить резервную копию настроек");
+                    }
+                }
+            }
+        }
         let mut c = match std::fs::read_to_string(&path) {
             Ok(s) => Self::parse(&s).unwrap_or_else(|| {
-                // Испорченный файл не затираем молча: копия остаётся рядом.
-                let _ = std::fs::copy(&path, dir().join("config.json.bad"));
                 let (c, bad) = Self::parse_by_field(&s);
-                log(format!("config.json не читается целиком, сброшены: {}; копия в config.json.bad", bad.join(", ")));
+                if cfg!(target_os = "android") {
+                    // Если JSON вообще не разобрать, вход нельзя безопасно отделить от настроек.
+                    if let Some(clean) = sanitized_copy(&s) {
+                        let _ = write_private(&backup, &clean);
+                    } else if serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&s).is_ok() {
+                        let _ = write_private(&backup, s.as_bytes());
+                    }
+                    log(format!("config.json повреждён, сброшено полей: {}", bad.len()));
+                } else {
+                    let _ = std::fs::copy(&path, backup);
+                    log(format!("config.json не читается целиком, сброшены: {}; копия в config.json.bad", bad.join(", ")));
+                }
                 c
             }),
             Err(_) => Config::default(),
@@ -240,11 +261,11 @@ impl Config {
         if c.token.is_none() && c.token_sealed.is_some() {
             log("сохранённый токен не прочитался (другая учётная запись, связка ключей заперта или в ней нет записи?) — нужно войти заново");
         }
-        if let Some(plain) = c.token_plain.clone().filter(|t| !t.trim().is_empty()) {
+        if let Some(plain) = c.token_plain.take().filter(|t| !t.trim().is_empty()) {
             if c.token.is_none() {
                 c.token = Some(plain.trim().to_string());
             }
-            // Открытый токен с диска убираем сразу.
+            // На Android переносим старый вход в Keystore. При ошибке исходный файл остаётся цел.
             c.save();
         }
         c
@@ -275,7 +296,13 @@ impl Config {
     }
 
     pub fn save(&self) {
-        let _ = std::fs::create_dir_all(dir());
+        if let Err(e) = self.try_save() {
+            log(format!("настройки не сохранены: {e}"));
+        }
+    }
+
+    pub fn try_save(&self) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir())?;
         let mut disk = self.clone();
         // Токен не прочитался (связка ключей заперта) — запись о нём не трогаем, иначе после
         // разблокировки входить придётся заново. Стирают её только forget_token и forget_refresh.
@@ -288,18 +315,20 @@ impl Config {
         }
         // Спрятать некуда (Linux без связки ключей) — открытым текстом, в файле только для владельца.
         disk.token_plain = if disk.token_sealed.is_none() { self.token.clone() } else { None };
-        if let Ok(s) = serde_json::to_string_pretty(&disk) {
-            let path = dir().join("config.json");
-            let tmp = dir().join("config.json.tmp");
-            if write_private(&tmp, s.as_bytes()).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
+        if cfg!(target_os = "android") && (disk.token_plain.is_some() || (self.refresh_token.is_some() && disk.refresh_sealed.is_none())) {
+            return Err(std::io::Error::other("не удалось защитить вход в Android Keystore"));
         }
+        let bytes = serde_json::to_vec_pretty(&disk)?;
+        let path = dir().join("config.json");
+        let tmp = dir().join("config.json.tmp");
+        write_private(&tmp, &bytes)?;
+        std::fs::rename(tmp, path)
     }
 
     /// Выход или токен отозван: убрать и из памяти, и с диска.
     pub fn forget_token(&mut self) {
         self.token = None;
+        self.token_plain = None;
         self.token_sealed = None;
         (secrets().forget)("token");
     }
@@ -309,6 +338,17 @@ impl Config {
         self.refresh_sealed = None;
         (secrets().forget)("refresh");
     }
+}
+
+/// Чистим только известные поля входа, остальные настройки сохраняем как есть.
+fn sanitized_copy(json: &str) -> Option<Vec<u8>> {
+    let mut obj: serde_json::Map<String, serde_json::Value> = serde_json::from_str(json).ok()?;
+    let size = obj.len();
+    for key in ["token", "refresh_token", "token_sealed", "refresh_sealed", "token_expires"] {
+        obj.remove(key);
+    }
+    if obj.len() == size { return None; }
+    serde_json::to_vec_pretty(&obj).ok()
 }
 
 /// На Linux без связки ключей токен лежит открытым текстом, поэтому файл сразу создаётся
@@ -383,4 +423,14 @@ fn bad_value_resets_only_itself() {
     assert_eq!(c.crossfade_secs, 6);
     assert_eq!(c.volume, Config::default().volume);
     assert_eq!(c.eq_gains, Config::default().eq_gains);
+}
+
+#[cfg(test)]
+#[test]
+fn broken_settings_backup_preserves_preferences_but_no_credentials() {
+    let raw = r#"{"token":"test","token_sealed":"x","refresh_token":"y","refresh_sealed":"z","token_expires":1,"theme":"dark","eq_gains":null}"#;
+    let clean: serde_json::Value = serde_json::from_slice(&sanitized_copy(raw).unwrap()).unwrap();
+    assert_eq!(clean, serde_json::json!({"theme":"dark","eq_gains":null}));
+    assert!(sanitized_copy(&clean.to_string()).is_none());
+    assert!(sanitized_copy(r#"{"token":"test","#).is_none());
 }

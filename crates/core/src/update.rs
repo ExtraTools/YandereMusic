@@ -1,4 +1,4 @@
-//! Проверка обновлений через релизы GitHub, общая для десктопа и Android.
+//! Проверка выпусков через GitHub для десктопа. Android открывает страницу в браузере по запросу.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -89,9 +89,9 @@ pub fn check(app: AppInfo<'_>) -> Result<Option<Release>, String> {
     }
     let api = app.repository.replace("https://github.com/", "https://api.github.com/repos/");
     let resp = http_client(app)?.get(format!("{api}/releases/latest")).send().map_err(|e| crate::config::chain(&e))?;
-    // 404 — релизов ещё нет.
+    // Для закрытого репозитория GitHub также возвращает 404 без доступа к выпускам.
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
+        return Err("выпуски не найдены или репозиторий недоступен без входа".into());
     }
     if !resp.status().is_success() {
         if let Some(at) = retry_at(resp.headers(), unix_now()) {

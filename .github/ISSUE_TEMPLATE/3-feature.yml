@@ -1,11 +1,11 @@
 name: Идея
-description: Чего не хватает в RS
+description: Чего не хватает в YandereMusic
 labels: [enhancement]
 body:
   - type: markdown
     attributes:
       value: |
-        Главное правило проекта — быть копией официального приложения, только лёгкой. Поэтому быстрее всего берутся идеи, которые уже есть в оригинале. Своё сверх оригинала тоже бывает (классическое оформление, статус в Discord), но такое лучше сначала обсудить в [идеях](https://github.com/SpolzerMod/yamusic-rs/discussions/categories/ideas).
+        Опишите задачу слушателя. Укажите, как оценить влияние на стабильность, звук и расход заряда.
 
   - type: dropdown
     id: origin

@@ -49,13 +49,17 @@ impl Session {
         (Self { tx, rx, revision: 0 }, updates, events)
     }
 
-    pub fn start(token: String, volume: f32) -> Self {
+    pub fn start(token: String, volume: f32, wake: impl Fn() + Send + 'static) -> Self {
         let (session, updates, events) = Self::channel();
         let started = now_ms();
         std::thread::Builder::new()
             .name("ynison".into())
             .spawn(move || {
-                Worker::new(device_id(), events, updates, volume, started).run(&token);
+                let mut worker = Worker::new(device_id(), events, updates, volume, started);
+                worker.wake = Box::new(wake);
+                worker.run(&token);
+                let _ = worker.events.send(Event::Lost);
+                (worker.wake)();
             })
             .expect("ynison thread");
         session
@@ -84,6 +88,8 @@ pub(super) fn now_ms() -> u64 {
 
 #[derive(Default)]
 struct Pending {
+    // Помним состояние и после успешной отправки, когда status уже нет.
+    paused: bool,
     queue: Option<Now>,
     status: Option<Playback>,
     volume: Option<f32>,
@@ -104,6 +110,7 @@ impl Pending {
                 self.status = status.or(self.status).map(|p| Playback { paused: true, ..p });
             }
         }
+        if let Some(status) = self.status { self.paused = status.paused; }
     }
 
     fn player_request(&self, id: &str, ts: u64, claim: bool) -> Option<Value> {
@@ -190,6 +197,7 @@ enum Leave {
 struct Worker {
     device: String,
     events: Sender<Event>,
+    wake: Box<dyn Fn() + Send>,
     updates: Receiver<(u64, Update)>,
     volume: f32,
     pending: Pending,
@@ -206,6 +214,7 @@ impl Worker {
         Self {
             device,
             events,
+            wake: Box::new(|| {}),
             updates,
             volume,
             started,
@@ -229,11 +238,25 @@ impl Worker {
         }
     }
 
+    /// Уже открытый сокет слушает команды на паузе. Порванный ждёт возобновления
+    /// воспроизведения без попыток соединиться и без таймера.
+    fn ready_to_connect(&mut self) -> bool {
+        while self.drain() && self.pending.done.is_none() {
+            if !self.pending.paused { return true; }
+            match self.updates.recv() {
+                Ok((revision, update)) if revision == self.revision => self.pending.push(update),
+                Ok((_, Update::Leave(_, _))) | Err(_) => return false,
+                Ok(_) => {}
+            }
+        }
+        false
+    }
+
     fn run(&mut self, token: &str) {
         let Ok((_, first)) = self.updates.recv() else { return };
         self.pending.push(first);
         let mut retry = 1;
-        while self.drain() {
+        while self.ready_to_connect() {
             let start = Instant::now();
             match self.connected(token) {
                 Ok(()) => break,
@@ -246,14 +269,15 @@ impl Worker {
                 retry = 1;
             }
             let deadline = Instant::now() + Duration::from_secs(retry);
-            while Instant::now() < deadline {
+            while !self.pending.paused && Instant::now() < deadline {
                 match self.updates.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                    Ok((_, Update::Leave(_, _))) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Ok((_, Update::Leave(_, done))) => { let _ = done.send(()); return; }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     Ok((rev, update)) if rev == self.revision => self.pending.push(update),
                     _ => {}
                 }
             }
-            retry = (retry * 2).min(60);
+            retry = if self.pending.paused { 1 } else { (retry * 2).min(60) };
         }
         if let Some(done) = self.pending.done.take() {
             let _ = done.send(());
@@ -261,8 +285,8 @@ impl Worker {
     }
 
     fn receive(&mut self, state: &Value, initial: bool) -> Res<bool> {
-        if let Some(e) = state.get("error").filter(|e| !e.is_null()) {
-            return Err(format!("сервер отклонил состояние: {e}"));
+        if state.get("error").is_some_and(|e| !e.is_null()) {
+            return Err("сервер отклонил состояние".into());
         }
         // Даже первая попытка могла надолго задержаться из-за отсутствия сети.
         let newer = |key: &str| {
@@ -275,7 +299,8 @@ impl Worker {
         for event in self.versions.observe(state, &self.device, initial) {
             match event {
                 Event::Lost => return Ok(false),
-                Event::Player(..) => {
+                Event::Player(ref player, change) => {
+                    if change != Change::Queue { self.pending.paused = player.paused; }
                     // Уже поставленные в канал локальные снимки старше этой команды.
                     self.revision += 1;
                     self.pending.queue = None;
@@ -289,6 +314,7 @@ impl Worker {
             if self.events.send(event).is_err() {
                 return Ok(false);
             }
+            (self.wake)();
         }
         Ok(true)
     }

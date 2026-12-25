@@ -3,7 +3,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Ответы на частые вопросы уже есть в [README](https://github.com/SpolzerMod/yamusic-rs#вопросы). Если что-то сломалось, лучше открыть [issue](https://github.com/SpolzerMod/yamusic-rs/issues/new/choose): там форма подскажет, что приложить.
+        Сначала проверьте [документацию](https://github.com/ExtraTools/YandereMusic#readme). Ошибку можно описать в [закрытом репозитории](https://github.com/ExtraTools/YandereMusic/issues/new/choose).
 
   - type: dropdown
     id: platform

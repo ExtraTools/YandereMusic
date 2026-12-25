@@ -1,0 +1,4 @@
+• The app is now called «Музыка».
+• Playback resumes after brief interruptions.
+• Downloads handle tracks with identical titles more reliably.
+• Android Keystore protects sign-in data.

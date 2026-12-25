@@ -4,7 +4,8 @@ version = "1.0.0"
 edition = "2021"
 rust-version = "1.95"
 license = "GPL-3.0-only"
-description = "Яндекс Музыка RS — неофициальный клиент Яндекс Музыки на Rust"
+description = "Музыка — неофициальный клиент Яндекс Музыки на Rust"
+publish = false
 repository = "https://github.com/ExtraTools/YandereMusic"
 
 [workspace]

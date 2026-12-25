@@ -102,11 +102,11 @@ impl Api {
 
     /// Очистить историю поиска пользователя.
     pub fn clear_search_history(&self, uid: &str) -> Res<()> {
-        let (status, text) = self.send_text(self.desktop_req(Method::GET, &format!("/users/{uid}/search-history/clear")))?;
+        let (status, _) = self.send_text(self.desktop_req(Method::GET, &format!("/users/{uid}/search-history/clear")))?;
         if status.is_success() {
             Ok(())
         } else {
-            Err(format!("HTTP {status}: {}", text.chars().take(120).collect::<String>()))
+            Err(format!("HTTP {status}"))
         }
     }
 

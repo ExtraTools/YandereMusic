@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 type Res<T> = Result<T, String>;
 
@@ -60,10 +61,11 @@ fn read_moov(f: &mut File) -> Res<Vec<u8>> {
             }
             s => (8, s as u64),
         };
-        if size < head {
-            break;
+        if size < head || size > len - at {
+            return Err("некорректный размер блока MP4".into());
         }
         if &h[4..8] == b"moov" {
+            if size > 32 << 20 { return Err("слишком большой блок moov".into()); }
             let mut moov = vec![0u8; (size - head) as usize];
             f.read_exact(&mut moov).map_err(|e| e.to_string())?;
             return Ok(moov);
@@ -107,6 +109,9 @@ fn layout(moov: &[u8]) -> Res<Layout> {
 
     let stsz = child(stbl, b"stsz")?;
     let (fixed, count) = (be32(stsz, 4)?, be32(stsz, 8)? as usize);
+    if count == 0 || count > 4_000_000 {
+        return Err("неподдерживаемое количество кадров FLAC".into());
+    }
     let size = |i: usize| if fixed != 0 { Ok(fixed as u64) } else { be32(stsz, 12 + 4 * i).map(|s| s as u64) };
 
     let offsets: Vec<u64> = if let Ok(co) = child(stbl, b"stco") {
@@ -122,12 +127,19 @@ fn layout(moov: &[u8]) -> Res<Layout> {
 
     let mut parts: Vec<(u64, u64)> = Vec::new();
     let mut sample = 0;
+    let mut runs = runs.into_iter().peekable();
+    let mut per = 0;
     for (c, &off) in offsets.iter().enumerate() {
-        let per = runs.iter().take_while(|(first, _)| *first <= c + 1).last().map(|r| r.1).unwrap_or(0);
+        while let Some((_, n)) = runs.next_if(|(first, _)| *first <= c + 1) {
+            per = n;
+        }
         let mut len = 0;
         for _ in 0..per.min(count - sample) {
             len += size(sample)?;
             sample += 1;
+        }
+        if len == 0 || off.checked_add(len).is_none() {
+            return Err("неверное смещение в MP4".into());
         }
         match parts.last_mut() {
             Some((o, l)) if *o + *l == off => *l += len,
@@ -146,10 +158,40 @@ fn has_flac(stbl: &[u8]) -> bool {
 
 /// Переложить FLAC из MP4 `src` в файл `dst`; `extra` — свои блоки метаданных (теги, обложка).
 pub fn from_mp4(src: &Path, dst: &Path, extra: Vec<Block>) -> Res<()> {
+    write_tagged(src, dst, extra, true, &AtomicBool::new(false))
+}
+
+/// Сохраняем исходные сжатые кадры как для MP4, так и для обычного FLAC.
+pub(crate) fn write_tagged(src: &Path, dst: &Path, extra: Vec<Block>, mp4: bool, stop: &AtomicBool) -> Res<()> {
     let mut f = File::open(src).map_err(|e| e.to_string())?;
-    let Layout { mut blocks, parts } = layout(&read_moov(&mut f)?)?;
-    // Свои теги и обложка вместо тех, что были; отступ не нужен.
-    blocks.retain(|(t, _)| !matches!(t, 1 | 4 | 6));
+    let size = f.metadata().map_err(|e| e.to_string())?.len();
+    let Layout { mut blocks, parts } = if mp4 {
+        layout(&read_moov(&mut f)?)?
+    } else {
+        let mut header = [0; 4];
+        f.read_exact(&mut header).map_err(|e| e.to_string())?;
+        if &header != b"fLaC" { return Err("нет заголовка FLAC".into()); }
+        let mut blocks = Vec::new();
+        let mut offset = 4;
+        loop {
+            f.read_exact(&mut header).map_err(|e| e.to_string())?;
+            let len = (u32::from_be_bytes(header) & 0x00ff_ffff) as u64;
+            offset += 4 + len;
+            if offset >= size || offset > 32 << 20 || blocks.len() >= 1024 {
+                return Err("повреждены метаданные FLAC".into());
+            }
+            let mut data = vec![0; len as usize];
+            f.read_exact(&mut data).map_err(|e| e.to_string())?;
+            blocks.push((header[0] & 127, data));
+            if header[0] & 128 != 0 { break; }
+        }
+        if !matches!(blocks.first(), Some((0, data)) if data.len() == 34) {
+            return Err("нет STREAMINFO".into());
+        }
+        Layout { blocks, parts: vec![(offset, size - offset)] }
+    };
+    let artwork = extra.iter().any(|(t, _)| *t == 6);
+    blocks.retain(|(t, _)| !matches!(t, 1 | 4) && (!artwork || *t != 6));
     blocks.extend(extra);
     let mut out = std::io::BufWriter::new(File::create(dst).map_err(|e| e.to_string())?);
     let mut head = b"fLaC".to_vec();
@@ -164,11 +206,20 @@ pub fn from_mp4(src: &Path, dst: &Path, extra: Vec<Block>) -> Res<()> {
         head.extend_from_slice(body);
     }
     out.write_all(&head).map_err(|e| e.to_string())?;
-    for (off, len) in parts {
+    let mut bytes = vec![0; 64 * 1024];
+    let mut remaining = size;
+    for (off, mut len) in parts {
+        if off > size || len > size - off || len > remaining {
+            return Err("аудиофайл короче, чем в таблице кадров".into());
+        }
+        remaining -= len;
         f.seek(SeekFrom::Start(off)).map_err(|e| e.to_string())?;
-        let n = std::io::copy(&mut (&mut f).take(len), &mut out).map_err(|e| e.to_string())?;
-        if n != len {
-            return Err("MP4 короче, чем в его таблицах".into());
+        while len > 0 {
+            if stop.load(Ordering::Acquire) { return Err(crate::api::STOPPED.into()); }
+            let n = len.min(bytes.len() as u64) as usize;
+            f.read_exact(&mut bytes[..n]).map_err(|e| e.to_string())?;
+            out.write_all(&bytes[..n]).map_err(|e| e.to_string())?;
+            len -= n as u64;
         }
     }
     out.into_inner().map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())

@@ -328,7 +328,7 @@ pub(in crate::gui) fn track_menu(items: &mut Vec<MenuEntry>, t: &Track, place: P
     if t.is_episode() {
         entry("podcast", "Перейти к подкасту", "album");
     }
-    items.retain(|m| !(liked && m.id == "like") && !(t.is_episode() && m.id == "album"));
+    items.retain(|m| !(liked && m.id == "like" || t.is_episode() && m.id == "album"));
     for m in items.iter_mut().filter(|m| m.id == "remove" || m.id == "playlist") {
         m.submenu = false;
     }

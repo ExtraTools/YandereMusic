@@ -1,4 +1,4 @@
-package io.github.spolzermod.yamusicrs;
+package app.local.yamusicrs.likes;
 
 final class MusicLinks {
     static String parse(String host, String path) {

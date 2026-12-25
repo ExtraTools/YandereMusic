@@ -1,7 +1,9 @@
 #!/bin/bash
-set -eu
+# Запуск непосредственно тех модулей, которые собираются в APK. Реальных сетевых запросов нет.
+set -euo pipefail
+cd "$(dirname "$0")/.."
 d=$(mktemp -d)
-trap 'rm -rf "$d"' EXIT
-python3 tools/test-likes.py "$d/mockym.rs"
-CARGO_PKG_VERSION=1.0.0 rustc --edition 2021 -Awarnings "$d/mockym.rs" -o "$d/queue"
-(cd "$d" && ./queue)
+trap 'rm -rf -- "$d"' EXIT
+ANDROID_VERSION_NAME=$(awk -F'"' '/android:versionName=/{print $2;exit}' android/AndroidManifest.xml) \
+    rustc --test --edition 2021 -Dwarnings tools/test-likes.rs -o "$d/queue"
+(cd "$d" && ./queue --test-threads=1)

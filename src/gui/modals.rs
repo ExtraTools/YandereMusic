@@ -19,8 +19,6 @@ use crate::platform::sys;
 use super::{keys, state, with_ctx, App, Ctx, Page, T, Theme};
 use super::shell::{apply_mode, check_updates_now, clear_update};
 
-const DONATE_URL: &str = "https://pay.cloudtips.ru/p/befb620d";
-
 /// Чат поддержки, как `createSupportChatUrl` оригинала.
 pub(super) const SUPPORT_CHAT: &str =
     "https://yandex.ru/chat?context=%7B%22entrypoint%22%3A%22web_desktop%22%7D#/user/ee219503-b69b-9484-405b-6877a510e13c";
@@ -335,13 +333,6 @@ impl Ctx {
             }
             "update-check" => check_updates_now(&ui),
             "releases" => sys::open_url(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases")),
-            "donate" => sys::open_url(DONATE_URL),
-            "donate-hide" => {
-                app.set_donate_shown(false);
-                let mut st = self.st.borrow_mut();
-                st.cfg.donate_hidden = env!("CARGO_PKG_VERSION").into();
-                st.cfg.save();
-            }
             "discord" => {
                 let on = !app.get_discord_on();
                 app.set_discord_on(on);
@@ -406,7 +397,7 @@ impl Ctx {
         self.toast(format!("Скачиваем «{}»", t.title));
         self.warn_no_plus();
         std::thread::spawn(move || {
-            let vendor = concat!("yamusic-rs ", env!("CARGO_PKG_VERSION"));
+            let vendor = concat!("YandereMusic ", env!("CARGO_PKG_VERSION"));
             match save_track(&api, &dir, &t, Naming::Plain, flac, vendor, &AtomicBool::new(false)) {
                 Ok(p) => {
                     let _ = slint::invoke_from_event_loop(move || {
@@ -503,7 +494,7 @@ impl Ctx {
                     continue;
                 }
                 report(ok + failed, Some(t.id.clone()), None);
-                let mark = match save_track(&api, &dir, t, naming, flac, concat!("yamusic-rs ", env!("CARGO_PKG_VERSION")), &stop) {
+                let mark = match save_track(&api, &dir, t, naming, flac, concat!("YandereMusic ", env!("CARGO_PKG_VERSION")), &stop) {
                     Ok(_) => {
                         ok += 1;
                         1

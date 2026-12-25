@@ -2,24 +2,25 @@
 
 use yamusic_core::config::log;
 use yamusic_core::player::{Cmd, Player};
-use jni::objects::{GlobalRef, JClass, JObject, JValue};
+use jni::objects::{GlobalRef, JClass, JValue};
 use jni::sys::{jint, jlong};
 use jni::{JNIEnv, NativeMethod};
 use std::ffi::c_void;
-use std::sync::mpsc::{channel, Sender};
-use std::sync::OnceLock;
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const CLASS_NAME: &str = "io.github.spolzermod.yamusicrs.MediaService";
+const CLASS_NAME: &str = "app.local.yamusicrs.likes.MediaService";
 
-static PLAYER: OnceLock<Player> = OnceLock::new();
-static WAKE: OnceLock<Sender<()>> = OnceLock::new();
+use crate::PLAYER;
+static WAKE: OnceLock<SyncSender<()>> = OnceLock::new();
 static CLASS: OnceLock<GlobalRef> = OnceLock::new();
 
 /// Что сейчас показано в шторке.
 struct Shown {
     id: String,
     playing: bool,
+    buffering: bool,
     liked: bool,
     duration: f32,
     position: f32,
@@ -39,76 +40,91 @@ impl Shown {
 /// Плеер что-то поменял.
 pub fn changed() {
     if let Some(tx) = WAKE.get() {
-        let _ = tx.send(());
+        let _ = tx.try_send(());
     }
 }
 
 pub fn start(player: Player) {
-    let _ = PLAYER.set(player.clone());
     if !register() {
         log("шторка: MediaService не загрузился");
         return;
     }
-    let (tx, rx) = channel();
+    let (tx, rx) = sync_channel(1);
     let _ = WAKE.set(tx);
+    let (ask, work) = sync_channel(1);
+    let latest = Arc::new(Mutex::new(None::<(i64, String)>));
+    let covers = latest.clone();
+    std::thread::spawn(move || {
+        let Ok(http) = reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(10))
+            .build() else { return };
+        while work.recv().is_ok() {
+            let job = covers.lock().unwrap().take();
+            if let Some((generation, url)) = job {
+                if let Some(bytes) = yamusic_core::data::images::fetch(&http, &url) {
+                    set_art(generation, &bytes);
+                }
+            }
+        }
+    });
     std::thread::spawn(move || {
         let mut shown: Option<Shown> = None;
-        let mut cover: (String, Option<Vec<u8>>) = Default::default();
+        let mut generation = 0i64;
         while rx.recv().is_ok() {
-            // Плеер зовёт пачками, хватит одного обновления на пачку.
-            std::thread::sleep(Duration::from_millis(150));
-            while rx.try_recv().is_ok() {}
             let s = player.state();
             let Some(t) = s.track else {
                 if shown.take().is_some() {
+                    latest.lock().unwrap().take();
                     hide();
                 }
                 continue;
             };
-            // Шторку оригинал показывает, только когда музыку включили.
-            if shown.is_none() && !s.playing {
-                continue;
-            }
+            let buffering = (s.loading || s.buffering) && !s.paused;
+            let playing = s.playing && !buffering;
+            if shown.is_none() && !s.playing && !buffering { continue; }
             let liked = player.is_liked(&t.id);
-            let same = shown.as_ref().is_some_and(|w| {
-                w.id == t.id
-                    && w.playing == s.playing
-                    && w.liked == liked
-                    && w.duration == s.duration
-                    && (w.position_now() - s.position).abs() < 2.0
-            });
-            if same {
+            let same_track = shown.as_ref().is_some_and(|w| w.id == t.id);
+            if same_track && shown.as_ref().is_some_and(|w| {
+                w.playing == playing && w.buffering == buffering && w.liked == liked
+                    && w.duration == s.duration && (w.position_now() - s.position).abs() < 2.0
+            }) {
                 continue;
             }
-            if cover.0 != t.id {
-                cover = (t.id.clone(), t.cover_url(400).and_then(|u| download(&u)));
+            if !same_track {
+                generation = generation.wrapping_add(1);
             }
-            update(&t.title, &t.artists, cover.1.as_deref(), s.duration, s.position, s.playing, liked);
-            shown = Some(Shown {
-                id: t.id,
-                playing: s.playing,
-                liked,
-                duration: s.duration,
-                position: s.position,
-                at: Instant::now(),
-            });
+            let state = Shown {
+                id: t.id.clone(), playing, buffering, liked,
+                duration: s.duration, position: s.position, at: Instant::now(),
+            };
+            // Уведомление и запуск foreground-сервиса не ждут HTTP и декодирования обложки.
+            if !update(&t.title, &t.artists, generation, &state) {
+                if s.playing || buffering { player.send(Cmd::Pause); }
+                continue;
+            }
+            if !same_track {
+                *latest.lock().unwrap() = t.cover_url(400).map(|url| (generation, url));
+                let _ = ask.try_send(());
+            }
+            shown = Some(state);
         }
     });
 }
 
-fn download(url: &str) -> Option<Vec<u8>> {
-    let resp = reqwest::blocking::get(url).ok()?.error_for_status().ok()?;
-    resp.bytes().ok().map(|b| b.to_vec())
+fn set_art(generation: i64, data: &[u8]) {
+    let Some(class) = CLASS.get() else { return };
+    crate::sys::with_env(|env, _| {
+        let bytes = env.byte_array_from_slice(data)?;
+        let class: &JClass = class.as_obj().into();
+        env.call_static_method(class, "setArt", "(J[B)V", &[generation.into(), (&bytes).into()])?;
+        Ok(())
+    });
 }
 
 fn register() -> bool {
     crate::sys::with_env(|env, activity| {
-        let loader = env.call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
-        let name = env.new_string(CLASS_NAME)?;
-        let class = env
-            .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?
-            .l()?;
-        let class = JClass::from(class);
+        let class = crate::sys::app_class(env, activity, CLASS_NAME)?;
         env.register_native_methods(
             &class,
             &[
@@ -125,36 +141,32 @@ fn register() -> bool {
     .is_some()
 }
 
-fn update(title: &str, artists: &str, cover: Option<&[u8]>, duration: f32, position: f32, playing: bool, liked: bool) {
-    let Some(class) = CLASS.get() else { return };
+fn update(title: &str, artists: &str, generation: i64, state: &Shown) -> bool {
+    let Some(class) = CLASS.get() else { return false };
     let ok = crate::sys::with_env(|env, activity| {
         let title = env.new_string(title)?;
         let artists = env.new_string(artists)?;
-        let cover = match cover {
-            Some(b) => JObject::from(env.byte_array_from_slice(b)?),
-            None => JObject::null(),
-        };
         let class: &JClass = class.as_obj().into();
         env.call_static_method(
             class,
             "update",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;[BJJZZ)V",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;JJJZZZ)V",
             &[
                 JValue::Object(activity),
                 JValue::Object(&title),
                 JValue::Object(&artists),
-                JValue::Object(&cover),
-                JValue::Long((duration * 1000.0) as i64),
-                JValue::Long((position * 1000.0) as i64),
-                JValue::Bool(playing.into()),
-                JValue::Bool(liked.into()),
+                JValue::Long(generation),
+                JValue::Long((state.duration * 1000.0) as i64),
+                JValue::Long((state.position * 1000.0) as i64),
+                JValue::Bool(state.playing.into()),
+                JValue::Bool(state.buffering.into()),
+                JValue::Bool(state.liked.into()),
             ],
         )?;
         Ok(())
     });
-    if ok.is_none() {
-        log("шторка: update не прошёл");
-    }
+    if ok.is_none() { log("шторка: update не прошёл"); }
+    ok.is_some()
 }
 
 fn hide() {
@@ -168,14 +180,13 @@ fn hide() {
 
 extern "system" fn on_action(_env: JNIEnv, _class: JClass, code: jint) {
     let Some(p) = PLAYER.get() else { return };
-    let s = p.state();
     match code {
-        0 if !s.playing => p.send(Cmd::PlayPause),
-        1 if s.playing => p.send(Cmd::PlayPause),
+        0 => p.send(Cmd::Resume),
+        1 => p.send(Cmd::Pause),
         2 => p.send(Cmd::Next),
         3 => p.send(Cmd::Prev),
         4 => {
-            if let Some(t) = s.track {
+            if let Some(t) = p.state().track {
                 p.send(Cmd::LikeTrack(t, crate::download::on_like()));
             }
         }
@@ -186,7 +197,7 @@ extern "system" fn on_action(_env: JNIEnv, _class: JClass, code: jint) {
 
 extern "system" fn on_seek(_env: JNIEnv, _class: JClass, ms: jlong) {
     if let Some(p) = PLAYER.get() {
-        p.send(Cmd::Seek(ms as f32 / 1000.0));
+        p.seek(ms as f32 / 1000.0);
     }
 }
 

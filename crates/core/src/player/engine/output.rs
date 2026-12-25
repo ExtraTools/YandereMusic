@@ -61,13 +61,15 @@ fn open_output() -> Result<Output, rodio::StreamError> {
     Output::open(&dev)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 pub(super) const NO_OUTPUT: &str = "Не найдено аудиоустройство";
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 pub(super) const NO_OUTPUT: &str = "Не открылся звуковой выход по умолчанию. Для PipeWire нужен pipewire-alsa";
 
 /// Сколько позиция может стоять на месте у играющего скачанного трека.
 const STALL_LIMIT: Duration = Duration::from_secs(3);
+/// На открытие устройства и начальную подготовку декодера оставляем отдельное время.
+const START_LIMIT: Duration = Duration::from_secs(12);
 
 /// Если выход снова сломался быстрее этого, не переоткрываем его, а ставим паузу до Play.
 const BROKEN_AGAIN: Duration = Duration::from_secs(30);
@@ -90,7 +92,13 @@ impl Engine {
     pub(super) fn track_sink(&mut self) -> Option<&Sink> {
         let gain = self.gain();
         let (out, sink) = self.audio.as_mut()?;
-        prepare_sink(sink, || out.sink());
+        if cfg!(target_os = "android") {
+            // Sink::clear ждёт ответа микшера. При смене устройства колбэков может уже не быть.
+            *sink = out.sink();
+            sink.pause();
+        } else {
+            prepare_sink(sink, || out.sink());
+        }
         sink.set_volume(gain);
         Some(sink)
     }
@@ -131,13 +139,24 @@ impl Engine {
     /// Источник для звука: эквалайзер, декодирование наперёд и затухание для кроссфейда.
     pub(super) fn source(&mut self, src: Decoded, fade_in: Duration) -> impl rodio::Source<Item = f32> + Send + 'static {
         self.fade_out = Arc::default();
+        self.stall = (0.0, Instant::now());
         let rate = self.audio.as_ref().map_or_else(|| src.sample_rate(), |(out, _)| out.sample_rate());
         let eq = Eq::new(src, self.eq.clone());
-        Fade::new(Ahead::new(eq, rate), fade_in, self.fade_out.clone())
+        let ahead = if cfg!(target_os = "android") {
+            let (source, clock) = Ahead::playback(eq, rate);
+            self.clock = Some(clock);
+            source
+        } else {
+            Ahead::new(eq, rate)
+        };
+        Fade::new(ahead, fade_in, self.fade_out.clone())
     }
 
     pub(super) fn crossfade_due(&self) -> bool {
         if self.crossfade.is_zero() || !self.loaded || self.paused || self.fading.is_some() || self.q.repeat == Repeat::One {
+            return false;
+        }
+        if matches!(self.sh().sleep_timer, Some(crate::player::SleepTimer::AfterTrack(_))) {
             return false;
         }
         if self.current_buf.as_ref().is_some_and(|buf| !buf.done() || buf.error().is_some()) {
@@ -164,7 +183,7 @@ impl Engine {
 
     pub(super) fn pos(&self) -> f32 {
         match self.sink() {
-            Some(s) => s.get_pos().as_secs_f32(),
+            Some(s) => self.clock.as_ref().map_or_else(|| s.get_pos(), |c| c.position()).as_secs_f32(),
             None => self.held_pos.unwrap_or(0.0),
         }
     }
@@ -194,26 +213,39 @@ impl Engine {
             self.stall = (pos, Instant::now());
             return;
         }
-        if self.stall.1.elapsed() < STALL_LIMIT {
+        let limit = if pos == 0.0 { START_LIMIT } else { STALL_LIMIT };
+        if self.stall.1.elapsed() < limit {
             return;
         }
-        log(format!("звук встал на {pos:.1} с, выход переоткрывается"));
-        self.stall = (pos, Instant::now());
-        self.reopen_output(pos, true);
+        self.recover_output(pos);
     }
 
     pub(super) fn check_broken(&mut self) {
         if !self.audio.as_ref().is_some_and(|(out, _)| out.broken()) {
             return;
         }
+        self.recover_output(self.pos());
+    }
+
+    /// Обрыв устройства и остановка колбэков могут чередоваться при переключении
+    /// маршрута. Им нужен общий предел повторных открытий.
+    fn recover_output(&mut self, pos: f32) {
         let again = self.broke_at.is_some_and(|at| at.elapsed() < BROKEN_AGAIN);
         self.broke_at = Some(Instant::now());
-        let pos = self.pos();
-        log(if again { "выход сломался снова, пауза до Play" } else { "выход сломался, переоткрывается" });
+        self.stall = (pos, Instant::now());
+        log(if again { "аудиовыход снова остановился, пауза" } else { "аудиовыход остановился, переоткрываем" });
         self.reopen_output(pos, !again);
+        // Переоткрытие устройства само по себе может занять несколько секунд.
+        self.stall = (pos, Instant::now());
+        if self.loaded && self.audio.is_none() {
+            self.sync();
+            self.error("Не удалось восстановить звук. Проверь устройство и нажми «Слушать».");
+        }
     }
 
     fn reopen_output(&mut self, pos: f32, available: bool) {
+        if let Some(l) = &mut self.wave.listen { l.stop(); }
+        self.clock = None;
         self.audio = None;
         self.fading = None;
         #[cfg(windows)]
@@ -234,6 +266,8 @@ impl Engine {
                 }
             }
             (self.notify)();
+        } else if let Some(l) = self.wave.listen.as_mut().filter(|_| !self.paused) {
+            l.go(self.clock.as_ref());
         }
     }
 
@@ -249,7 +283,11 @@ impl Engine {
         sink.pause();
         sink.set_volume(vol);
         sink.append(src);
-        if let Err(e) = sink.try_seek(Duration::from_secs_f32(pos)) {
+        if let Some(clock) = &self.clock {
+            if pos > 0.0 {
+                clock.seek(Duration::from_secs_f32(pos));
+            }
+        } else if let Err(e) = sink.try_seek(Duration::from_secs_f32(pos)) {
             log(format!("seek: {e:?}"));
         }
         if !paused {
@@ -261,8 +299,13 @@ impl Engine {
 
     pub(super) fn stop_audio(&mut self) {
         if let Some(s) = self.sink() {
-            s.clear();
+            if cfg!(target_os = "android") {
+                s.stop();
+            } else {
+                s.clear();
+            }
         }
+        self.clock = None;
         self.fading = None;
         self.loaded = false;
         self.held_pos = None;
@@ -275,6 +318,7 @@ impl Engine {
         if self.loaded && self.audio.is_some() {
             self.held_pos = Some(self.pos());
         }
+        self.clock = None;
         self.audio = None;
         self.fading = None;
     }

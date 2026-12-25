@@ -26,13 +26,18 @@ fn with_home<R>(f: impl FnOnce(&mut Home) -> R) -> Option<R> {
 }
 
 /// Вошли в аккаунт: загрузить колесо.
+pub fn clear(ui: &App) {
+    HOME.with(|h| h.take());
+    ui.set_wheel(ModelRc::default());
+}
+
 pub fn start(ui: &App, api: Arc<Api>, images: Images) {
     HOME.with(|h| {
         *h.borrow_mut() = Some(Home { ui: ui.as_weak(), images, blobs: Blobs::default(), wheel: Vec::new() });
     });
-    std::thread::spawn(move || {
+    crate::Session::spawn(move |session| {
         let wheel = api.wheel(&[]);
-        let _ = slint::invoke_from_event_loop(move || match wheel {
+        session.post(move || match wheel {
             Ok(items) => {
                 with_home(|h| h.set_wheel(items));
             }

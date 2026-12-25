@@ -1,7 +1,6 @@
 // Общее для экранов: иконки из APK оригинала, данные плеера и мелкие кнопки.
 
 export struct Icons {
-    logo: image,
     search: image,
     play: image,
     pause: image,
@@ -293,13 +292,16 @@ export component Sheet inherits Rectangle {
                 easing: ease-out;
             }
             width: min(root.width, 520px);
-            height: min(root.panel-height, max(0px, root.height - 24px));
+            height: min(root.panel-height + T.bottom, max(0px, root.height - T.top));
             background: root.panel-color;
             border-top-left-radius: 24px;
             border-top-right-radius: 24px;
             clip: true;
             TouchArea { }
             list := Flickable {
+                // На коротком экране прокручиваем пункты над системной панелью.
+                y: 0;
+                height: max(0px, panel.height - T.bottom);
                 content-width: self.width;
                 content-height: max(self.height, root.panel-height);
                 interactive: root.panel-height > self.height;
@@ -362,7 +364,8 @@ export global T {
     in property <string> display-font: "YS Display";
     in property <bool> dark;
     // Высота статус-бара: окно лежит под ним.
-    in property <length> top: 52px;
+    in-out property <length> top: 24px;
+    in-out property <length> bottom: 0px;
     out property <color> bg: root.dark ? #000 : #fff;
     out property <color> fg: root.dark ? #fff : #000;
     out property <color> card: root.dark ? #141414 : #f5f5f5;

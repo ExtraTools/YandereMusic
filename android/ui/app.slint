@@ -53,26 +53,32 @@ component TabIcon inherits Rectangle {
     }
 }
 
+component MusicTitle inherits Text {
+    text: "Музыка";
+    color: #ff0;
+    font-family: T.display-font;
+    font-size: 32px;
+    font-weight: 800;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+    width: 187px;
+    height: 44px;
+}
+
 component LoginScreen inherits Rectangle {
     in property <string> code;
     in property <string> hint;
-    in property <image> logo;
+    in property <bool> can-retry;
     callback open-login();
     callback retry();
 
     Flickable {
         content-width: self.width;
         content-height: max(self.height, form.y + form.preferred-height + 24px);
-        Image {
-            source: root.logo;
-            y: root.height < 560px ? 24px : 58px;
-            height: 44px;
-            width: 187px;
-            colorize: #ff0;
-        }
+        MusicTitle { y: max(T.top, root.height < 560px ? 24px : 58px); }
         form := VerticalLayout {
             x: (root.width - self.width) / 2;
-            y: max(88px, min(260px, (root.height - self.preferred-height) / 2));
+            y: max(T.top + 64px, 88px, min(260px, (root.height - self.preferred-height) / 2));
             width: min(root.width, 460px);
             height: self.preferred-height;
             alignment: start;
@@ -94,12 +100,12 @@ component LoginScreen inherits Rectangle {
                     padding: 16px;
                     spacing: 8px;
                     Text {
-                        text: root.code == "" ? "…" : root.code;
+                        text: root.can-retry ? "Нет кода" : root.code == "" ? "…" : root.code;
                         color: #ffdb4d;
                         font-family: T.display-font;
-                        font-size: 44px;
+                        font-size: root.can-retry ? 20px : min(44px, root.width / 9);
                         font-weight: 700;
-                        letter-spacing: 4px;
+                        letter-spacing: root.can-retry ? 0px : 3px;
                         horizontal-alignment: center;
                     }
                     Text {
@@ -116,15 +122,20 @@ component LoginScreen inherits Rectangle {
                 border-radius: 28px;
                 background: open-ta.pressed ? #e6e600 : #ff0;
                 Text {
-                    text: "Открыть ya.ru/device";
+                    text: root.can-retry ? "Попробовать снова" : root.code == "" ? "Получаем код…" : "Открыть ya.ru/device";
                     color: #000;
                     font-size: 17px;
                     font-weight: 500;
                 }
                 open-ta := TouchArea {
+                    enabled: root.can-retry || root.code != "";
                     clicked => {
-                        root.copy-code();
-                        root.open-login();
+                        if root.can-retry {
+                            root.retry();
+                        } else {
+                            root.copy-code();
+                            root.open-login();
+                        }
                     }
                 }
             }
@@ -189,16 +200,34 @@ export component App inherits EdgeSwipeGuard {
         Prof.screen = 0;
         Pages.viewer-open = false;
         Pages.menu-open = false;
+        Pages.artists-open = false;
+        Pages.pick-open = false;
+        Pages.about-open = false;
+        Pages.sort-open = false;
+        Prof.about-open = false;
+        Prof.logout-open = false;
+        devices.open = false;
+        menu.open = false;
+        timer.open = false;
+        quality.open = false;
         player.lyrics-full = false;
         player.queue-open = false;
         player.open = false;
     }
 
+    // Slint учитывает вырез экрана и изменение системных панелей при повороте.
+    in property <length> system-top: 24px;
+    property <length> safe-top: root.safe-area-insets.top > 0px ? root.safe-area-insets.top : root.system-top;
+    property <length> safe-bottom: root.safe-area-insets.bottom;
+    init => { T.top = root.safe-top; T.bottom = root.safe-bottom; }
+    changed safe-bottom => { T.bottom = root.safe-bottom; }
+    changed safe-top => { T.top = root.safe-top; }
     property <bool> rail: root.width >= 600px && root.height >= 300px;
     property <bool> wide-wave: root.width >= 540px && root.width > root.height;
     // Лёжа на планшете заголовок волны в левой колонке, и пятно встаёт над ним, а не посреди экрана.
     // Пятно движется только на экране волны: под страницами и плеером его не видно.
-    out property <bool> wave-moving: Prof.wave-motion && root.logged-in && !Pages.shown && !player.open;
+    out property <bool> wave-visible: !Pages.shown && !Prof.about-open && player.y > 0px;
+    out property <bool> wave-moving: Prof.wave-motion && root.logged-in && !Pages.shown && !player.open && Prof.screen == 0;
     // Светлый фон под системными панелями только у страниц: волна, плеер и вход тёмные.
     out property <bool> light-bars: !T.dark && root.logged-in && Pages.shown && !player.open && !Pages.viewer-open;
     callback light-bars-changed(bool);
@@ -208,6 +237,7 @@ export component App inherits EdgeSwipeGuard {
     // Вкладки 64 dp и системная навигация под ними: полоска жестов или три кнопки (#96).
     property <length> nav-height: (root.rail ? 0px : 64px) + root.safe-area-insets.bottom;
     property <length> page-bottom: root.nav-height + (Now.has-track ? 84px : 16px);
+    in property <bool> login-retry;
     in property <string> login-code;
     in property <string> login-hint;
     // Волну уже запускали: экран показывает исполнителя вместо большой кнопки Play.
@@ -235,7 +265,7 @@ export component App inherits EdgeSwipeGuard {
         height: root.height;
         code: root.login-code;
         hint: root.login-hint;
-        logo: root.icons.logo;
+        can-retry: root.login-retry;
         open-login => { root.open-login(); }
         retry => { root.retry-login(); }
     }
@@ -250,9 +280,9 @@ export component App inherits EdgeSwipeGuard {
         // Нижние карточки колеса не заходят на вкладки (#120).
         clip: true;
 
-        property <length> header-y: self.height < 680px ? 24px : T.top + 6px;
+        property <length> header-y: T.top + 6px;
         property <length> portrait-offset: root.rail && !root.wide-wave ? clamp((self.height - 850px) / 2, 0px, 180px) : 0px;
-        property <length> wheel-y: root.wide-wave ? max(76px, (self.height - 176px) / 2) : max(202px, min(576px + portrait-offset, self.height - 162px) - (root.rail ? 0px : 10px));
+        property <length> wheel-y: root.wide-wave ? max(76px, (self.height - 176px) / 2) : max(wave.header-y + 178px, min(576px + portrait-offset, self.height - 162px) - (root.rail ? 0px : 10px));
         property <length> track-y: root.wide-wave ? min(450.3px, self.height - 68px) : min(450.3px + portrait-offset, wheel-y - 64px);
         property <length> art-size: clamp(track-y - header-y - 106px, 48px, 96px);
         property <length> play-y: track-y - art-size - 12px;
@@ -261,14 +291,9 @@ export component App inherits EdgeSwipeGuard {
             x: root.wide-wave ? 0px : (wave.width - self.width) / 2;
             width: root.wide-wave ? min(600px, wave.width * 0.52) : min(560px, wave.width);
             height: wave.height;
-            // Шапка: логотип по центру и поиск справа. Когда волна играет, вместо логотипа надпись.
-            if !root.started: Image {
-                source: root.icons.logo;
+            if !root.started: MusicTitle {
                 x: (parent.width - self.width) / 2;
                 y: wave.header-y;
-                width: 187px;
-                height: 44px;
-                colorize: #ff0;
             }
             if root.started && Now.pill != "": Rectangle {
                 x: (parent.width - self.width) / 2;
@@ -320,7 +345,7 @@ export component App inherits EdgeSwipeGuard {
                 vertical-alignment: center;
             }
 
-            if !root.started: Text {
+            if !root.started && wave.play-y - wave.header-y >= 85px: Text {
                 text: "Моя волна";
                 x: 0;
                 y: max(wave.header-y + 40px, wave.play-y - 100px);
@@ -328,7 +353,7 @@ export component App inherits EdgeSwipeGuard {
                 horizontal-alignment: center;
                 font-family: "YS Music Headline";
                 font-weight: 900;
-                font-size: clamp(parent.width / 6, 28px, 63px);
+                font-size: min(clamp(parent.width / 6.4, 28px, 63px), max(24px, (wave.play-y - wave.header-y - 46px) * 0.75));
                 color: #fff;
             }
 

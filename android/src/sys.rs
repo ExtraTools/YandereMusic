@@ -1,20 +1,41 @@
 //! То, что на Android даёт система: папки приложения, модель телефона, браузер и путь
 //! к установленным приложениям. Всё, кроме папок, идёт через JNI.
 
-use jni::objects::{JClass, JObject, JString, JValue};
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::JNIEnv;
 use slint::android::AndroidApp;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-static APP: OnceLock<AndroidApp> = OnceLock::new();
+// Контекст процесса нужен плееру и очереди между двумя экземплярами Activity.
+// Сильная ссылка на окно живёт только на потоке его android_main.
+struct Process {
+    vm: jni::JavaVM,
+    context: GlobalRef,
+    files: PathBuf,
+}
+static PROCESS: OnceLock<Process> = OnceLock::new();
+thread_local! {
+    static ACTIVITY: std::cell::OnceCell<GlobalRef> = const { std::cell::OnceCell::new() };
+}
 
-pub fn init(app: &AndroidApp) {
-    let _ = APP.set(app.clone());
+pub fn init(app: &AndroidApp) -> Option<()> {
+    // SAFETY: AndroidApp владеет ссылкой на Activity до конца этого вызова.
+    // Для последующей работы создаём собственные GlobalRef.
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }.ok()?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let (activity, context) = {
+        let mut env = vm.attach_current_thread().ok()?;
+        let ctx = env.call_method(&activity, "getApplicationContext", "()Landroid/content/Context;", &[]).ok()?.l().ok()?;
+        (env.new_global_ref(&activity).ok()?, env.new_global_ref(ctx).ok()?)
+    };
+    let files = app.internal_data_path()?;
+    PROCESS.get_or_init(|| Process { vm, context, files });
+    ACTIVITY.with(|a| a.set(activity).ok())
 }
 
 fn files_dir() -> PathBuf {
-    APP.get().and_then(|a| a.internal_data_path()).unwrap_or_else(|| PathBuf::from("/data/local/tmp"))
+    PROCESS.get().expect("контекст Android инициализирован").files.clone()
 }
 
 /// Папка настроек: личная папка приложения, другим приложениям её не прочесть.
@@ -77,7 +98,7 @@ pub fn open_url(url: &str) {
         Ok(())
     });
     if ok.is_none() {
-        yamusic_core::config::log(format!("не удалось открыть {url}"));
+        yamusic_core::config::log("не удалось открыть ссылку");
     }
 }
 
@@ -149,6 +170,58 @@ pub fn music_dir() -> Option<PathBuf> {
     .map(PathBuf::from)
 }
 
+/// Готовые файлы в папке качества, включая подкаталоги для одноимённых треков.
+pub fn saved_audio(folder: &str) -> Option<String> {
+    with_env(|env, context| {
+        let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()?;
+        if sdk < 29 { return Ok(None); }
+        let class = app_class(env, context, "app.local.yamusicrs.likes.MusicStore")?;
+        let folder = env.new_string(folder)?;
+        let names = env.call_static_method(
+            class, "existing", "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+            &[context.into(), (&folder).into()],
+        )?.l()?;
+        java_string(env, names).map(Some)
+    }).flatten()
+}
+
+/// На API 29+ MediaStore отдаёт дескриптор новой скрытой записи. После успешной
+/// записи и синхронизации публикуем её. На API 26–28 вызывающий использует обычный файл.
+pub fn publish_audio(
+    folder: &str,
+    name: &str,
+    write: impl FnOnce(std::fs::File) -> Result<(), String>,
+) -> Result<bool, String> {
+    use std::os::fd::FromRawFd;
+    with_env(|env, context| {
+        let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()?;
+        if sdk < 29 { return Ok(Ok(false)); }
+        let class = app_class(env, context, "app.local.yamusicrs.likes.MusicStore")?;
+        let folder = env.new_string(folder)?;
+        let name = env.new_string(name)?;
+        let row = env.call_static_method(
+            class, "create",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Lapp/local/yamusicrs/likes/MusicStore;",
+            &[context.into(), (&folder).into(), (&name).into()],
+        )?.l()?;
+        let fd = env.call_method(&row, "open", "()I", &[])?.i()?;
+        if fd < 0 {
+            env.call_method(&row, "abort", "()V", &[])?;
+            return Ok(Err("MediaStore не открыл файл".into()));
+        }
+        // SAFETY: MusicStore.open передаёт в Rust владение новым дескриптором посредством detachFd.
+        let result = write(unsafe { std::fs::File::from_raw_fd(fd) });
+        if let Err(e) = result {
+            env.call_method(&row, "abort", "()V", &[])?;
+            return Ok(Err(e));
+        }
+        if !env.call_method(&row, "commit", "()Z", &[])?.z()? {
+            return Ok(Err("MediaStore не подтвердил запись".into()));
+        }
+        Ok(Ok(true))
+    }).unwrap_or_else(|| Err("Не удалось создать файл в медиатеке".into()))
+}
+
 /// Показать файл в медиатеке, чтобы его сразу видели другие плееры.
 pub fn scan_file(path: &std::path::Path) {
     with_env(|env, activity| {
@@ -165,16 +238,17 @@ pub fn scan_file(path: &std::path::Path) {
     });
 }
 
-/// Можно ли писать в «Музыку». До Android 10 включительно на это нужно разрешение: спросим его.
+/// Можно ли писать в «Музыку». До Android 10 на это нужно разрешение: спросим его.
 pub fn storage_permission() -> bool {
     with_env(|env, activity| {
         let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()?;
-        if sdk > 29 {
+        if sdk >= 29 {
             return Ok(true);
         }
         let perm = env.new_string("android.permission.WRITE_EXTERNAL_STORAGE")?;
         let granted = env.call_method(activity, "checkSelfPermission", "(Ljava/lang/String;)I", &[JValue::Object(&perm)])?.i()? == 0;
-        if !granted {
+        // Во время автоматической загрузки окно может быть закрыто.
+        if !granted && ACTIVITY.with(|a| a.get().is_some()) {
             let perms = env.new_object_array(1, "java/lang/String", &perm)?;
             env.call_method(activity, "requestPermissions", "([Ljava/lang/String;I)V", &[JValue::Object(&perms), JValue::Int(1)])?;
         }
@@ -197,10 +271,8 @@ pub fn night_mode() -> bool {
 /// Тёмные значки статус-бара и навигации над светлым экраном (#254).
 pub fn set_light_bars(light: bool) {
     with_env(|env, activity| {
-        let loader = env.call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
-        let name = env.new_string("io.github.spolzermod.yamusicrs.SystemBars")?;
-        let class = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?;
-        env.call_static_method(JClass::from(class), "setLight", "(Landroid/app/Activity;Z)V", &[JValue::Object(activity), JValue::Bool(light.into())])?;
+        let class = app_class(env, activity, "app.local.yamusicrs.likes.SystemBars")?;
+        env.call_static_method(class, "setLight", "(Landroid/app/Activity;Z)V", &[JValue::Object(activity), JValue::Bool(light.into())])?;
         Ok(())
     });
 }
@@ -228,14 +300,22 @@ fn java_string(env: &mut JNIEnv, obj: JObject) -> jni::errors::Result<String> {
 
 /// Вызов Java из любого потока. Исключение Java гасится и превращается в None.
 pub(crate) fn with_env<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> Option<T> {
-    let app = APP.get()?;
-    // SAFETY: указатели на JavaVM и активити живут, пока жив процесс приложения.
-    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }.ok()?;
-    let mut env = vm.attach_current_thread_permanently().ok()?;
-    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
-    let res = f(&mut env, &activity);
-    if env.exception_check().unwrap_or(false) {
+    let app = PROCESS.get()?;
+    let mut env = app.vm.attach_current_thread_permanently().ok()?;
+    let res = env.with_local_frame(32, |env| {
+        ACTIVITY.with(|a| f(env, a.get().unwrap_or(&app.context).as_obj()))
+    });
+    if env.exception_check().unwrap_or(true) {
         let _ = env.exception_clear();
+        return None;
     }
     res.ok()
+}
+
+/// На нативных потоках FindClass по умолчанию видит только системные классы.
+pub fn app_class<'a>(env: &mut JNIEnv<'a>, context: &JObject, name: &str) -> jni::errors::Result<JClass<'a>> {
+    let loader = env.call_method(context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+    let name = env.new_string(name)?;
+    let class = env.call_method(loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[(&name).into()])?.l()?;
+    Ok(JClass::from(class))
 }

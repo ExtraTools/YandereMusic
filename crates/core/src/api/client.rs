@@ -92,8 +92,11 @@ pub fn token_allowed(url: &reqwest::Url) -> bool {
     if url.scheme() != "https" {
         return false;
     }
-    let Some(host) = url.host_str() else { return false };
-    ["yandex.net", "yandex.ru"].iter().any(|d| host == *d || host.ends_with(&format!(".{d}")))
+    url.username().is_empty() && url.password().is_none() && url.host_str().is_some_and(yandex_host)
+}
+
+pub(super) fn yandex_host(host: &str) -> bool {
+    matches!(host, "yandex.ru" | "yandex.net") || host.ends_with(".yandex.ru") || host.ends_with(".yandex.net")
 }
 
 /// Адрес, безопасный для открытия в системном браузере (только https с хостом без логина).
@@ -137,8 +140,28 @@ pub(super) fn sign(msg: &str) -> Res<String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes()))
 }
 
-pub(super) fn short(s: &str) -> String {
-    s.chars().take(200).collect()
+/// Ошибки reqwest могут включать URL с параметрами запроса. Для журнала и UI оставляем тип ошибки.
+pub(super) fn network_error(error: reqwest::Error) -> String {
+    let kind = if error.is_timeout() {
+        "сервер не ответил вовремя"
+    } else if error.is_connect() {
+        "не удалось установить соединение"
+    } else if error.is_body() || error.is_decode() {
+        "не удалось прочитать ответ сервера"
+    } else {
+        "ошибка запроса"
+    };
+    format!("сеть: {kind}")
+}
+
+pub(super) fn read_text(response: reqwest::blocking::Response, limit: u64) -> Res<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    response.take(limit + 1).read_to_end(&mut bytes).map_err(|_| "сеть: чтение ответа прервано")?;
+    if bytes.len() as u64 > limit {
+        return Err("слишком большой ответ сервера".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "ошибка кодировки ответа".into())
 }
 
 fn xml_tag<'a>(xml: &'a str, name: &str) -> Res<&'a str> {
@@ -158,6 +181,17 @@ fn direct_mp3(xml: &str) -> Res<String> {
     let digest = Md5::digest(format!("{MP3_SALT}{}{sg}", path.get(1..).unwrap_or("")).as_bytes());
     let hash: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!("https://{host}/get-mp3/{hash}/{ts}{path}"))
+}
+
+/// Для сохранения подходят только полные MP3 с известным битрейтом нужного профиля.
+/// Правила стриминга (включая доступные по подписке фрагменты) остаются отдельными.
+fn download_variant(arr: &[Value], quality: u8) -> Option<&Value> {
+    let bitrate = |v: &&Value| v["bitrateInKbps"].as_u64().unwrap_or_default();
+    let max = if quality == 1 { 192 } else { 320 };
+    let variants = arr.iter().filter(|v| v["codec"] == "mp3"
+        && !v.get("preview").is_some_and(|p| p != false)
+        && (1..=max).contains(&bitrate(v)));
+    if quality == 2 { variants.min_by_key(bitrate) } else { variants.max_by_key(bitrate) }
 }
 
 /// Какой вариант download-info уже играет: докачка ищет его, а не выбирает качество заново.
@@ -317,27 +351,22 @@ impl Api {
     }
 
     pub(super) fn send_text(&self, rb: RequestBuilder) -> Res<(reqwest::StatusCode, String)> {
-        let resp = rb.send().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
+        let resp = rb.send().map_err(network_error)?;
         let status = resp.status();
-        let text = resp.text().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
+        let text = read_text(resp, 32 << 20)?;
         Ok((status, text))
     }
 
     /// Запрос к API, возвращает поле `result`.
     pub(super) fn send(&self, rb: RequestBuilder) -> Res<Value> {
         let (status, text) = self.send_text(rb)?;
-        let v: Value = serde_json::from_str(&text).map_err(|_| format!("HTTP {status}: {}", short(&text)))?;
         if !status.is_success() {
-            let msg = v
-                .pointer("/error/message")
-                .or_else(|| v.pointer("/error/name"))
-                .and_then(|m| m.as_str())
-                .unwrap_or("");
             if status.as_u16() == 401 || status.as_u16() == 403 {
-                return Err(format!("нет доступа (HTTP {status}) — токен не подошёл или истёк. {msg}"));
+                return Err(format!("нет доступа (HTTP {status}) — токен не подошёл или истёк."));
             }
-            return Err(format!("HTTP {status}: {msg}"));
+            return Err(format!("HTTP {status}"));
         }
+        let v: Value = serde_json::from_str(&text).map_err(|_| format!("неверный ответ сервера (HTTP {status})"))?;
         Ok(v.get("result").cloned().unwrap_or(Value::Null))
     }
 
@@ -367,7 +396,7 @@ impl Api {
     pub(super) fn send_raw(&self, rb: RequestBuilder) -> Res<Value> {
         let (status, text) = self.send_text(rb)?;
         if !status.is_success() {
-            return Err(format!("HTTP {status}: {}", short(&text)));
+            return Err(format!("HTTP {status}"));
         }
         let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         Ok(v.get("result").cloned().unwrap_or(v))
@@ -461,8 +490,29 @@ impl Api {
 
     /// Lossless без шифрования есть только как FLAC в MP4. None — у трека нет FLAC.
     pub fn flac_url(&self, track_id: &str) -> Res<Option<String>> {
-        let (codec, url) = self.file_info(track_id, "lossless", "flac-mp4,flac")?;
-        Ok(codec.starts_with("flac").then_some(url))
+        let (codec, url, _, preview) = self.file_details(track_id, "lossless", "flac-mp4,flac")?;
+        Ok((!preview && matches!(codec.as_str(), "flac" | "flac-mp4")).then_some(url))
+    }
+
+    pub(crate) fn download_mp3(&self, track_id: &str, quality: u8) -> Res<String> {
+        let legacy = || -> Res<String> {
+            let v = self.get(&format!("/tracks/{track_id}/download-info"), &[])?;
+            let pick = download_variant(v.as_array().ok_or("пустой download-info")?, quality)
+                .ok_or("нет полного MP3 нужного качества")?;
+            self.mp3_from_info(pick["downloadInfoUrl"].as_str().ok_or("нет downloadInfoUrl")?)
+        };
+        match legacy() {
+            Ok(url) => Ok(url),
+            Err(e) if e.starts_with("нет доступа") => Err(e),
+            Err(_) => {
+                let (codec, url, bitrate, preview) = self.file_details(track_id, "nq", "mp3")?;
+                let valid_rate = if quality == 1 { (1..=192).contains(&bitrate) } else { bitrate <= 320 };
+                if preview || codec != "mp3" || !valid_rate {
+                    return Err("нет полного MP3 нужного качества".into());
+                }
+                Ok(url)
+            }
+        }
     }
 
     fn stream_url_legacy(&self, track_id: &str, quality: u8) -> Res<StreamUrl> {
@@ -493,6 +543,10 @@ impl Api {
 
     /// Кодек и ссылка из get-file-info.
     fn file_info(&self, track_id: &str, quality: &str, codecs: &str) -> Res<(String, String)> {
+        self.file_details(track_id, quality, codecs).map(|(codec, url, _, _)| (codec, url))
+    }
+
+    fn file_details(&self, track_id: &str, quality: &str, codecs: &str) -> Res<(String, String, u64, bool)> {
         let ts = now().as_secs().to_string();
         let transports = "raw";
         let mut sg = sign(&format!("{ts}{track_id}{quality}{codecs}{transports}").replace(',', ""))?;
@@ -514,16 +568,20 @@ impl Api {
             .and_then(|u| u.as_str())
             .or_else(|| di.get("urls")?.get(0)?.as_str())
             .ok_or("нет url в downloadInfo")?;
-        Ok((str_of(di, "codec"), url.to_string()))
+        let preview = di.get("preview").is_some_and(|p| p != false);
+        let bitrate = di.get("bitrateInKbps").or_else(|| di.get("bitrate")).and_then(Value::as_u64).unwrap_or_default();
+        Ok((str_of(di, "codec"), url.to_string(), bitrate, preview))
     }
 
     /// Скачать файл потоком на диск; поднятый `stop` прерывает загрузку на следующем куске.
     pub fn download_to(&self, url: &str, path: &std::path::Path, stop: &std::sync::atomic::AtomicBool) -> Res<u64> {
         use std::io::{Read as _, Write as _};
-        let mut resp = self.http.get(url).send().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
-        if !resp.status().is_success() {
+        if stop.load(std::sync::atomic::Ordering::Acquire) { return Err(STOPPED.into()); }
+        let mut resp = self.http.get(url).send().map_err(network_error)?;
+        if resp.status() != reqwest::StatusCode::OK {
             return Err(format!("HTTP {}", resp.status()));
         }
+        if stop.load(std::sync::atomic::Ordering::Acquire) { return Err(STOPPED.into()); }
         let expected = resp.content_length();
         let mut f = std::fs::File::create(path).map_err(|e| format!("файл: {e}"))?;
         let mut buf = vec![0u8; 64 * 1024];
@@ -532,13 +590,14 @@ impl Api {
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(STOPPED.into());
             }
-            let k = resp.read(&mut buf).map_err(|e| format!("загрузка прервалась: {e}"))?;
+            let k = resp.read(&mut buf).map_err(|_| "загрузка прервалась")?;
             if k == 0 {
                 break;
             }
             f.write_all(&buf[..k]).map_err(|e| format!("файл: {e}"))?;
             n += k as u64;
         }
+        if stop.load(std::sync::atomic::Ordering::Acquire) { return Err(STOPPED.into()); }
         f.sync_all().map_err(|e| format!("файл: {e}"))?;
         if expected.is_some_and(|e| e != n) {
             return Err(format!("загрузка оборвалась: {n} из {} байт", expected.unwrap_or(0)));
@@ -552,7 +611,7 @@ impl Api {
         if from > 0 {
             req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
         }
-        let resp = req.send().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
+        let resp = req.send().map_err(network_error)?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
@@ -562,12 +621,16 @@ impl Api {
         Ok(resp)
     }
 
+    pub(crate) fn download_art(&self, url: &str) -> Option<Vec<u8>> {
+        crate::data::images::fetch(&self.http, url)
+    }
+
     pub fn fetch_bytes(&self, url: &str) -> Res<Vec<u8>> {
-        let resp = self.http.get(url).send().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
+        let resp = self.http.get(url).send().map_err(network_error)?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
-        resp.bytes().map(|b| b.to_vec()).map_err(|e| format!("сеть: {}", crate::config::chain(&e)))
+        resp.bytes().map(|b| b.to_vec()).map_err(network_error)
     }
 }
 
@@ -622,6 +685,21 @@ mod tests {
             json!({"codec": "mp3", "bitrateInKbps": 192, "preview": false, "downloadInfoUrl": "https://storage.mds.yandex.net/mid"}),
             json!({"codec": "mp3", "bitrateInKbps": 320, "preview": false, "downloadInfoUrl": "https://storage.mds.yandex.net/high"}),
         ]
+    }
+
+    #[test]
+    fn download_rejects_preview_unknown_codec_and_excess_bitrate() {
+        let mut arr = variants();
+        arr.push(json!({"codec":"aac", "bitrateInKbps": 192}));
+        arr.push(json!({"codec":"mp3", "bitrateInKbps": 0}));
+        arr.push(json!({"codec":"mp3", "bitrateInKbps": 500}));
+        for (profile, kbps) in [(0, 320), (1, 192), (2, 64)] {
+            assert_eq!(download_variant(&arr, profile).unwrap()["bitrateInKbps"], kbps);
+        }
+        arr.drain(1..3);
+        assert!(download_variant(&arr, 1).is_none());
+        arr.remove(1);
+        assert!(download_variant(&arr, 0).is_none());
     }
 
     #[test]

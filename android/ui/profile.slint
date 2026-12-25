@@ -20,7 +20,6 @@ export global Prof {
     in-out property <bool> to-end;
     in-out property <bool> wave-motion;
     in-out property <bool> crossfade;
-    in-out property <bool> updates;
     in-out property <bool> auto-save;
     in-out property <bool> save-dialog;
     in-out property <bool> save-prefs;
@@ -34,7 +33,6 @@ export global Prof {
     in property <[string]> eq-presets;
     in-out property <[float]> eq-gains;
     in property <string> version;
-    in property <string> update;
     callback changed();
     callback less-ai-changed();
     callback eq-changed();
@@ -303,7 +301,7 @@ component Screen inherits Rectangle {
     background: T.bg;
     TouchArea { }
     flick := Flickable {
-        y: 100px;
+        y: T.top + 56px;
         height: root.height - self.y;
         content-width: self.width;
         content-height: root.content-height + 46px + root.bottom;
@@ -324,17 +322,17 @@ component Screen inherits Rectangle {
     }
     Rectangle {
         y: 0;
-        height: 100px;
+        height: T.top + 56px;
         background: T.bg;
     }
     BackArrow {
         x: 4px;
-        y: 48px;
+        y: T.top + 4px;
         clicked => { root.back(); }
     }
     if -flick.content-y > 40px: Text {
         x: 56px;
-        y: 44px;
+        y: T.top;
         height: 56px;
         text: root.title;
         color: T.fg;
@@ -352,12 +350,12 @@ component ProfilePage inherits Rectangle {
     TouchArea { }
     BackArrow {
         x: 4px;
-        y: 48px;
+        y: T.top + 4px;
         clicked => { Prof.back(); }
     }
     Text {
         x: 72px;
-        y: 44px;
+        y: T.top;
         height: 56px;
         text: "Профиль";
         color: T.fg;
@@ -367,19 +365,19 @@ component ProfilePage inherits Rectangle {
     }
     ToolIcon {
         x: root.width - 96px;
-        y: 48px;
+        y: T.top + 4px;
         icon: root.icons.sound;
         clicked => { Prof.screen = 2; }
     }
     ToolIcon {
         x: root.width - 48px;
-        y: 48px;
+        y: T.top + 4px;
         icon: root.icons.logout;
         clicked => { Prof.logout-open = true; }
     }
     profile-scroll := Flickable {
         x: (root.width - self.width) / 2;
-        y: 100px;
+        y: T.top + 56px;
         width: min(root.width, 680px);
         height: max(0px, root.height - self.y - root.bottom);
         content-width: self.width;
@@ -601,29 +599,12 @@ component SettingsPage inherits Screen {
                 Prof.changed();
             }
         }
-        Section { text: "Помощь и обратная связь"; }
-        SetRow {
-            icons: root.icons;
-            title: "Сообщать о новинках";
-            text: "Релизы исходного проекта устанавливаются отдельно";
-            kind: 1;
-            on: Prof.updates;
-            clicked => {
-                Prof.updates = !Prof.updates;
-                Prof.changed();
-            }
-        }
+        Section { text: "О приложении и помощь"; }
         SetRow {
             icons: root.icons;
             title: "О приложении";
-            text: Prof.update != "" ? "Доступна версия " + Prof.update : "Версия " + Prof.version;
+            text: "Музыка " + Prof.version;
             clicked => { Prof.about-open = true; }
-        }
-        SetRow {
-            icons: root.icons;
-            title: "Поддержать проект";
-            text: "RS бесплатный и без рекламы";
-            clicked => { Prof.link("donate"); }
         }
         SetRow {
             icons: root.icons;
@@ -642,7 +623,7 @@ component QualityPage inherits Screen {
         y: 16px;
         height: 88px;
         title: "Автоматическое";
-        text: "Звук автоматически подстраивается под текущее качество вашей сети";
+        text: "Лучший доступный MP3. Если его нет, используется другой доступный формат";
         checked: Now.quality == 0;
         clicked => { Now.set-quality(0); }
     }
@@ -766,6 +747,9 @@ component AboutLink inherits Rectangle {
     Text {
         text: root.title;
         color: T.fg;
+        width: parent.width;
+        wrap: word-wrap;
+        horizontal-alignment: center;
         font-size: 17px;
     }
     TouchArea {
@@ -778,78 +762,86 @@ export component AboutPage inherits Rectangle {
     TouchArea { }
     BackArrow {
         x: 4px;
-        y: 48px;
+        y: T.top;
         clicked => { Prof.about-open = false; }
     }
-    Text {
-        x: 16px;
-        y: 106px;
-        text: "О приложении";
-        color: T.fg;
-        font-family: T.display-font;
-        font-weight: 800;
-        font-size: 30px;
-    }
-    VerticalLayout {
-        y: root.height - self.preferred-height - 24px;
-        height: self.preferred-height;
-        Text {
-            text: "Яндекс Музыка RS " + Prof.version + (Prof.update != "" ? "\nДоступна версия " + Prof.update : "");
-            color: T.fg.with-alpha(0.48);
-            font-size: 15px;
-            horizontal-alignment: center;
-            TouchArea {
-                clicked => { Prof.link("update"); }
-            }
-        }
-        Rectangle { height: 16px; }
-        AboutLink {
-            title: "Лицензионное соглашение";
-            clicked => { Prof.link("terms"); }
-        }
-        AboutLink {
-            title: "Сторонние компоненты";
-            clicked => { Prof.link("components"); }
-        }
-        AboutLink {
-            title: "Политика конфиденциальности";
-            clicked => { Prof.link("privacy"); }
-        }
-        AboutLink {
-            title: "Правила рекомендаций";
-            clicked => { Prof.link("recommendations"); }
-        }
-        Rectangle {
-            height: 1px;
-            background: T.line;
-        }
-        Rectangle {
-            height: 80px;
+    Flickable {
+        y: T.top + 52px;
+        height: max(0px, parent.height - self.y - T.bottom);
+        content-width: self.width;
+        content-height: col.preferred-height + 24px;
+        col := VerticalLayout {
+            y: 0;
+            x: (parent.width - self.width) / 2;
+            width: min(parent.width - 32px, 560px);
+            height: self.preferred-height;
+            spacing: 8px;
             Text {
-                width: parent.width - 32px;
-                text: "Сервис Яндекс Музыка может содержать информацию, не предназначенную для несовершеннолетних";
-                color: T.fg.with-alpha(0.48);
+                text: "Музыка";
+                color: T.fg;
+                font-family: T.display-font;
+                font-weight: 800;
+                font-size: 30px;
+            }
+            Text {
+                text: "Версия " + Prof.version;
+                color: T.fg.with-alpha(0.65);
+                font-size: 15px;
+            }
+            Text {
+                text: "Неофициальный клиент Яндекс Музыки. Название и логотип сервиса принадлежат правообладателю.";
+                color: T.fg;
+                wrap: word-wrap;
+                font-size: 15px;
+            }
+            Rectangle { height: 8px; }
+            Text {
+                text: "Что нового";
+                color: T.fg;
+                font-size: 18px;
+                font-weight: 700;
+            }
+            Text {
+                text: "• Музыка продолжает играть после короткого прерывания.\n• Загрузки лучше различают треки с одинаковыми названиями.\n• Данные входа защищены Android Keystore.";
+                color: T.fg;
                 font-size: 15px;
                 wrap: word-wrap;
-                horizontal-alignment: center;
             }
-        }
-        Rectangle {
-            height: 1px;
-            background: T.line;
-        }
-        Text {
-            height: 72px;
-            text: "Неофициальный клиент Яндекс Музыки\ngithub.com/SpolzerMod/yamusic-rs";
-            color: T.fg.with-alpha(0.48);
-            font-size: 15px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            TouchArea {
-                clicked => { Prof.link("components"); }
+            AboutLink {
+                title: "Выпуски на GitHub";
+                clicked => { Prof.link("update"); }
+            }
+            AboutLink {
+                title: "Соглашение сервиса";
+                clicked => { Prof.link("terms"); }
+            }
+            AboutLink {
+                title: "Политика конфиденциальности";
+                clicked => { Prof.link("privacy"); }
+            }
+            AboutLink {
+                title: "Правила рекомендаций";
+                clicked => { Prof.link("recommendations"); }
+            }
+            AboutLink {
+                title: "Сторонние компоненты и лицензия";
+                clicked => { root.credits = !root.credits; }
+            }
+            if root.credits: Text {
+                text: "YandereMusic · GPL-3.0-only\nСведения об авторах и изменениях приведены в README. Интерфейс — Slint и Skia. Звук — Rodio, Symphonia, Rubato и Oboe.";
+                color: T.fg;
+                font-size: 15px;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "Сервис Яндекс Музыка может содержать информацию, не предназначенную для несовершеннолетних.";
+                color: T.fg.with-alpha(0.65);
+                font-size: 15px;
+                wrap: word-wrap;
             }
         }
     }
+    property <bool> credits;
 }
 
 export component LogoutSheet inherits Sheet {

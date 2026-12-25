@@ -185,3 +185,39 @@ fn socket_handles_play_seek_volume_ping_and_final_pause_on_one_connection() {
     handle.join().unwrap();
     assert!(matches!(session.poll(), Some(Event::Lost)));
 }
+
+#[test]
+fn disconnected_session_waits_for_play_or_exit() {
+    for resume in [false, true] {
+        let (session, updates, events) = Session::channel();
+        let mut worker = Worker::new("pc".into(), events, updates, 0.5, 50);
+        let mut status = queue().playback;
+        status.paused = true;
+        worker.pending.push(Update::Status(status));
+        worker.pending.status = None; // Уже отправили паузу к моменту потери связи.
+        session.send(Update::Volume(0.7));
+        let (tx, rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let _ = tx.send(worker.ready_to_connect());
+        });
+        assert!(matches!(rx.recv_timeout(Duration::from_millis(40)), Err(mpsc::RecvTimeoutError::Timeout)));
+        if resume {
+            session.send(Update::Queue(queue()));
+        } else {
+            session.send(Update::Leave(None, mpsc::channel().0));
+        }
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(resume));
+        thread.join().unwrap();
+    }
+}
+
+#[test]
+fn redirect_must_stay_on_a_trusted_host() {
+    use crate::api::ynison::trusted_server;
+    assert!(trusted_server("ynison.music.yandex.ru:443"));
+    assert!(trusted_server("music.yandex.net"));
+    for addr in ["elsewhere.invalid", "yandex.ru.example.org", "user@music.yandex.net:443",
+                 "evil.invalid/music.yandex.net", "music.yandex.net:bad", ""] {
+        assert!(!trusted_server(addr), "{addr}");
+    }
+}

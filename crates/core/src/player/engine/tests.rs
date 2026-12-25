@@ -88,6 +88,7 @@ fn superseded_prefetch_starts_a_new_worker() {
     engine.prefetching = Some(PrefetchKey { id: key.id.clone(), quality: key.quality.wrapping_add(1) });
     engine.q.queue.push_back(track);
     engine.sh().duration = 10.0;
+    engine.paused = false;
     engine.prefetch_next();
     assert!(engine.prefetching.as_ref() == Some(&key));
     let worker = thread::spawn(move || {
@@ -144,16 +145,16 @@ fn changing_quality_discards_ready_and_inflight_prefetch() {
 fn login_retries_after_network_error() {
     let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     e.api = Some(Api::new(""));
-    e.handle(Msg::Account(Err("сеть: operation timed out".into())));
+    e.handle(Msg::Account(e.session, Err("сеть: operation timed out".into())));
     assert!(matches!(e.sh().status, Status::Failed(_)));
     assert!(e.api.is_some());
     let (at, n) = e.account_retry.expect("повтор назначен");
     assert_eq!(n, 1);
     assert!(at > Instant::now() + Duration::from_millis(1500));
-    e.handle(Msg::Account(Err("сеть: connection refused".into())));
+    e.handle(Msg::Account(e.session, Err("сеть: connection refused".into())));
     assert_eq!(e.sh().status, Status::Connecting);
     assert_eq!(e.account_retry.map(|(_, n)| n), Some(2));
-    e.handle(Msg::Account(Err("нет доступа (HTTP 401) — токен не подошёл или истёк.".into())));
+    e.handle(Msg::Account(e.session, Err("нет доступа (HTTP 401) — токен не подошёл или истёк.".into())));
     assert!(e.account_retry.is_none() && e.api.is_none());
     assert_eq!(account_retry_delay(1), Duration::from_secs(2));
     assert_eq!(account_retry_delay(5), Duration::from_secs(30));
@@ -248,7 +249,7 @@ fn dislike_survives_an_earlier_like_reply() {
     e.handle(Msg::ReactionFinished { uid: "account".into(), id: "7".into(), seq: 1, kind: Reaction::Like, remove: false, result: Ok(()) });
     assert!(!e.likes.lock().unwrap().contains("7"));
     assert!(e.dislikes.lock().unwrap().contains("7"));
-    e.handle(Msg::Likes("account".into(), Ok(vec!["7".into()])));
+    e.handle(Msg::Likes(e.session, Ok(vec!["7".into()])));
     assert!(!e.likes.lock().unwrap().contains("7"));
     e.handle(Msg::ReactionFinished {
         uid: "account".into(),
@@ -279,7 +280,7 @@ fn queued_likes_keep_the_last_saved_state_on_error() {
     assert!(e.likes.lock().unwrap().contains("7"));
     e.toggle_like(track, None);
     e.handle(reply(3, true, Ok(())));
-    e.handle(Msg::Likes("account".into(), Ok(vec!["7".into(), "9".into()])));
+    e.handle(Msg::Likes(e.session, Ok(vec!["7".into(), "9".into()])));
     let likes = e.likes.lock().unwrap();
     assert!(!likes.contains("7"));
     assert!(likes.contains("9"));
@@ -366,4 +367,150 @@ fn stream_and_decode() {
     let dec = Decoded::open(Cursor::new(bytes)).expect("decode");
     let samples = dec.take(44100).count();
     assert!(samples > 1000);
+}
+
+#[test]
+fn logout_discards_late_account_and_playback_events() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    let old = e.session;
+    e.progress.insert("123".to_owned(), 40.0);
+    e.sh().uid = "old".into();
+    e.sh().has_plus = true;
+    e.cmd(Cmd::SetSleepTimer(Some(SleepTimer::At(Instant::now()))));
+    e.cmd(Cmd::Logout);
+    assert!(e.progress.is_empty() && e.sh().sleep_timer.is_none());
+    assert!(e.sh().uid.is_empty());
+    assert!(!e.sh().has_plus);
+    e.api = Some(Api::new(""));
+    e.sh().status = Status::Connecting;
+    e.paused = false;
+    e.handle(Msg::Account(old, Err("нет доступа (HTTP 401)".into())));
+    e.handle(Msg::TransferOut(old));
+    e.uid = "old".into();
+    e.handle(Msg::Likes(old, Ok(vec!["1".into()])));
+    e.handle(Msg::Dislikes(old, Ok(vec!["2".into()])));
+    assert!(e.likes.lock().unwrap().is_empty());
+    assert!(e.dislikes.lock().unwrap().is_empty());
+    assert!(e.api.is_some() && !e.paused);
+    assert_eq!(e.sh().status, Status::Connecting);
+}
+
+#[test]
+fn sleep_and_system_pause_are_independent_of_ui_and_idempotent() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    e.paused = true;
+    assert!(e.next_tick() > Duration::from_secs(60));
+    e.cmd(Cmd::SetSleepTimer(Some(SleepTimer::At(Instant::now()))));
+    assert_eq!(e.next_tick(), Duration::ZERO);
+    e.paused = false;
+    e.sh().loading = true;
+    e.check_sleep();
+    assert!(e.paused && e.sh().sleep_timer.is_none());
+    e.cmd(Cmd::Pause);
+    assert!(e.paused);
+    e.q.current = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "a"}));
+    e.paused = false;
+    e.cmd(Cmd::SetSleepTimer(Some(SleepTimer::AfterTrack("7".into()))));
+    e.check_sleep();
+    assert!(!e.paused);
+    e.q.current = None;
+    e.check_sleep();
+    assert!(e.paused && e.sh().sleep_timer.is_none());
+}
+
+#[test]
+fn sleep_after_track_wins_over_repeat_one() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    e.paused = false;
+    e.loaded = true;
+    e.q.current = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "a"}));
+    e.q.repeat = Repeat::One;
+    e.held_pos = Some(30.0);
+    e.cmd(Cmd::SetSleepTimer(Some(SleepTimer::AfterTrack("7".into()))));
+    e.finish_track();
+    assert!(e.paused);
+    assert_eq!(e.pos(), 0.0);
+    assert!(e.sh().sleep_timer.is_none());
+    assert_eq!(e.q.current.as_ref().unwrap().id, "7");
+}
+
+#[test]
+fn failed_prefetch_does_not_restart_on_every_tick() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    e.api = Some(Api::local_server("http://127.0.0.1:1".into()));
+    let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
+    let key = PrefetchKey::current(&track.id);
+    e.q.queue.push_back(track);
+    e.sh().duration = 5.0;
+    e.prefetch_next();
+    assert!(e.prefetching.is_none());
+    e.paused = false;
+    e.prefetching = Some(key.clone());
+    e.handle(Msg::Prefetch { request: e.prefetch_request, key, res: Err("нет сети".into()) });
+    for _ in 0..100 {
+        e.prefetch_next();
+    }
+    assert!(e.prefetching.is_none());
+    assert_eq!(e.prefetch_request, 0);
+}
+
+#[test]
+fn retry_timers_stop_when_inactive() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    let failure = || Msg::Batch { res: Err("пустая волна".into()), replace: false, gen: 0 };
+    e.handle(failure());
+    assert!(e.wave.retry_at.is_none());
+    e.paused = false;
+    for secs in [5, 10, 20, 40] {
+        e.handle(failure());
+        assert!(e.wave.retry_at.unwrap() > Instant::now() + Duration::from_secs(secs - 1));
+    }
+    e.handle(failure());
+    assert!(e.paused && e.wave.retry_at.is_none());
+    e.account_retry = Some((Instant::now(), 1));
+    e.cmd(Cmd::Visible(false));
+    assert!(e.next_tick() > Duration::from_secs(60));
+    e.tick();
+    assert_eq!(e.account_retry.unwrap().1, 1);
+    e.cmd(Cmd::Visible(true));
+    assert_eq!(e.next_tick(), Duration::ZERO);
+    e.paused = false;
+    e.handle(failure());
+    e.cmd(Cmd::Pause);
+    assert!(e.wave.retry_at.is_none());
+}
+
+#[test]
+fn repeated_load_failure_can_be_retried_manually() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    e.q.current = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "a"}));
+    e.errors_in_row = 4;
+    e.paused = false;
+    e.sh().loading = true;
+    e.on_load_error("сеть".into());
+    assert!(e.paused && !e.sh().loading);
+    e.cmd(Cmd::Resume);
+    assert!(e.sh().loading);
+    assert!(!e.paused);
+    assert_eq!(e.errors_in_row, 0);
+}
+
+#[test]
+fn stalled_start_gets_time_and_repeated_failure_stops_reopening() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    let (out, _mixer) = Output::for_test();
+    let sink = out.sink();
+    sink.append(rodio::source::Zero::<f32>::new(2, 44_100));
+    e.audio = Some((out, sink));
+    e.loaded = true;
+    e.paused = false;
+    e.current_buf = Some(Buf::from_bytes(b"test"));
+    e.stall = (0.0, Instant::now() - Duration::from_secs(4));
+    e.broke_at = Some(Instant::now());
+    e.check_stall();
+    assert!(e.audio.is_some() && !e.paused);
+    e.stall.1 = Instant::now() - Duration::from_secs(15);
+    e.check_stall();
+    assert!(e.audio.is_none() && e.paused && e.held_pos == Some(0.0));
+    assert!(e.sh().error.is_some());
 }

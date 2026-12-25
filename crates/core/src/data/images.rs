@@ -3,12 +3,14 @@
 
 use crate::config::log;
 use reqwest::blocking::Client;
+use std::io::{Cursor, Read};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 const WORKERS: usize = 4;
-/// Сколько запросов `Ask::Shown` ждёт в очереди: при быстрой прокрутке старые снимаются.
+/// Ограничение запросов, которые можно снять с очереди при быстрой прокрутке.
 const QUEUED: usize = 128;
+const MAX_BYTES: usize = 8 << 20;
 
 /// Декодированное изображение в RGBA8.
 pub struct RgbaImage {
@@ -33,7 +35,14 @@ type OnDone = Arc<dyn Fn(String, Option<RgbaImage>) + Send + Sync>;
 
 /// Декодировать картинку и уменьшить так, чтобы большая сторона не превышала `px`.
 pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
-    let mut img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    if px == 0 || bytes.len() > MAX_BYTES { return None; }
+    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(32 << 20);
+    reader.limits(limits);
+    let mut img = reader.decode().ok()?.into_rgba8();
     if img.width() > px || img.height() > px {
         let (w, h) = if img.width() >= img.height() {
             (px, (px as u64 * img.height() as u64 / img.width() as u64).max(1) as u32)
@@ -44,6 +53,16 @@ pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
     }
     let (width, height) = (img.width(), img.height());
     Some(RgbaImage { pixels: img.into_raw(), width, height })
+}
+
+/// Лимит применяется и к ответам без Content-Length.
+pub fn fetch(http: &Client, url: &str) -> Option<Vec<u8>> {
+    let resp = http.get(url).send().and_then(|r| r.error_for_status())
+        .map_err(|e| log(format!("обложка: {}", e.without_url()))).ok()?;
+    if resp.content_length().is_some_and(|n| n > MAX_BYTES as u64) { return None; }
+    let mut bytes = Vec::new();
+    resp.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= MAX_BYTES).then_some(bytes)
 }
 
 fn worker(http: Client, queue: Queue, on_done: OnDone) {
@@ -58,14 +77,7 @@ fn worker(http: Client, queue: Queue, on_done: OnDone) {
             (key, px)
         };
         let src = key.rsplit_once('#').map_or(key.as_str(), |(u, _)| u);
-        let img = http
-            .get(src)
-            .send()
-            .and_then(|r| r.error_for_status())
-            .and_then(|r| r.bytes())
-            .map_err(|e| log(format!("обложка {key}: {}", crate::config::chain(&e))))
-            .ok()
-            .and_then(|b| decode(&b, px));
+        let img = fetch(&http, src).and_then(|b| decode(&b, px));
         on_done(key, img);
     }
 }
@@ -92,13 +104,17 @@ impl Loader {
         Loader { queue }
     }
 
-    /// Поставить запрос в очередь; возвращает снятый ключ `Ask::Shown`, если очередь переполнена.
+    /// Поставить запрос в очередь; возвращает снятый ключ, если очередь переполнена.
     pub fn enqueue(&self, key: String, px: u32, ask: Ask) -> Option<String> {
         let (lock, cv) = &*self.queue;
         let mut q = lock.lock().unwrap();
         q.push((key, px, ask));
-        let full = q.iter().filter(|e| e.2 == Ask::Shown).count() > QUEUED;
-        let old = if full { q.iter().position(|e| e.2 == Ask::Shown).map(|i| q.remove(i).0) } else { None };
+        let full = q.iter().filter(|e| e.2 != Ask::Never).count() > QUEUED;
+        let old = if full {
+            q.iter().position(|e| e.2 == Ask::Shown)
+                .or_else(|| q.iter().position(|e| e.2 == Ask::Page))
+                .map(|i| q.remove(i).0)
+        } else { None };
         drop(q);
         cv.notify_one();
         old
@@ -120,5 +136,31 @@ impl Loader {
         let dropped: Vec<String> = q.iter().filter(|e| e.2 != Ask::Never).map(|e| e.0.clone()).collect();
         q.retain(|e| e.2 == Ask::Never);
         dropped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_empty_or_oversized_images() {
+        assert!(decode(&[], 64).is_none());
+        assert!(decode(&[0; 20], 0).is_none());
+        assert!(decode(&vec![0; MAX_BYTES + 1], 64).is_none());
+        let pixels = image::RgbaImage::new(4097, 1);
+        let mut bytes = Cursor::new(Vec::new());
+        pixels.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        assert!(decode(&bytes.into_inner(), 64).is_none());
+    }
+
+    #[test]
+    fn page_queue_is_bounded_and_preserves_playing_cover() {
+        let loader = Loader { queue: Default::default() };
+        loader.enqueue("playing".into(), 64, Ask::Never);
+        for i in 0..QUEUED { assert!(loader.enqueue(i.to_string(), 64, Ask::Page).is_none()); }
+        assert_eq!(loader.enqueue("last".into(), 64, Ask::Page).as_deref(), Some("0"));
+        assert_eq!(loader.cancel_pending().len(), QUEUED);
+        assert_eq!(loader.queue.0.lock().unwrap()[0].0, "playing");
     }
 }

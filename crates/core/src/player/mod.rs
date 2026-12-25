@@ -71,8 +71,16 @@ pub enum Repeat {
     One,
 }
 
+/// Таймер принадлежит плееру, чтобы не зависеть от жизненного цикла окна.
+#[derive(Clone, Debug)]
+pub enum SleepTimer {
+    At(Instant),
+    AfterTrack(String),
+}
+
 #[derive(Clone, Default)]
 pub struct Shared {
+    pub sleep_timer: Option<SleepTimer>,
     pub status: Status,
     pub uid: String,
     pub login: String,
@@ -87,6 +95,8 @@ pub struct Shared {
     /// Текущий трек в «Не нравится».
     pub disliked: bool,
     pub loading: bool,
+    /// Декодер ждёт данные. Позиция трека и MediaSession в это время стоят.
+    pub buffering: bool,
     pub position: f32,
     pub(super) track_generation: u64,
     pub(super) seek_request: u64,
@@ -115,6 +125,12 @@ pub enum Cmd {
     Login(String),
     Logout,
     PlayPause,
+    /// Идемпотентная пауза для аудиофокуса, гарнитуры и таймера.
+    Pause,
+    SetSleepTimer(Option<SleepTimer>),
+    /// В скрытом окне на паузе не повторяем сетевой вход по таймеру.
+    #[cfg(any(target_os = "android", test))]
+    Visible(bool),
     /// Снять с паузы (если уже играет — ничего не делать).
     Resume,
     Next,
@@ -181,18 +197,19 @@ impl Reaction {
 
 enum Msg {
     Cmd(Cmd),
+    Ynison,
     Seek { seconds: f32, track_generation: u64, request: u64 },
-    Account(Res<Account>),
-    Likes(String, Res<Vec<String>>),
-    Dislikes(String, Res<Vec<String>>),
+    Account(u64, Res<Account>),
+    Likes(u64, Res<Vec<String>>),
+    Dislikes(u64, Res<Vec<String>>),
     ReactionFinished { uid: String, id: String, seq: u64, kind: Reaction, remove: bool, result: Res<()> },
     Batch { res: Res<Batch>, replace: bool, gen: u64 },
     Audio { gen: u64, res: Res<Audio> },
     Prefetch { request: u64, key: PrefetchKey, res: Res<Audio> },
     Resume(u64, Res<Option<Resume>>),
     Remote { request: u64, paused: bool, res: Res<Option<Resume>> },
-    TransferOut,
-    Claimed { res: Res<Option<Resume>>, done: Box<dyn FnOnce(Res<()>) + Send> },
+    TransferOut(u64),
+    Claimed { session: u64, res: Res<Option<Resume>>, done: Box<dyn FnOnce(Res<()>) + Send> },
     PlaySent,
 }
 
@@ -252,6 +269,12 @@ impl Player {
         s.seek_request = request;
         s.position = seconds;
         Some(seconds)
+    }
+
+    /// Короткий снимок для позиции в интерфейсе, без копирования очереди и метаданных.
+    pub fn progress(&self) -> (f32, f32, Option<SleepTimer>) {
+        let s = self.shared.lock().unwrap();
+        (s.position, s.duration, s.sleep_timer.clone())
     }
 
     pub fn state(&self) -> Shared {

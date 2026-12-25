@@ -11,11 +11,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Приложение Discord, под которым все пользователи показывают статус «Слушает».
-/// Его имя видно в профиле («Слушает …»), картинка `logo` — значок в углу обложки.
-pub const APP_ID: &str = "1570815647133474856";
-/// Ссылка второй кнопки статуса.
-const PROJECT_URL: &str = env!("CARGO_PKG_REPOSITORY");
 /// Discord принимает не больше 5 обновлений статуса за 20 секунд.
 const RATE_MAX: usize = 5;
 const RATE_WINDOW: Duration = Duration::from_secs(20);
@@ -25,13 +20,10 @@ const PAUSE_MAX: Duration = Duration::from_secs(10 * 60);
 /// считает именно байты UTF-8. Если лимит превышен, он молча выбрасывает всю
 /// активность, хотя клиент отвечает «принято»: статус виден только себе.
 const TEXT_MAX: usize = 128;
-/// Ссылка первой кнопки статуса: сайт со скачиванием.
-const SITE_URL: &str = "https://spolzermod.github.io/yamusic-rs/";
-
 #[derive(Clone, Default)]
 pub struct DiscordCfg {
     pub enabled: bool,
-    /// Своё приложение вместо общего (для сборок-форков); пусто — `APP_ID`.
+    /// Используем только приложение, выбранное владельцем профиля.
     pub app_id: String,
 }
 
@@ -195,10 +187,7 @@ fn activity(t: &Track, start: i64, end: Option<i64>, playing: bool, listening: b
         "type": kind,
         "details": fit(&t.title, TEXT_MAX, "Без названия"),
         "state": fit(&t.artists, TEXT_MAX, "Моя волна"),
-        "buttons": [
-            { "label": "Скачать", "url": SITE_URL },
-            { "label": "Исходный код", "url": PROJECT_URL },
-        ],
+        "buttons": [{ "label": "Открыть трек", "url": url }],
     });
     if playing {
         // На паузе меток нет: иначе прогресс в профиле продолжал бы идти.
@@ -217,7 +206,7 @@ fn activity(t: &Track, start: i64, end: Option<i64>, playing: bool, listening: b
         "large_text": album,
         "large_url": url,
         "small_image": "logo",
-        "small_text": fit(env!("APP_NAME"), TEXT_MAX, "yamusic-rs"),
+        "small_text": fit(env!("APP_NAME"), TEXT_MAX, "Музыка"),
     });
     a
 }
@@ -258,10 +247,7 @@ impl Discord {
         loop {
             thread::sleep(Duration::from_secs(1));
             let cfg = self.cfg.lock().unwrap().clone();
-            let app = match cfg.app_id.trim() {
-                "" => APP_ID.to_string(),
-                own => own.to_string(),
-            };
+            let app = cfg.app_id.trim().to_string();
             if !cfg.enabled || app != conn_app {
                 conn = None; // закрытие канала само убирает статус в Discord
                 shown = None;

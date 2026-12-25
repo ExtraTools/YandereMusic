@@ -101,6 +101,10 @@ impl Decoded {
         Ok(d)
     }
 
+    pub(crate) fn is_mp3(&self) -> bool {
+        self.decoder.codec_params().codec == symphonia::core::codecs::CODEC_TYPE_MP3
+    }
+
     /// Следующий пакет своей дорожки в буфер. `false` — трек кончился или оборвался.
     fn decode_next(&mut self) -> bool {
         let mut errors = 0;

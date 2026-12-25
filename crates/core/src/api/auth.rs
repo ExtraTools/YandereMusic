@@ -29,18 +29,21 @@ pub enum Poll {
     Failed(String),
 }
 
-fn client() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder()
+fn client() -> &'static reqwest::blocking::Client {
+    static HTTP: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    HTTP.get_or_init(|| reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(10))
         .build()
-        .expect("http client")
+        .expect("http client"))
 }
 
 fn post(form: &[(&str, &str)], path: &str) -> Result<Value, String> {
-    let resp = client().post(format!("{OAUTH_BASE}{path}")).form(form).send().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
-    let text = resp.text().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
-    serde_json::from_str(&text).map_err(|_| format!("ответ OAuth: {}", text.chars().take(200).collect::<String>()))
+    let resp = client().post(format!("{OAUTH_BASE}{path}")).form(form).send().map_err(super::client::network_error)?;
+    let status = resp.status();
+    let text = super::client::read_text(resp, 256 << 10)?;
+    serde_json::from_str(&text).map_err(|_| format!("неверный ответ OAuth (HTTP {status})"))
 }
 
 /// Постоянный id устройства: Яндекс показывает его в списке устройств аккаунта.
@@ -78,9 +81,9 @@ pub fn device_code(app_name: &str, hostname: Option<&str>) -> Result<DeviceCode,
             device_code,
             user_code,
             interval: n("interval").unwrap_or(5).max(1),
-            expires_in: n("expires_in").unwrap_or(300),
+            expires_in: n("expires_in").unwrap_or(300).min(3600),
         }),
-        _ => Err(s("error_description").unwrap_or_else(|| "Яндекс не выдал код входа".into())),
+        _ => Err("Яндекс не выдал код входа".into()),
     }
 }
 
@@ -111,9 +114,8 @@ pub fn poll(device_code: &str) -> Poll {
     }
     match v.get("error").and_then(|e| e.as_str()) {
         Some("authorization_pending") | Some("slow_down") => Poll::Pending,
-        _ => Poll::Failed(
-            v.get("error_description").and_then(|e| e.as_str()).unwrap_or("вход не удался").to_string(),
-        ),
+        Some("access_denied") => Poll::Failed("Вход отклонён. Запросите новый код.".into()),
+        _ => Poll::Failed("Не удалось подтвердить вход. Запросите новый код.".into()),
     }
 }
 
@@ -126,7 +128,7 @@ pub fn revoke(access: &str) -> Result<(), String> {
     if v.get("status").and_then(|s| s.as_str()) == Some("ok") {
         Ok(())
     } else {
-        Err(v.get("error_description").and_then(|e| e.as_str()).unwrap_or("Яндекс не отозвал токен").to_string())
+        Err("Яндекс не отозвал токен".into())
     }
 }
 
@@ -141,5 +143,5 @@ pub fn refresh(refresh_token: &str) -> Result<Token, String> {
         ],
         "/token",
     )?;
-    token_from(&v).ok_or_else(|| v.get("error_description").and_then(|e| e.as_str()).unwrap_or("не удалось продлить вход").to_string())
+    token_from(&v).ok_or_else(|| "не удалось продлить вход".to_string())
 }

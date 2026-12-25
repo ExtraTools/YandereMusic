@@ -5,6 +5,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use crate::api::{Api, Res, Track, WaveSession, WAVE};
+use crate::audio::ahead::{PlaybackClock, Rendered};
 use crate::config::log;
 
 use super::queue::QueueState;
@@ -56,7 +57,7 @@ pub(super) struct Listen {
     pub add_time: String,
     pub start: String,
     pub played: f64,
-    pub since: Option<Instant>,
+    since: Option<ListenTime>,
     pub pause: bool,
     pub seek: bool,
     pub repeated: bool,
@@ -64,19 +65,30 @@ pub(super) struct Listen {
     pub reported: bool,
 }
 
+enum ListenTime {
+    Output(Rendered),
+    Desktop(Instant),
+}
+
 impl Listen {
     pub fn played(&self) -> f64 {
-        self.played + self.since.map(|s| s.elapsed().as_secs_f64()).unwrap_or(0.0)
-    }
-
-    pub fn stop(&mut self) {
-        if let Some(s) = self.since.take() {
-            self.played += s.elapsed().as_secs_f64();
+        self.played + match &self.since {
+            Some(ListenTime::Output(counter)) => counter.seconds(),
+            Some(ListenTime::Desktop(start)) => start.elapsed().as_secs_f64(),
+            None => 0.0,
         }
     }
 
-    pub fn go(&mut self) {
-        self.since.get_or_insert_with(Instant::now);
+    pub fn stop(&mut self) {
+        self.played = self.played();
+        self.since = None;
+    }
+
+    pub fn go(&mut self, clock: Option<&PlaybackClock>) {
+        self.since.get_or_insert_with(|| match clock {
+            Some(c) => ListenTime::Output(c.rendered()),
+            None => ListenTime::Desktop(Instant::now()),
+        });
     }
 }
 
@@ -196,6 +208,7 @@ pub(super) struct WaveTracker {
     pub fetching: bool,
     pub batch_gen: u64,
     pub retry_at: Option<Instant>,
+    pub attempts: u32,
 }
 
 /// Параметры отправки фидбека волне.
@@ -303,7 +316,7 @@ impl WaveTracker {
         }));
     }
 
-    pub fn begin_listen(&mut self, source: &Source, uid: &str, track: &Track, active: bool, repeated: bool) {
+    pub fn begin_listen(&mut self, source: &Source, uid: &str, track: &Track) {
         let ctx = self.play_context(source, uid);
         let radio = ctx.context == "radio";
         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
@@ -314,11 +327,11 @@ impl WaveTracker {
             add_time: format!("{:016}-{}", random_u128() % 10_000_000_000_000_000, ms.div_ceil(1000)),
             start: crate::api::iso_now(),
             played: 0.0,
-            since: active.then(Instant::now),
+            since: None,
             pause: false,
             // В волне оригинал всегда шлёт seek: при старте трека плеер ставит его на начало.
             seek: radio,
-            repeated,
+            repeated: false,
             reported: false,
         });
     }
@@ -417,6 +430,7 @@ impl WaveTracker {
         self.fetching = false;
         self.batch_gen += 1;
         self.retry_at = None;
+        self.attempts = 0;
         self.batch_id.clear();
         self.seeds.clear();
         self.session.clear();
@@ -563,7 +577,7 @@ mod tests {
         let source = Source::List { kind: ListKind::Tracks, id: "search".into(), title: String::new() };
         let (bg, jobs) = std::sync::mpsc::channel::<Job>();
         let mut w = WaveTracker::default();
-        w.begin_listen(&source, "1", &track, false, false);
+        w.begin_listen(&source, "1", &track);
         let report = |w: &mut WaveTracker| {
             w.report_partial(Some(Api::new("")), "1", &bg, 31.0, || {});
             jobs.try_iter().count()

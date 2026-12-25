@@ -3,7 +3,7 @@
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use super::client::{iso_now, lang, now, short, Api};
+use super::client::{iso_now, lang, now, Api};
 use super::types::{
     hex_color, parse_batch, pic, radio_list, s, str_of, Batch, RadioStation, Res, WaveSession, WaveSettingGroup, WaveSettingOption, WheelItem, WAVE,
 };
@@ -154,11 +154,11 @@ impl Api {
             .header("X-Yandex-Music-Multi-Auth-User-Id", uid)
             .query(&[("clientNow", now.as_str())])
             .json(&json!({ "plays": [play] }));
-        let (status, text) = self.send_text(rb)?;
+        let (status, _) = self.send_text(rb)?;
         if status.is_success() {
             Ok(())
         } else {
-            Err(format!("HTTP {status}: {}", short(&text)))
+            Err(format!("HTTP {status}"))
         }
     }
 
@@ -175,11 +175,11 @@ impl Api {
         let rb = self
             .desktop_req(Method::POST, "/streams/progress/sync")
             .json(&json!({ "lastSyncTimestamp": now, "trackStreams": [stream] }));
-        let (status, text) = self.send_text(rb)?;
+        let (status, _) = self.send_text(rb)?;
         if status.is_success() {
             Ok(())
         } else {
-            Err(format!("HTTP {status}: {}", short(&text)))
+            Err(format!("HTTP {status}"))
         }
     }
 
@@ -304,7 +304,7 @@ impl Api {
         let body = if seeds.is_empty() { json!({}) } else { json!({ "context": { "type": "WAVE", "data": { "seeds": seeds } } }) };
         let (status, text) = self.send_text(self.desktop_req(Method::POST, "/wheel/new").json(&body))?;
         if !status.is_success() {
-            return Err(format!("HTTP {status}: {}", short(&text)));
+            return Err(format!("HTTP {status}"));
         }
         let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         let v = v.get("result").cloned().unwrap_or(v);

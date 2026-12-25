@@ -85,7 +85,7 @@ fn episode_date(day: NaiveDate, today: NaiveDate) -> (String, bool) {
 /// Даты под названиями выпусков на странице подкаста. Подкаст на своей странице не пишется
 /// (`withPodcastName` не задан), исполнители тоже: вторая строка — только дата.
 pub(super) fn set_episode_dates(l: &ListData, view: &[usize], items: &mut [TrackItem]) {
-    if !l.album.as_ref().is_some_and(|a| a.kind == "podcast") {
+    if l.album.as_ref().is_none_or(|a| a.kind != "podcast") {
         return;
     }
     let today = chrono::Local::now().date_naive();

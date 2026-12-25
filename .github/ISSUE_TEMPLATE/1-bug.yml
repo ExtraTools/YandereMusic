@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Сначала проверьте [последнюю версию](https://github.com/SpolzerMod/yamusic-rs/releases/latest) и [старые issue](https://github.com/SpolzerMod/yamusic-rs/issues?q=is%3Aissue). Расхождение с оригиналом — в форму «Не как в оригинале», безопасность токена и обновлений — в [Report a vulnerability](https://github.com/SpolzerMod/yamusic-rs/security/advisories/new). Issues in English are welcome too.
+        Перед отправкой проверьте версию и [открытые задачи](https://github.com/ExtraTools/YandereMusic/issues). Об уязвимости сообщите владельцу приватно по [инструкции](https://github.com/ExtraTools/YandereMusic/blob/main/SECURITY.md).
 
   - type: dropdown
     id: platform
@@ -22,8 +22,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: Версия RS
-      description: «Настройки → О приложении», на Android — внизу профиля.
+      label: Версия YandereMusic
+      description: Укажите версию и номер сборки из раздела «О приложении».
       placeholder: "1.2.0"
     validations:
       required: true
@@ -80,7 +80,7 @@ body:
     attributes:
       label: Лог
       description: |
-        Последние строки `%APPDATA%\yamusic-rs\log.txt`, на Linux — `~/.config/yamusic-rs/log.txt`. Токена там нет, но в адресах запросов может встретиться числовой id аккаунта, его можно заменить на `***`.
+        Приложите только относящиеся к сбою строки. Удалите токены, адреса с параметрами, личные данные и идентификаторы аккаунта.
       render: text
 
   - type: checkboxes

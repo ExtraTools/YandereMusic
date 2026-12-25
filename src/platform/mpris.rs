@@ -175,7 +175,7 @@ fn metadata(t: &Track, duration: f32, art: Option<&Path>) -> Metadata {
 /// Путь объекта D-Bus для трека: в нём допустимы только буквы, цифры и `_`.
 fn track_id(id: &str) -> TrackId {
     let safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    TrackId::try_from(format!("/io/github/spolzermod/yamusic_rs/track/t{safe}")).unwrap_or(TrackId::NO_TRACK)
+    TrackId::try_from(format!("/app/local/yanderemusic/track/t{safe}")).unwrap_or(TrackId::NO_TRACK)
 }
 
 /// Повтор плеера → свойство MPRIS.

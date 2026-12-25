@@ -5,7 +5,7 @@ use chrono::{Datelike, NaiveDate};
 use serde_json::Value;
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -241,6 +241,25 @@ fn keep_parts(kind: i32) -> usize {
     if kind == GRID { 2 } else { 10 }
 }
 
+/// Короткая история страниц. Большую коллекцию не дублируем в кэше и в стеке навигации.
+#[derive(Default)]
+struct PageCache(VecDeque<(Key, PageData)>);
+
+impl PageCache {
+    fn get(&self, key: &Key) -> Option<&PageData> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, d)| d)
+    }
+
+    fn insert(&mut self, key: Key, data: &PageData) {
+        if matches!(key, Key::Likes | Key::Dislikes | Key::History) || data.tracks().len() > 300 {
+            return;
+        }
+        self.0.retain(|(k, _)| *k != key);
+        if self.0.len() >= 8 { self.0.pop_front(); }
+        self.0.push_back((key, data.clone()));
+    }
+}
+
 struct St {
     ui: slint::Weak<App>,
     api: Arc<Api>,
@@ -248,7 +267,8 @@ struct St {
     stack: Vec<Entry>,
     tab: i32,
     serial: u64,
-    cache: HashMap<Key, PageData>,
+    cache: PageCache,
+    credits_seq: u64,
     search_timer: slint::Timer,
     /// Номер запроса поиска: устаревшие ответы не показываются.
     search_seq: u64,
@@ -263,6 +283,23 @@ fn with<R>(f: impl FnOnce(&mut St) -> R) -> Option<R> {
     ST.with(|s| s.borrow_mut().as_mut().map(f))
 }
 
+pub fn trim() {
+    with(|s| s.cache.0.clear());
+}
+
+pub fn clear(ui: &App) {
+    ST.with(|s| s.take());
+    ARTIST_IDS.with(|s| s.borrow_mut().clear());
+    let pages = ui.global::<Pages>();
+    pages.set_page(PPage::default());
+    pages.set_query("".into());
+    pages.set_menu_track(Default::default());
+    pages.set_viewer(Image::default());
+    pages.set_about_roles(ModelRc::default());
+    pages.set_about_names(ModelRc::default());
+    pages.set_artist_names(ModelRc::default());
+}
+
 pub fn start(ui: &App, api: Arc<Api>, player: Player) {
     ST.with(|s| {
         *s.borrow_mut() = Some(St {
@@ -272,7 +309,8 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
             stack: Vec::new(),
             tab: 0,
             serial: 0,
-            cache: HashMap::new(),
+            cache: PageCache::default(),
+            credits_seq: 0,
             search_timer: slint::Timer::default(),
             search_seq: 0,
             menu_track: None,
@@ -340,7 +378,7 @@ pub fn open_artists(artists: &[api::Named]) {
         [] => {}
         [one] => open(&format!("artist:{}", one.id)),
         many => {
-            let Some(ui) = crate::UI.get().and_then(|w| w.upgrade()) else { return };
+            let Some(ui) = crate::ui_weak().and_then(|w| w.upgrade()) else { return };
             ARTIST_IDS.with(|ids| *ids.borrow_mut() = many.iter().map(|a| a.id.clone()).collect());
             let names: Vec<SharedString> = many.iter().map(|a| a.name.as_str().into()).collect();
             let pages = ui.global::<Pages>();
@@ -417,17 +455,18 @@ impl St {
         self.serial += 1;
         let id = self.serial;
         let cached = self.cache.get(&key).cloned();
-        self.stack.push(Entry { id, key: key.clone(), data: cached.clone(), error: String::new(), scroll: 0.0, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
+        let hit = cached.is_some();
+        self.stack.push(Entry { id, key: key.clone(), data: cached, error: String::new(), scroll: 0.0, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
         self.show();
-        if cached.is_some()
+        if hit
             && !matches!(key, Key::Collection | Key::Likes | Key::LikedArtists | Key::Dislikes | Key::Playlists | Key::Albums | Key::Shelf | Key::NewEpisodes | Key::History)
         {
             return;
         }
         let (api, uid) = (self.api.clone(), now::uid());
-        std::thread::spawn(move || {
+        crate::Session::spawn(move |session| {
             let res = fetch(&api, &uid, &key);
-            let _ = slint::invoke_from_event_loop(move || {
+            session.post(move || {
                 with(|s| s.loaded(id, key, res));
             });
         });
@@ -436,13 +475,13 @@ impl St {
     fn loaded(&mut self, id: u64, key: Key, res: Result<PageData, String>) {
         let Some(e) = self.stack.iter_mut().find(|e| e.id == id) else {
             if let Ok(d) = res {
-                self.cache.insert(key, d);
+                self.cache.insert(key, &d);
             }
             return;
         };
         match res {
             Ok(d) => {
-                self.cache.insert(key, d.clone());
+                self.cache.insert(key, &d);
                 e.data = Some(d);
                 e.error.clear();
             }
@@ -795,10 +834,12 @@ pub fn about(t: &Track) {
     pages.set_about_status("Загрузка…".into());
     pages.set_about_open(true);
     let id = t.id.clone();
-    std::thread::spawn(move || {
+    let seq = with(|s| { s.credits_seq += 1; s.credits_seq });
+    crate::Session::spawn(move |session| {
         let res = api.track_credits(&id);
-        let _ = slint::invoke_from_event_loop(move || {
-            let Some(ui) = crate::UI.get().and_then(|w| w.upgrade()) else { return };
+        session.post(move || {
+            if with(|s| s.credits_seq) != seq { return; }
+            let Some(ui) = crate::ui_weak().and_then(|w| w.upgrade()) else { return };
             let pages = ui.global::<Pages>();
             match res {
                 Ok(credits) if credits.is_empty() => pages.set_about_status("Нет данных об участниках записи".into()),
@@ -816,12 +857,15 @@ pub fn about(t: &Track) {
 fn pick(i: usize) {
     let Some((t, api)) = with(|s| s.menu_track.clone().map(|t| (t, s.api.clone()))).flatten() else { return };
     let Some((uid, list)) = now::playlist(i) else { return };
-    std::thread::spawn(move || match api.add_to_playlist(&uid, &list.kind, &[t]) {
-        Ok(()) => {
-            crate::toast(format!("Добавлено в «{}»", list.title));
-            let _ = slint::invoke_from_event_loop(now::reload_playlists);
-        }
-        Err(e) => log(format!("добавить в плейлист: {e}")),
+    crate::Session::spawn(move |session| {
+            let result = api.add_to_playlist(&uid, &list.kind, &[t]);
+            session.post(move || match result {
+                Ok(()) => {
+                    crate::toast(format!("Добавлено в «{}»", list.title));
+                    now::reload_playlists();
+                }
+                Err(e) => crate::toast(format!("Не удалось добавить в плейлист: {e}")),
+            });
     });
 }
 
@@ -944,11 +988,11 @@ fn action(b: usize, n: i32) {
             (1, Entity::Artist(id)) => {
                 let (api, p) = (s.api.clone(), s.player.clone());
                 let id = id.clone();
-                std::thread::spawn(move || match api.trailer(&format!("artists/{id}")) {
-                    Ok((title, tracks)) => {
+                crate::Session::spawn(move |session| match api.trailer(&format!("artists/{id}")) {
+                    Ok((title, tracks)) => session.post(move || {
                         p.send(Cmd::PlayList { source: Source::List { kind: ListKind::Artist, id, title }, tracks, start: 0, after: After::Wave(Source::Wave) });
                         p.send(Cmd::Resume);
-                    }
+                    }),
                     Err(e) => log(format!("трейлер: {e}")),
                 });
             }
@@ -1025,9 +1069,9 @@ fn search_edited(text: String, delay: Duration) {
         let api = s.api.clone();
         let run = move || {
             let (api, text) = (api.clone(), text.clone());
-            std::thread::spawn(move || {
+            crate::Session::spawn(move |session| {
                 let res = fetch(&api, "", &Key::Results(text));
-                let _ = slint::invoke_from_event_loop(move || {
+                session.post(move || {
                     with(|s| {
                         if s.search_seq != seq {
                             return;
@@ -1301,25 +1345,21 @@ fn skeleton(api: &Api, id: &str) -> Result<(Vec<landing::BlockDef>, SkeletonTabs
     Ok((sk.head, sk.tabs.into_iter().map(|t| (t.title, t.blocks)).collect()))
 }
 
-/// Все блоки грузятся параллельно, порядок — как в скелете.
+/// Не более четырёх фоновых запросов на одну страницу. Сохраняем порядок сервиса.
 fn load_blocks(api: &Api, defs: &[landing::BlockDef]) -> Vec<Block> {
-    std::thread::scope(|sc| {
-        let handles: Vec<_> = defs
-            .iter()
-            .map(|d| {
-                sc.spawn(move || {
-                    let uri = d.uri.as_deref()?;
-                    let v = api.get_raw(uri).map_err(|e| log(format!("блок {}: {e}", d.kind))).ok()?;
-                    let b = landing_block(&d.kind, &d.title, d.more, uri, landing::parse_block(&d.kind, &v));
-                    if b.is_empty() {
-                        log(format!("пустой блок {} {uri}: {}", d.kind, v.to_string().chars().take(1500).collect::<String>()));
-                    }
-                    Some(b)
-                })
-            })
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok().flatten()).filter(|b| !b.is_empty() && b.kind != 0).collect()
-    })
+    let mut blocks = Vec::new();
+    for batch in defs.chunks(4) {
+        std::thread::scope(|sc| {
+            let handles: Vec<_> = batch.iter().map(|d| sc.spawn(move || {
+                let uri = d.uri.as_deref()?;
+                let v = api.get_raw(uri).map_err(|e| log(format!("блок {}: {e}", d.kind))).ok()?;
+                let b = landing_block(&d.kind, &d.title, d.more, uri, landing::parse_block(&d.kind, &v));
+                (!b.is_empty() && b.kind != 0).then_some(b)
+            })).collect();
+            blocks.extend(handles.into_iter().filter_map(|h| h.join().ok().flatten()));
+        });
+    }
+    blocks
 }
 
 fn shortcut(title: &str, icon: &str, target: &str, bg: [u8; 3], fg: [u8; 3]) -> LCard {
@@ -1724,7 +1764,8 @@ fn playlist_header_toggles_only_its_own_queue() {
     let track = api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
     let mut page = PageData::new("Плейлист", vec![Block::tracks("", vec![track.clone()])]);
     page.entity = Entity::Playlist("10".into(), "2".into());
-    let mut now = Shared { track: Some(track), ..Default::default() };
+    let mut now = Shared::default();
+    now.track = Some(track);
     for (kind, id, expected) in [
         (ListKind::Playlist, "10:2", true),
         (ListKind::Playlist, "11:2", false),

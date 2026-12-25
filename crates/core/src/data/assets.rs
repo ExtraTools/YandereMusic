@@ -110,6 +110,7 @@ pub struct WebCache {
     http: Option<reqwest::blocking::Client>,
 }
 
+const MAX_ASSET: usize = 8 << 20;
 const WEB_ORIGIN: &str = "https://music.yandex.ru";
 
 impl WebCache {
@@ -123,8 +124,9 @@ impl WebCache {
             return None;
         }
         let file = self.dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
-        if let Ok(b) = std::fs::read(&file) {
-            if !b.is_empty() {
+        if let Ok(mut f) = File::open(&file) {
+            let mut b = Vec::new();
+            if f.by_ref().take(MAX_ASSET as u64 + 1).read_to_end(&mut b).is_ok() && !b.is_empty() && b.len() <= MAX_ASSET {
                 return Some(b);
             }
         }
@@ -146,7 +148,9 @@ impl WebCache {
             log(format!("ассет {rel}: HTTP {}", resp.status()));
             return None;
         }
-        let bytes = resp.bytes().ok()?.to_vec();
+        let mut bytes = Vec::new();
+        resp.take(MAX_ASSET as u64 + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() > MAX_ASSET { return None; }
         let ok = if rel.ends_with(".woff") { bytes.starts_with(b"wOFF") } else { bytes.windows(4).take(512).any(|w| w == b"<svg") };
         if !ok {
             log(format!("ассет {rel}: неожиданный ответ"));
@@ -172,12 +176,16 @@ pub fn woff_to_sfnt(w: &[u8]) -> Option<Vec<u8>> {
     }
     let flavor = be32(4)?;
     let n = be16(12)? as usize;
+    if n == 0 || n > 4095 { return None; }
+    let mut remaining = MAX_ASSET;
     let mut tables = Vec::with_capacity(n);
     for i in 0..n {
         let e = 44 + i * 20;
         let (tag, off, comp, orig, sum) = (be32(e)?, be32(e + 4)? as usize, be32(e + 8)? as usize, be32(e + 12)? as usize, be32(e + 16)?);
-        let raw = w.get(off..off + comp)?;
-        let data = if comp < orig { miniz_oxide::inflate::decompress_to_vec_zlib(raw).ok()? } else { raw.to_vec() };
+        remaining = remaining.checked_sub(orig)?;
+        let raw = w.get(off..off.checked_add(comp)?)?;
+        let data = if comp < orig { miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(raw, orig).ok()? } else { raw.to_vec() };
+        if data.len() != orig { return None; }
         tables.push((tag, sum, data));
     }
     let mut pow = 1;
@@ -247,7 +255,7 @@ impl Sprite {
         let head_end = sym.find('>')?;
         let head = &sym[..head_end];
         let view_box = head.split("viewBox=\"").nth(1)?.split('"').next()?;
-        let body = &sym[head_end + 1..sym.len() - "</symbol>".len()];
+        let body = sym.strip_suffix("</symbol>")?.get(head_end + 1..)?;
         let mut defs = String::new();
         for part in body.split("url(#").skip(1) {
             let rid = part.split(')').next().unwrap_or("");

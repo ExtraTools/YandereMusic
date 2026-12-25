@@ -174,14 +174,14 @@ export component Player inherits Rectangle {
     property <bool> split: root.width >= 640px && root.width > root.height;
     property <length> body-width: min(root.width, root.split ? 1040px : 600px);
     property <length> w: root.body-width - 2 * root.side;
-    property <length> art-y: root.split ? 80px : 124px;
+    property <length> art-y: max(root.header-y + 56px, root.split ? 80px : 124px);
     property <length> art-size: root.split ? min(420px, root.body-width * 0.42, max(144px, root.height - 104px)) : root.w;
     property <length> controls-y: root.split ? max(root.art-y, root.art-y + (root.art-size - 300px) / 2) : root.art-y + root.art-size;
     property <length> base: root.split ? max(root.controls-y, root.art-y + root.art-size - 298px) : root.controls-y;
-    property <length> header-y: root.split ? 20px : T.top;
+    property <length> header-y: T.top;
     property <length> queue-y: root.header-y + 48px;
     property <length> lyrics-width: min(root.width - 48px, 720px);
-    property <length> lyrics-y: root.split ? 76px : 112px;
+    property <length> lyrics-y: max(root.header-y + 52px, root.split ? 76px : 112px);
     property <length> card-y: root.base + 423px;
     property <length> card-h: root.split ? 340px : 422px;
     property <length> card-w: root.split ? 320px : root.w;

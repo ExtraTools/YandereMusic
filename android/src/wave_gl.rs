@@ -98,6 +98,7 @@ pub struct Wave {
     quad: glow::Buffer,
     vao: Option<glow::VertexArray>,
     target: Option<Target>,
+    dirty: bool,
     u: Uniforms,
     /// Без движения время шейдера стоит на месте: картинка неподвижна и не тратит CPU.
     /// Случайная точка даёт каждому запуску свой рисунок.
@@ -141,15 +142,24 @@ impl Wave {
     /// `gl` должен быть контекстом, который сейчас текущий в этом потоке.
     pub unsafe fn new(gl: glow::Context, fragment: &str) -> Result<Wave, String> {
         let wave = program(&gl, VERTEX, fragment)?;
-        let blit = program(&gl, VERTEX, BLIT)?;
-        let quad = gl.create_buffer()?;
+        let blit = program(&gl, VERTEX, BLIT).inspect_err(|_| gl.delete_program(wave))?;
+        let quad = gl.create_buffer().inspect_err(|_| {
+            gl.delete_program(wave);
+            gl.delete_program(blit);
+        })?;
         let saved_buffer = gl.get_parameter_i32(glow::ARRAY_BUFFER_BINDING);
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(quad));
         let verts: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
         let bytes: Vec<u8> = verts.iter().flat_map(|v| v.to_ne_bytes()).collect();
         gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STATIC_DRAW);
         gl.bind_buffer(glow::ARRAY_BUFFER, native(saved_buffer).map(glow::NativeBuffer));
-        let vao = if gl.version().major >= 3 { Some(gl.create_vertex_array()?) } else { None };
+        let vao = if gl.version().major >= 3 {
+            Some(gl.create_vertex_array().inspect_err(|_| {
+                gl.delete_buffer(quad);
+                gl.delete_program(wave);
+                gl.delete_program(blit);
+            })?)
+        } else { None };
         let loc = |name: &str| gl.get_uniform_location(wave, name);
         let u = Uniforms {
             time: loc("vTime"),
@@ -185,6 +195,7 @@ impl Wave {
             quad,
             vao,
             target: None,
+            dirty: true,
             u,
             time: random_start(),
             last_tick: None,
@@ -208,6 +219,7 @@ impl Wave {
         self.mix = Tween::new(0.0);
         self.mix.go(1.0, TRANSITION_MS, now);
         self.mood = mood;
+        self.dirty = true;
         true
     }
 
@@ -261,6 +273,7 @@ impl Wave {
                 gl.delete_texture(old.tex);
             }
             self.target = make_target(gl, tw, th).ok();
+            self.dirty = true;
         }
         let Some(target) = &self.target else {
             self.restore(&saved);
@@ -279,30 +292,34 @@ impl Wave {
         gl.enable_vertex_attrib_array(0);
         gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
 
-        // Волна в маленькую текстуру.
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
-        gl.viewport(0, 0, tw, th);
-        gl.use_program(Some(self.wave));
-        let u = &self.u;
-        gl.uniform_1_f32(u.time.as_ref(), self.time);
-        gl.uniform_1_f32(u.alpha.as_ref(), self.alpha.get(now));
-        gl.uniform_1_f32(u.blobs_alpha.as_ref(), self.blobs.get(now));
-        gl.uniform_2_f32(u.size.as_ref(), tw as f32, th as f32);
-        gl.uniform_1_f32(u.offset_x.as_ref(), 0.0);
-        gl.uniform_1_f32(u.offset_y.as_ref(), SCENE_OFFSET_Y);
-        gl.uniform_1_f32(u.scale.as_ref(), 1.0);
-        gl.uniform_1_f32_slice(u.audio.as_ref(), &[0.0; 3]);
-        gl.uniform_3_f32(u.background.as_ref(), 0.0, 0.0, 0.0);
-        gl.uniform_3_f32(u.gradient.as_ref(), 0.0, 0.0, 0.0);
-        let colors: Vec<f32> = self.palette(now).iter().flatten().copied().collect();
-        gl.uniform_3_f32_slice(u.color.as_ref(), &colors);
-        gl.uniform_1_f32_slice(u.react.as_ref(), &[0.0; 3]);
-        gl.uniform_3_f32_slice(u.rotation.as_ref(), &[-0.3, 0.3, 0.2, -0.3, -0.3, -0.2, -0.3, -0.3, 0.2]);
-        gl.uniform_1_f32(u.interaction.as_ref(), 0.0);
-        gl.uniform_2_f32(u.point.as_ref(), 0.0, 0.0);
-        gl.uniform_1_f32(u.horizontal.as_ref(), 0.0);
-        gl.uniform_1_i32(u.volume.as_ref(), 0);
-        gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        // При неподвижном фоне используем готовую текстуру и после перерисовки текста.
+        let animating = self.animating();
+        if self.dirty || animating || motion == Motion::Moving {
+            // Волна в маленькую текстуру.
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
+            gl.viewport(0, 0, tw, th);
+            gl.use_program(Some(self.wave));
+            let u = &self.u;
+            gl.uniform_1_f32(u.time.as_ref(), self.time);
+            gl.uniform_1_f32(u.alpha.as_ref(), self.alpha.get(now));
+            gl.uniform_1_f32(u.blobs_alpha.as_ref(), self.blobs.get(now));
+            gl.uniform_2_f32(u.size.as_ref(), tw as f32, th as f32);
+            gl.uniform_1_f32(u.offset_x.as_ref(), 0.0);
+            gl.uniform_1_f32(u.offset_y.as_ref(), SCENE_OFFSET_Y);
+            gl.uniform_1_f32(u.scale.as_ref(), 1.0);
+            gl.uniform_1_f32_slice(u.audio.as_ref(), &[0.0; 3]);
+            gl.uniform_3_f32(u.background.as_ref(), 0.0, 0.0, 0.0);
+            gl.uniform_3_f32(u.gradient.as_ref(), 0.0, 0.0, 0.0);
+            gl.uniform_3_f32_slice(u.color.as_ref(), self.palette(now).as_flattened());
+            gl.uniform_1_f32_slice(u.react.as_ref(), &[0.0; 3]);
+            gl.uniform_3_f32_slice(u.rotation.as_ref(), &[-0.3, 0.3, 0.2, -0.3, -0.3, -0.2, -0.3, -0.3, 0.2]);
+            gl.uniform_1_f32(u.interaction.as_ref(), 0.0);
+            gl.uniform_2_f32(u.point.as_ref(), 0.0, 0.0);
+            gl.uniform_1_f32(u.horizontal.as_ref(), 0.0);
+            gl.uniform_1_i32(u.volume.as_ref(), 0);
+            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            self.dirty = animating;
+        }
 
         // Растянуть на экран с билинейной фильтрацией.
         gl.bind_framebuffer(glow::FRAMEBUFFER, native(saved.framebuffer as i32).map(glow::NativeFramebuffer));
@@ -401,9 +418,8 @@ fn random_start() -> f32 {
 
 unsafe fn program(gl: &glow::Context, vertex: &str, fragment: &str) -> Result<glow::Program, String> {
     let p = gl.create_program()?;
-    let mut shaders = Vec::new();
     for (kind, src) in [(glow::VERTEX_SHADER, vertex), (glow::FRAGMENT_SHADER, fragment)] {
-        let s = gl.create_shader(kind)?;
+        let s = gl.create_shader(kind).inspect_err(|_| gl.delete_program(p))?;
         gl.shader_source(s, src);
         gl.compile_shader(s);
         if !gl.get_shader_compile_status(s) {
@@ -413,14 +429,11 @@ unsafe fn program(gl: &glow::Context, vertex: &str, fragment: &str) -> Result<gl
             return Err(format!("шейдер не собрался: {log}"));
         }
         gl.attach_shader(p, s);
-        shaders.push(s);
+        // OpenGL сохранит шейдер до удаления программы, даже при неудаче второго этапа.
+        gl.delete_shader(s);
     }
     gl.bind_attrib_location(p, 0, "a_position");
     gl.link_program(p);
-    for s in shaders {
-        gl.detach_shader(p, s);
-        gl.delete_shader(s);
-    }
     if !gl.get_program_link_status(p) {
         let log = gl.get_program_info_log(p);
         gl.delete_program(p);
@@ -451,7 +464,7 @@ unsafe fn make_target(gl: &glow::Context, width: i32, height: i32) -> Result<Tar
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
     gl.bind_texture(glow::TEXTURE_2D, native(prev_tex).map(glow::NativeTexture));
     let prev_fbo = gl.get_parameter_i32(glow::FRAMEBUFFER_BINDING);
-    let fbo = gl.create_framebuffer()?;
+    let fbo = gl.create_framebuffer().inspect_err(|_| gl.delete_texture(tex))?;
     gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
     gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
     let ok = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;

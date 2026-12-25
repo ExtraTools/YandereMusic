@@ -338,3 +338,18 @@ fn remote_pause_and_handoff_do_not_echo_or_write_on_leave() {
     e.leave(mpsc::channel().0);
     assert!(updates.try_recv().is_err());
 }
+
+#[test]
+fn paused_session_waits_for_an_event_or_a_deadline() {
+    let mut e = engine();
+    let (session, _updates, events) = Session::channel();
+    e.ynison.session = Some(session);
+    e.paused = true;
+    assert!(e.next_tick() > Duration::from_secs(60));
+    e.ynison.volume_due = Some(Instant::now() + Duration::from_secs(1));
+    assert!(e.next_tick() <= Duration::from_secs(1));
+    events.send(Event::Volume(0.25)).unwrap();
+    e.handle(Msg::Ynison);
+    assert_eq!(e.volume, 0.25);
+    assert!(e.next_tick() > Duration::from_secs(60));
+}

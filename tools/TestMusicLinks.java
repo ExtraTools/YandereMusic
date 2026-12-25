@@ -1,4 +1,4 @@
-package io.github.spolzermod.yamusicrs;
+package app.local.yamusicrs.likes;
 
 public class TestMusicLinks {
     public static void main(String[] args) {

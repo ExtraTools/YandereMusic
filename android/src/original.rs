@@ -50,12 +50,16 @@ impl Apk {
         let mut tail = vec![0u8; tail_len as usize];
         file.read_exact(&mut tail).ok()?;
         let eocd = tail.windows(4).rposition(|w| w == [0x50, 0x4b, 0x05, 0x06])?;
+        tail.get(eocd..eocd + 22)?;
         let u16_at = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
         let u32_at = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
         let count = u16_at(&tail, eocd + 10) as usize;
         let dir_size = u32_at(&tail, eocd + 12) as usize;
         let dir_offset = u32_at(&tail, eocd + 16) as u64;
 
+        if dir_size > 32 << 20 || dir_offset + dir_size as u64 > len {
+            return None;
+        }
         let mut dir = vec![0u8; dir_size];
         file.seek(SeekFrom::Start(dir_offset)).ok()?;
         file.read_exact(&mut dir).ok()?;
@@ -82,15 +86,18 @@ impl Apk {
 
     pub fn read(&mut self, name: &str) -> Option<Vec<u8>> {
         let e = self.entries.get(name)?;
+        let limit = if name.ends_with(".dex") { 64 << 20 } else { 8 << 20 };
+        if e.size > limit || e.packed > limit { return None; }
         let mut head = [0u8; 30];
         self.file.seek(SeekFrom::Start(e.header)).ok()?;
         self.file.read_exact(&mut head).ok()?;
+        if &head[..4] != b"PK\x03\x04" { return None; }
         let skip = u16::from_le_bytes([head[26], head[27]]) as u64 + u16::from_le_bytes([head[28], head[29]]) as u64;
         self.file.seek(SeekFrom::Start(e.header + 30 + skip)).ok()?;
         let mut packed = vec![0u8; e.packed as usize];
         self.file.read_exact(&mut packed).ok()?;
         match e.method {
-            0 => Some(packed),
+            0 if e.packed == e.size => Some(packed),
             8 => miniz_oxide::inflate::decompress_to_vec_with_limit(&packed, e.size as usize).ok(),
             m => {
                 log(format!("{name}: неизвестное сжатие {m}"));
@@ -140,21 +147,8 @@ const FONTS: &[&str] = &[
     "res/font/ym_headline_black_font.otf",
 ];
 
-/// Семейства «YS Text», «YS Display» и «YS Music Headline» становятся доступны в Slint по имени.
-pub fn register_fonts(apk: &mut Apk) -> bool {
-    use slint::fontique_012::fontique;
-    let mut collection = slint::fontique_012::shared_collection();
-    let mut ok = false;
-    for name in FONTS {
-        match apk.read(name) {
-            Some(data) => {
-                collection.register_fonts(fontique::Blob::new(std::sync::Arc::new(data)), None);
-                ok = true;
-            }
-            None => log(format!("шрифт {name} не найден")),
-        }
-    }
-    ok
+pub fn fonts(apk: &mut Apk) -> Vec<Vec<u8>> {
+    FONTS.iter().filter_map(|name| apk.read(name)).collect()
 }
 
 /// Фрагментный шейдер «Моей волны» из байткода приложения. Строки dex хранятся как есть,

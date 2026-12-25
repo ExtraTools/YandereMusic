@@ -34,16 +34,18 @@ fn open_track(api: &Api, t: &Track, link: StreamUrl) -> Res<Audio> {
 impl Engine {
     pub(super) fn start_current(&mut self) {
         self.gen += 1;
+        self.failed_prefetch = None;
         self.loaded = false;
         self.ynison.seek_due = None;
         self.wave.listen = None;
         self.current_buf = None;
         let Some(t) = self.q.current.clone() else { return };
-        self.wave.begin_listen(&self.q.source, &self.uid, &t, false, false);
+        self.wave.begin_listen(&self.q.source, &self.uid, &t);
         self.feedback("trackStarted", Some(&t), None);
         {
             let mut s = self.sh();
             s.track_generation = self.gen;
+            s.error = None;
             s.disliked = self.dislikes.lock().unwrap().contains(&t.id);
             s.track = Some(t.clone());
             s.position = 0.0;
@@ -75,6 +77,9 @@ impl Engine {
     }
 
     pub(super) fn prefetch_next(&mut self) {
+        if self.paused || matches!(self.sh().sleep_timer, Some(crate::player::SleepTimer::AfterTrack(_))) {
+            return;
+        }
         let near_end = {
             let s = self.shared.lock().unwrap();
             s.duration > 0.0 && s.duration - s.position <= 45.0
@@ -82,12 +87,17 @@ impl Engine {
         if !near_end {
             return;
         }
-        let Some(next) = self.q.queue.front().cloned() else { return };
+        let Some(next) = self.q.queue.front() else { return };
+        // Неудавшееся опережающее чтение повторим уже при переходе к треку.
+        if self.failed_prefetch.as_ref().is_some_and(|key| key.matches(&next.id)) {
+            return;
+        }
         let have = self.prefetch.as_ref().is_some_and(|(key, _)| key.matches(&next.id));
         if have || self.prefetching.as_ref().is_some_and(|key| key.matches(&next.id)) {
             return;
         }
         let Some(api) = self.api.clone() else { return };
+        let next = next.clone();
         let key = PrefetchKey::current(&next.id);
         self.prefetch_request = self.prefetch_request.wrapping_add(1);
         let request = self.prefetch_request;
@@ -104,8 +114,9 @@ impl Engine {
         let paused = self.paused;
         if !paused || self.audio.is_some() {
             if !self.ensure_audio() {
-                self.error("Не найдено аудиоустройство");
+                self.paused = true;
                 self.sh().loading = false;
+                self.error(super::output::NO_OUTPUT);
                 return;
             }
             let fade_in = std::mem::take(&mut self.fade_in);
@@ -126,7 +137,7 @@ impl Engine {
         self.loaded = true;
         self.sh().loading = false;
         if let Some(l) = self.wave.listen.as_mut().filter(|_| !paused) {
-            l.go();
+            l.go(self.clock.as_ref());
         }
         self.wave.remember_wave(&self.q.source, &self.uid, &t, &self.bg);
         self.progress_at = Instant::now();
@@ -140,7 +151,9 @@ impl Engine {
         if !remote || self.ynison.session.is_none() {
             self.publish_start();
         }
-        self.prefetch_next();
+        if !paused {
+            self.prefetch_next();
+        }
     }
 
     pub(super) fn on_load_error(&mut self, e: String) {
@@ -148,11 +161,12 @@ impl Engine {
         let name = self.q.current.as_ref().map(|t| t.title.clone()).unwrap_or_default();
         self.error(format!("«{name}» не загрузился: {e}"));
         self.wave.listen = None;
-        if self.errors_in_row < 5 {
+        if self.errors_in_row < 5 && !self.paused {
             self.q.current = None;
             self.stop_audio();
             self.play_from_queue();
         } else {
+            self.paused = true;
             self.sh().loading = false;
             self.release_output();
         }

@@ -650,7 +650,7 @@ export component QualitySheet inherits Sheet {
         height: 88px;
         width: parent.width;
         title: "Автоматическое";
-        text: "Звук автоматически подстраивается под текущее качество вашей сети";
+        text: "Лучший доступный MP3. Если его нет, используется другой доступный формат";
         checked: Now.quality == 0;
         clicked => { Now.set-quality(0); }
     }
