@@ -2,7 +2,7 @@
 //! Последний запрос обслуживается первым — при прокрутке видимые обложки приходят раньше.
 
 mod disk;
-pub use disk::{clear_cache, set_cache_limit};
+pub use disk::{clear_cache, set_cache_limit, usage};
 
 use crate::config::log;
 use reqwest::blocking::Client;
@@ -166,6 +166,12 @@ impl Loader {
         }
     }
 
+    /// Убираем строки далеко за пределами окна, не затрагивая шторку, плеер и карточки.
+    pub fn retain_shown(&self, keep: impl Fn(&str) -> bool) {
+        let mut q = self.queue.0.lock().unwrap();
+        q.retain(|(key, _, ask)| *ask != Ask::Shown || keep(key));
+    }
+
     /// Снять из очереди отменяемые запросы и вернуть их ключи.
     pub fn cancel_pending(&self) -> Vec<String> {
         let (lock, _) = &*self.queue;
@@ -189,6 +195,19 @@ mod tests {
         let mut bytes = Cursor::new(Vec::new());
         pixels.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
         assert!(decode(&bytes.into_inner(), 64).is_none());
+    }
+
+    #[test]
+    fn scrolling_prunes_only_invisible_tracks() {
+        let loader = Loader { queue: Default::default() };
+        for (name, ask) in [("player", Ask::Never), ("header", Ask::Page), ("old", Ask::Shown),
+            ("visible", Ask::Shown), ("same", Ask::Shown)] {
+            loader.enqueue(name.into(), 128, ask);
+        }
+        loader.promote("same", Ask::Never);
+        loader.retain_shown(|name| name == "visible");
+        assert_eq!(loader.cancel_pending(), ["header", "visible"]);
+        assert_eq!(loader.queue.0.lock().unwrap().len(), 2);
     }
 
     #[test]

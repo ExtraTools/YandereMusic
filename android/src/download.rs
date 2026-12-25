@@ -9,7 +9,9 @@ use crate::{sys, toast, ui_weak, App, Pages, Prof};
 use slint::ComponentHandle;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 use yamusic_core::api::{Api, Track};
 use yamusic_core::data::save::Naming;
 
@@ -33,16 +35,60 @@ fn update_checks(ui: &App) {
     now.set_catalog_revision(now.get_catalog_revision().wrapping_add(1));
 }
 
-pub fn refresh_catalog() {
-    crate::Session::spawn(move |session| {
-        let count = catalog::refresh();
-        session.post(move || {
-            if let Some(ui) = ui_weak().and_then(|weak| weak.upgrade()) {
-                ui.global::<Prof>().set_local_status(format!("Файлов на устройстве · {count}").into());
+// На коротком переключении окон не обходим Music и MediaStore заново.
+// Ручной поиск и окончание загрузки не зависят от интервала.
+struct Scan {
+    running: bool,
+    repeat: bool,
+    last: Option<Instant>,
+}
+
+static SCAN: Mutex<Scan> = Mutex::new(Scan { running: false, repeat: false, last: None });
+
+pub fn refresh_on_return() {
+    scan(false);
+}
+
+fn refresh_catalog() {
+    scan(true);
+}
+
+fn scan(force: bool) {
+    {
+        let mut state = SCAN.lock().unwrap();
+        if state.running {
+            state.repeat |= force;
+            return;
+        }
+        if !force && state.last.is_some_and(|time| time.elapsed() < Duration::from_secs(30)) {
+            return;
+        }
+        state.running = true;
+    }
+    let worker = std::thread::Builder::new().name("music-index".into()).spawn(|| loop {
+        let (count, complete) = catalog::refresh();
+        let mut state = SCAN.lock().unwrap();
+        if std::mem::take(&mut state.repeat) { continue; }
+        state.running = false;
+        state.last = complete.then(Instant::now);
+        drop(state);
+        if let Some(weak) = ui_weak() {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                let label = if complete {
+                    format!("Файлов на устройстве · {count}")
+                } else {
+                    "Медиатека временно недоступна. Повтори поиск".to_string()
+                };
+                ui.global::<Prof>().set_local_status(label.into());
                 update_checks(&ui);
-            }
-        });
+            });
+        }
+        break;
     });
+    if worker.is_err() {
+        SCAN.lock().unwrap().running = false;
+        toast("Не удалось запустить поиск музыки");
+    }
 }
 
 #[no_mangle]
@@ -53,14 +99,23 @@ pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_rescan(
 }
 
 fn progress_changed(finished: bool) {
-    let Some(weak) = ui_weak() else { return };
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Some(ui) = weak.upgrade() {
-            show_progress(&ui);
-            update_checks(&ui);
-            if finished && !queue::busy() { refresh_catalog(); }
-        }
-    });
+    if finished { refresh_catalog(); }
+    let (weak, pending) = {
+        let window = crate::UI.lock().unwrap();
+        let Some(window) = window.as_ref() else { return };
+        let flag = &window.progress_pending;
+        if flag.swap(true, Ordering::AcqRel) { return; }
+        (window.weak.clone(), flag.clone())
+    };
+    // В большой коллекции несколько десятков пропусков могут прийти за один кадр.
+    let queued = pending.clone();
+    if weak.upgrade_in_event_loop(move |ui| {
+        queued.store(false, Ordering::Release);
+        show_progress(&ui);
+        update_checks(&ui);
+    }).is_err() {
+        pending.store(false, Ordering::Release);
+    }
 }
 
 fn persist(ui: &App) {

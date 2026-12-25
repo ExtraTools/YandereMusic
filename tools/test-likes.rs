@@ -61,12 +61,13 @@ mod sys {
     pub fn music_dir() -> Option<PathBuf> { Some("Music".into()) }
     pub fn open_audio(_: &Path) -> Option<std::fs::File> { None }
     pub fn storage_permission() -> bool { true }
-    pub fn saved_audio(_: &str) -> Option<String> {
+    pub fn saved_audio(_: &str) -> Result<String, ()> {
         if SCAN_PAUSED.swap(false, Ordering::AcqRel) {
             SCAN_STARTED.store(true, Ordering::Release);
             wait_for(|| RELEASE.load(Ordering::Acquire));
         }
-        (STORE.load(Ordering::Acquire) == 4).then(|| "Артист - Только в медиатеке.flac\nz3/Артист - Одно имя.mp3\nАртист — Старый путь.aac\n".into())
+        if STORE.load(Ordering::Acquire) == 5 { return Err(()); }
+        Ok(if STORE.load(Ordering::Acquire) == 4 { "Артист - Только в медиатеке.flac\nz3/Артист - Одно имя.mp3\nАртист — Старый путь.aac\n".into() } else { String::new() })
     }
     pub fn config_base() -> PathBuf { "files".into() }
     pub fn cache_base() -> PathBuf { "cache".into() }
@@ -171,7 +172,7 @@ fn playback_uses_id_then_legacy_and_checks_deleted_files() {
     let file = legacy.join("Артист — Ночь.mp3");
     std::fs::write(&file, b"song").unwrap();
     std::fs::write(legacy.join("Артист - Пусто.mp3"), []).unwrap();
-    assert!(catalog::refresh() >= 3);
+    assert!(catalog::refresh().0 >= 3);
     assert!(catalog::open(&track("z41")).next().is_some());
     assert!(catalog::open(&track("Ночь")).next().is_some());
     assert!(catalog::open(&track("Пусто")).next().is_none());
@@ -357,14 +358,31 @@ fn playback_uses_snapshot_during_rescan() {
     let worker = std::thread::spawn(catalog::refresh);
     wait_for(|| SCAN_STARTED.load(Ordering::Acquire));
     assert!(catalog::open(&track("Весна")).next().is_some());
-    catalog::saved(&track("Лето"));
+    std::fs::write(dir.join("Артист — Лето.mp3"), b"song").unwrap();
+    catalog::saved(&track("Лето"), "Яндекс Музыка/Артист — Лето.mp3".into());
+    // Воспроизведение нового трека не ждёт завершения сканирования.
+    assert!(catalog::open(&track("Лето")).next().is_some());
     assert!(catalog::contains(&catalog::local_key(&track("Весна"))));
     assert!(catalog::contains(&catalog::local_key(&track("Лето"))));
     RELEASE.store(true, Ordering::Release);
     worker.join().unwrap();
     // Переход к уже известному треку не расходует отложенное обновление другого.
     assert!(catalog::open(&track("Весна")).next().is_some());
-    // Отменённый снимок не должен затереть запрос на обновление.
-    std::fs::write(dir.join("Артист — Лето.mp3"), b"song").unwrap();
+    // Отменённый снимок не должен затереть точный путь к новой записи.
     assert!(catalog::open(&track("Лето")).next().is_some());
+}
+
+#[test]
+fn provider_timeout_keeps_the_last_index_until_success() {
+    reset();
+    STORE.store(4, Ordering::Release);
+    let known = catalog::local_key(&track("Только в медиатеке"));
+    let (before, complete) = catalog::refresh();
+    assert!(complete && before > 0 && catalog::contains(&known));
+    STORE.store(5, Ordering::Release);
+    assert_eq!(catalog::refresh(), (before, false));
+    assert!(catalog::contains(&known));
+    STORE.store(0, Ordering::Release);
+    assert!(catalog::refresh().1);
+    assert!(!catalog::contains(&known));
 }

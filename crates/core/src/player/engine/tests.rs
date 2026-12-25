@@ -93,7 +93,7 @@ fn excellent_quality_opens_flac_and_falls_back_to_playable_mp3() {
             }
         });
         let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
-        let (_, mut decoder, label) = load_track(Some(&api), &track, 0).unwrap();
+        let (_, mut decoder, label) = load_track(Some(&api), &track, 0, Default::default()).unwrap();
         assert_eq!(label, expected);
         assert!(decoder.next().is_some());
         let requests = worker.join().unwrap();
@@ -588,4 +588,69 @@ fn stalled_start_gets_time_and_repeated_failure_stops_reopening() {
     e.check_stall();
     assert!(e.audio.is_none() && e.paused && e.held_pos == Some(0.0));
     assert!(e.sh().error.is_some());
+}
+
+#[test]
+fn stream_cache_rechecks_access_and_replaces_corrupt_audio() {
+    use crate::audio::cache::Scope;
+    use std::fs;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir().join(format!("music-playback-{}", std::process::id()));
+    let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
+    // Отдельный сервер для каждого запуска. На попадании в кэш доступен только запрос прав.
+    let play = |uid: &str, preview: bool, expect_file: bool| {
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let api = Api::local_server(base.clone());
+        let worker = thread::spawn(move || {
+            for i in 0..=usize::from(expect_file) {
+                let (mut client, _) = server.accept().unwrap();
+                let mut reader = BufReader::new(&client);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let path = line.split_whitespace().nth(1).unwrap().to_owned();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                }
+                let body = if i == 0 {
+                    assert!(path.starts_with("/get-file-info?"));
+                    serde_json::json!({"result":{"downloadInfo":{
+                        "codec":"flac-mp4","url":format!("{base}/track"),"preview":preview
+                    }}}).to_string().into_bytes()
+                } else {
+                    assert_eq!(path, "/track");
+                    include_bytes!("../../../tests/fixtures/flac24.m4a").to_vec()
+                };
+                write!(client, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                client.write_all(&body).unwrap();
+            }
+        });
+        let (buf, mut decoder, label) = load_track(Some(&api), &track, 0, Scope::for_test(dir.clone(), uid)).unwrap();
+        assert_eq!(label, if expect_file { "FLAC" } else { "Кэш · FLAC" });
+        assert!(decoder.next().is_some());
+        worker.join().unwrap();
+        let start = Instant::now();
+        while !buf.done() || (expect_file && !preview && fs::read_dir(&dir).unwrap().flatten()
+                .any(|e| e.path().extension().is_some_and(|s| s == "part"))) {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    fs::create_dir_all(&dir).unwrap();
+    play("a", false, true);
+    play("a", false, false);
+    assert!(load_track(None, &track, 0, Scope::for_test(dir.clone(), "a")).is_err());
+    play("a", true, true);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    let path = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    fs::write(&path, vec![0; fs::metadata(&path).unwrap().len() as usize]).unwrap();
+    play("a", false, true);
+    play("a", false, false);
+    play("b", false, true);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    fs::remove_dir_all(dir).unwrap();
 }

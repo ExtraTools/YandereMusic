@@ -172,28 +172,55 @@ pub fn music_dir() -> Option<PathBuf> {
 }
 
 /// Готовые файлы в папке качества, включая подкаталоги для одноимённых треков.
-pub fn saved_audio(folder: &str) -> Option<String> {
+pub fn saved_audio(folder: &str) -> Result<String, ()> {
     with_env(|env, context| {
         let sdk = env.get_static_field(jni_str!("android/os/Build$VERSION"), jni_str!("SDK_INT"), jni_sig!("I"))?.i()?;
-        if sdk < 29 { return Ok(None); }
+        if sdk < 29 { return Ok(String::new()); }
         let class = app_class(env, context, "app.local.yamusicrs.likes.MusicStore")?;
         let folder = env.new_string(folder)?;
         let names = env.call_static_method(
             class, jni_str!("existing"), jni_sig!("(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;"),
             &[context.into(), (&folder).into()],
         )?.l()?;
-        java_string(env, names).map(Some)
-    }).flatten()
+        java_string(env, names)
+    }).ok_or(())
 }
 
-pub fn download_update(asset: &yamusic_core::update::AndroidAsset, patch: bool) -> bool {
+pub fn download_update(
+    asset: &yamusic_core::update::AndroidAsset, patch: bool,
+    release: &yamusic_core::update::AndroidRelease, automatic: bool,
+) -> bool {
     with_env(|env, activity| {
         let url = env.new_string(&asset.url)?;
         let hash = env.new_string(&asset.sha256)?;
-        env.call_method(activity, jni_str!("downloadUpdate"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;JZ)V"),
-            &[(&url).into(), (&hash).into(), JValue::Long(asset.bytes as i64), JValue::Bool(patch)])?;
+        let apk = env.new_string(&release.apk.sha256)?;
+        let started = env.call_method(activity, jni_str!("downloadUpdate"),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;JZILjava/lang/String;Z)Z"),
+            &[(&url).into(), (&hash).into(), JValue::Long(asset.bytes as i64), JValue::Bool(patch),
+              JValue::Int(release.build as i32), (&apk).into(), JValue::Bool(automatic)])?;
+        started.z()
+    }).unwrap_or(false)
+}
+
+pub fn restore_update() -> bool {
+    with_env(|env, activity| {
+        env.call_method(activity, jni_str!("restoreUpdate"), jni_sig!("()V"), &[])?;
         Ok(())
     }).is_some()
+}
+
+pub fn install_ready() {
+    with_env(|env, activity| {
+        env.call_method(activity, jni_str!("installReady"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+}
+
+pub fn cancel_update() {
+    with_env(|env, activity| {
+        env.call_method(activity, jni_str!("cancelUpdate"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
 }
 
 pub fn pick_update(patch: bool) {

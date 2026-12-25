@@ -253,9 +253,19 @@ component TrackLine inherits Rectangle {
     callback menu();
     height: 76px;
     property <bool> current: root.item.id != "" && root.item.id == Now.track-id;
-    background: tap.pressed ? T.pressed : self.current ? T.selected : transparent;
-    // Место трека в альбоме, у играющего вместо него точка.
-    if root.item.pos != "" && !(root.plain && root.current): Text {
+    accessible-role: button;
+    accessible-label: root.item.title + ", " + root.item.subtitle + (root.saved ? ", скачан" : "");
+    accessible-action-default => { root.clicked(); }
+    property <bool> saved: Now.saved(root.item.local-key, Now.catalog-revision);
+    if root.current || tap.pressed: Rectangle {
+        x: 8px; y: 3px;
+        width: parent.width - 16px;
+        height: parent.height - 6px;
+        border-radius: 16px;
+        background: tap.pressed ? T.pressed : T.selected;
+    }
+    // Для текущего трека показываем состояние плеера вместо номера.
+    if root.item.pos != "" && !((root.plain || !Now.artwork) && root.current): Text {
         x: root.plain ? 16px : 8px;
         width: root.plain ? 32px : 24px;
         height: parent.height;
@@ -274,51 +284,53 @@ component TrackLine inherits Rectangle {
         colorize: T.secondary;
     }
     property <length> left: root.plain ? -12px : root.item.pos != "" ? 36px : 16px;
-    property <length> text-left: root.plain || Now.artwork ? root.left + 64px : (root.item.pos != "" ? 44px : 20px);
-    if !root.plain: Cover {
+    property <length> text-left: root.plain || Now.artwork ? root.left + 64px : (root.item.pos != "" ? 44px : 34px);
+    if !root.plain && Now.artwork: Cover {
         x: root.left;
         y: 12px;
         width: 52px;
         height: 52px;
-        visible: Now.artwork;
         source: root.item.cover;
     }
     if root.current: Rectangle {
-        x: root.plain ? 28px : Now.artwork ? root.left + 22px : 5px;
-        y: 34px;
-        width: 8px;
-        height: 8px;
-        border-radius: 4px;
-        background: T.mark;
+        property <bool> overlay: !root.plain && Now.artwork;
+        x: root.plain ? 16px : self.overlay ? root.left : 10px;
+        width: self.overlay ? 52px : root.plain ? 32px : 20px;
+        height: 52px;
+        border-radius: 10px;
+        background: self.overlay ? (root.item.cover.width == 0 ? #333336 : #0009) : transparent;
+        Image {
+            width: parent.overlay ? 24px : 16px;
+            height: self.width;
+            source: Now.playing ? root.icons.tab-wave : root.icons.pause;
+            colorize: parent.overlay ? T.accent : T.mark;
+        }
     }
-    HorizontalLayout {
+    property <length> title-y: root.item.subtitle == "" ? 27px : 16px;
+    if root.saved: Image {
         x: root.text-left;
-        y: root.item.subtitle == "" ? 27px : 16px;
-        width: root.width - self.x - 52px;
+        y: root.title-y + 2px;
+        width: 18px; height: 18px;
+        source: Now.icons.check;
+        colorize: T.mark;
+    }
+    title := Text {
+        x: root.text-left + (root.saved ? 22px : 0px);
+        y: root.title-y;
+        width: max(0px, root.width - self.x - (root.item.explicit ? 72px : 52px));
         height: 22px;
-        spacing: 4px;
-        alignment: start;
-        if Now.saved(root.item.local-key, Now.catalog-revision): Image {
-            y: 2px;
-            width: 18px;
-            height: 18px;
-            source: Now.icons.check;
-            colorize: T.mark;
-        }
-        Text {
-            text: root.item.title;
-            color: T.fg;
-            font-size: 17px;
-            font-weight: 500;
-            overflow: elide;
-        }
-        if root.item.explicit: Image {
-            y: 3px;
-            width: 16px;
-            height: 16px;
-            source: root.icons.explicit;
-            colorize: T.secondary;
-        }
+        text: root.item.title;
+        color: T.fg;
+        font-size: 17px;
+        font-weight: root.current ? 700 : 500;
+        overflow: elide;
+    }
+    if root.item.explicit: Image {
+        x: title.x + min(title.preferred-width, title.width) + 4px;
+        y: root.title-y + 3px;
+        width: 16px; height: 16px;
+        source: root.icons.explicit;
+        colorize: T.secondary;
     }
     Text {
         x: root.text-left;
@@ -333,6 +345,9 @@ component TrackLine inherits Rectangle {
         clicked => { root.clicked(); }
     }
     Rectangle {
+        accessible-role: button;
+        accessible-label: "Меню трека " + root.item.title;
+        accessible-action-default => { root.menu(); }
         x: root.width - 52px;
         width: 48px;
         Image {
@@ -878,11 +893,13 @@ component BlockView inherits Rectangle {
         center: true;
         clicked(i) => { Pages.card(root.index, i); }
     }
-    if root.kind == K.tracks || root.kind == K.numbered: VerticalLayout {
+    if root.kind == K.tracks || root.kind == K.numbered: Rectangle {
         y: root.top;
         height: root.body;
-        alignment: start;
+        // Высота фиксирована. Изменение обложки не требует новой раскладки всей группы.
         for r[i] in root.block.rows: TrackLine {
+            y: i * 76px;
+            width: parent.width;
             item: r;
             plain: root.kind == K.numbered;
             icons: root.icons;
@@ -890,25 +907,24 @@ component BlockView inherits Rectangle {
             menu => { Pages.menu(root.index, i); }
         }
     }
-    if root.kind == K.rows: VerticalLayout {
+    if root.kind == K.rows: Rectangle {
         y: root.top;
         height: root.body;
-        alignment: start;
         for c[i] in root.block.cards: Rectangle {
+            y: 76px * i;
             height: 76px;
-            Cover {
+            if Now.artwork: Cover {
                 x: 16px;
                 y: 10px;
                 width: 56px;
                 height: 56px;
                 radius: c.round ? 28px : 6px;
-                visible: Now.artwork;
                 source: c.cover;
             }
             Text {
-                x: 84px;
+                x: Now.artwork ? 84px : 16px;
                 y: 16px;
-                width: parent.width - 100px;
+                width: parent.width - self.x - 16px;
                 text: c.title;
                 color: T.fg;
                 font-size: 17px;
@@ -916,9 +932,9 @@ component BlockView inherits Rectangle {
                 overflow: elide;
             }
             Text {
-                x: 84px;
+                x: Now.artwork ? 84px : 16px;
                 y: 40px;
-                width: parent.width - 100px;
+                width: parent.width - self.x - 16px;
                 text: c.subtitle;
                 color: T.secondary;
                 font-size: 14px;
@@ -1873,6 +1889,14 @@ export component PageView inherits Rectangle {
             height: 24px;
             source: root.icons.profile;
             colorize: T.fg;
+        }
+        if Prof.apk-size != "" || Prof.update-ready: Rectangle {
+            x: 30px; y: 8px;
+            width: 11px; height: 11px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: T.bg;
+            background: T.accent;
         }
         TouchArea {
             clicked => { Prof.screen = 1; }

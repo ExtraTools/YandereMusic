@@ -1,0 +1,58 @@
+#!/bin/bash
+# Проверяем Android PackageManager на отдельном пакете с одноразовыми тестовыми сертификатами.
+# Ключ выпуска не нужен. В Android устанавливается только тестовая оболочка.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+: "${ANDROID_HOME:?Нужен Android SDK}" "${JAVA_HOME:?Нужна Java}"
+BT="$ANDROID_HOME/build-tools/35.0.0"
+PLATFORM="$ANDROID_HOME/platforms/android-35/android.jar"
+ADB="$ANDROID_HOME/platform-tools/adb"
+if [[ $# -ge 1 ]]; then export ANDROID_SERIAL="$1"; fi
+d=$(mktemp -d)
+pkg="app.local.yanderemusic.verify.p$$"
+installed=false
+cleanup() {
+  if "$installed"; then "$ADB" uninstall "$pkg" >/dev/null || echo "Не удалось удалить тестовый пакет $pkg" >&2; fi
+  rm -rf -- "$d"
+}
+trap cleanup EXIT
+mkdir -p "$d/assets" "$d/classes" "$d/dex"
+for key in first second; do
+  "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$d/$key.p12" -storepass android -alias debug -keypass android \
+    -dname "CN=Update Test $key" -keyalg RSA -keysize 2048 -validity 1 >/dev/null
+done
+sign_test() {
+  "$BT/apksigner" sign --v4-signing-enabled false --ks "$d/$1.p12" --ks-pass pass:android --out "$3" "$2"
+}
+for app in "$pkg" "$pkg.other"; do
+  cat > "$d/AndroidManifest.xml" <<EOF
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$app" android:versionCode="2">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+  <application android:hasCode="false" android:allowBackup="false"/>
+</manifest>
+EOF
+  "$BT/aapt2" link -I "$PLATFORM" --manifest "$d/AndroidManifest.xml" -o "$d/$app.apk"
+done
+cp "$d/$pkg.apk" "$d/assets/unsigned.apk"
+sign_test first "$d/$pkg.apk" "$d/assets/next.apk"
+sign_test second "$d/$pkg.apk" "$d/assets/other-key.apk"
+sign_test first "$d/$pkg.other.apk" "$d/assets/other-package.apk"
+cat > "$d/AndroidManifest.xml" <<EOF
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$pkg" android:versionCode="1">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+  <application android:allowBackup="false" android:label="Проверка обновлений"/>
+  <instrumentation android:name="app.local.yamusicrs.likes.TestAndroidUpdate" android:targetPackage="$pkg"/>
+</manifest>
+EOF
+"$BT/aapt2" link -I "$PLATFORM" --manifest "$d/AndroidManifest.xml" -A "$d/assets" -o "$d/unsigned.apk"
+"$JAVA_HOME/bin/javac" --release 11 -nowarn -encoding UTF-8 -classpath "$PLATFORM" -d "$d/classes" \
+  android/java/app/local/yamusicrs/likes/{UpdateProvider,UpdatePatch,UpdateDownload,MusicActivity,MusicLinks}.java tools/TestAndroidUpdate.java
+"$BT/d8" --release --min-api 26 --lib "$PLATFORM" --output "$d/dex" "$d"/classes/app/local/yamusicrs/likes/*.class
+(cd "$d/dex" && zip -q ../unsigned.apk classes.dex)
+"$BT/zipalign" -f 4 "$d/unsigned.apk" "$d/aligned.apk"
+sign_test first "$d/aligned.apk" "$d/test.apk"
+"$ADB" install --no-streaming "$d/test.apk"
+installed=true
+"$ADB" shell am instrument -w "$pkg/app.local.yamusicrs.likes.TestAndroidUpdate" | tee "$d/log"
+grep -q 'INSTRUMENTATION_CODE: -1' "$d/log"

@@ -33,7 +33,7 @@ final class UpdatePatch {
         int from = header.readInt();
         int to = header.readInt();
         int remaining = header.readInt();
-        if (from != installed || to <= from || to != from + 1) {
+        if (from < 1 || from != installed || to <= from || to != from + 1) {
             throw new IOException("Нужен патч со сборки " + installed + " на " + (installed + 1));
         }
         if (remaining <= 0 || remaining > MAX_APK) throw new IOException("Неверный размер обновления");

@@ -13,10 +13,57 @@ public final class MusicActivity extends NativeActivity {
     private static final int PICK_APK = 10;
     private static final int PICK_PATCH = 11;
 
-    static native void updateStatus(String status, int busy);
+    private static final int INSTALL_ACCESS = 12;
+    private boolean resumed;
+    private boolean installAfterPermission;
 
-    public void downloadUpdate(String url, String hash, long size, boolean patch) {
-        UpdateProvider.download(this, url, hash, size, patch);
+    private static native void reportUpdate(String status, int state, int percent, int preparedBuild);
+
+    static void updateStatus(String status, int state, int percent) {
+        reportUpdate(status, state, percent, UpdateProvider.preparedBuild());
+    }
+
+    public boolean downloadUpdate(String url, String hash, long size, boolean patch, int build,
+                               String apkHash, boolean automatic) {
+        return UpdateProvider.download(this, url, hash, size, patch, build, apkHash, automatic);
+    }
+
+    public void restoreUpdate() { UpdateProvider.restore(this); }
+
+    public void cancelUpdate() { UpdateProvider.cancel(); }
+
+    public void installReady() { UpdateProvider.installReady(this); }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (installAfterPermission) {
+            installAfterPermission = false;
+            installReady();
+        }
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    // Не открываем внешнее окно, пока приложение свёрнуто.
+    void requestInstall(Uri uri) {
+        if (!resumed || isFinishing() || isDestroyed()) return;
+        try {
+            if (!getPackageManager().canRequestPackageInstalls()) {
+                Intent settings = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()));
+                startActivityForResult(settings, INSTALL_ACCESS);
+            } else {
+                startActivity(new Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(uri, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            }
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            updateStatus("Android не разрешил открыть установщик", UpdateProvider.READY, 100);
+        }
     }
 
     public void pickUpdate(boolean patch) {
@@ -34,7 +81,15 @@ public final class MusicActivity extends NativeActivity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if ((request == PICK_APK || request == PICK_PATCH) && result == RESULT_OK && data != null) {
+        if (request == INSTALL_ACCESS) {
+            if (getPackageManager().canRequestPackageInstalls()) {
+                // Android вызывает onActivityResult до onResume.
+                if (resumed) installReady();
+                else installAfterPermission = true;
+            } else {
+                updateStatus("Для установки разреши обновления из этого приложения", UpdateProvider.READY, 100);
+            }
+        } else if ((request == PICK_APK || request == PICK_PATCH) && result == RESULT_OK && data != null) {
             Uri uri = data.getData();
             if (uri != null && "content".equals(uri.getScheme())) {
                 UpdateProvider.prepare(this, uri, request == PICK_PATCH);

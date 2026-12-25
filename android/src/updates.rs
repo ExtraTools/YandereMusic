@@ -1,0 +1,262 @@
+//! Проверка выпусков происходит при открытии приложения, без отдельной службы.
+//! Установка всегда требует действия пользователя в системном окне Android.
+
+use crate::{sys, App, Prof};
+use slint::{ComponentHandle, SharedString};
+use std::cell::RefCell;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+use yamusic_core::update::{check_android, AndroidAsset, AndroidRelease, AppInfo};
+
+#[derive(Default)]
+struct State {
+    release: Option<AndroidRelease>,
+    checked: Option<Instant>,
+    automatic: bool,
+    paused: Option<u32>,
+    prepared: u32,
+    waiting_wifi: bool,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::default();
+}
+
+pub fn bind(ui: &App, staged: bool) {
+    let p = ui.global::<Prof>();
+    p.on_check_update(|| check(true));
+    p.on_download_update(|patch| download(patch, false));
+    p.on_cancel_update(cancel);
+    p.on_install_ready(sys::install_ready);
+    p.on_pick_update(sys::pick_update);
+    if staged && sys::restore_update() {
+        p.set_downloading(true);
+        p.set_update_status("Проверяем сохранённое обновление…".into());
+    } else {
+        resume();
+    }
+}
+
+pub fn changed(enabled: bool, wifi: bool) {
+    let active = STATE.with_borrow_mut(|state| {
+        state.checked = None;
+        state.paused = None;
+        state.automatic
+    });
+    if active && (!enabled || !wifi) {
+        cancel();
+    } else if enabled {
+        resume();
+    }
+}
+
+pub fn resume() {
+    if !crate::VISIBLE.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(ui) = crate::ui_weak().and_then(|w| w.upgrade()) else {
+        return;
+    };
+    let p = ui.global::<Prof>();
+    if !p.get_auto_check() || p.get_checking_update() || p.get_downloading() {
+        return;
+    }
+    let (due, retry_wifi) = STATE.with_borrow(|state| {
+        let age = state.checked.map(|t| t.elapsed()).unwrap_or(Duration::MAX);
+        (
+            age >= Duration::from_secs(900),
+            state.waiting_wifi && p.get_auto_wifi(),
+        )
+    });
+    if due {
+        check(false);
+    } else if retry_wifi {
+        download(!p.get_patch_size().is_empty() && !p.get_full_update(), true);
+    }
+}
+
+fn size(asset: &AndroidAsset) -> SharedString {
+    format!("{:.1} МБ", asset.bytes as f64 / 1_000_000.0)
+        .replace('.', ",")
+        .into()
+}
+
+fn check(manual: bool) {
+    let Some(ui) = crate::ui_weak().and_then(|w| w.upgrade()) else {
+        return;
+    };
+    let p = ui.global::<Prof>();
+    if p.get_checking_update() || p.get_downloading() {
+        return;
+    }
+    STATE.with_borrow_mut(|state| state.checked = Some(Instant::now()));
+    p.set_checking_update(true);
+    p.set_update_status("Проверяем обновления…".into());
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let app = AppInfo {
+            name: "YandereMusic",
+            version: env!("ANDROID_VERSION_NAME"),
+            repository: env!("CARGO_PKG_REPOSITORY"),
+        };
+        let result = check_android(app, env!("ANDROID_VERSION_CODE").parse().unwrap(), manual);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let p = ui.global::<Prof>();
+            p.set_checking_update(false);
+            let prepared = STATE.with_borrow(|state| state.prepared);
+            match result {
+                Ok(Some(release)) if prepared > release.build => {
+                    p.set_update_status(format!("Сборка {prepared} готова к установке").into());
+                    p.set_update_ready(true);
+                }
+                Ok(Some(release)) => {
+                    let patch = release.patch.is_some();
+                    p.set_update_status(
+                        format!(
+                            "Доступна версия {} · сборка {}",
+                            release.version, release.build
+                        )
+                        .into(),
+                    );
+                    p.set_update_notes(release.notes.as_str().into());
+                    p.set_apk_size(size(&release.apk));
+                    p.set_patch_size(release.patch.as_ref().map(size).unwrap_or_default());
+                    let auto = STATE.with_borrow_mut(|state| {
+                        if state.release.as_ref().map(|old| &old.apk.sha256)
+                            != Some(&release.apk.sha256)
+                        {
+                            p.set_full_update(false);
+                        }
+                        p.set_update_ready(prepared == release.build);
+                        if p.get_update_ready() {
+                            p.set_update_status(
+                                format!("Сборка {prepared} готова к установке").into(),
+                            );
+                        }
+                        state.waiting_wifi = false;
+                        let allowed = state.paused != Some(release.build);
+                        state.release = Some(release);
+                        allowed
+                    });
+                    if auto
+                        && !manual
+                        && p.get_auto_check()
+                        && p.get_auto_wifi()
+                        && !p.get_update_ready()
+                    {
+                        if crate::VISIBLE.load(Ordering::Acquire) {
+                            download(patch && !p.get_full_update(), true);
+                        } else {
+                            STATE.with_borrow_mut(|s| s.waiting_wifi = true);
+                        }
+                    }
+                }
+                Ok(None) => {
+                    STATE.with_borrow_mut(|s| s.release = None);
+                    p.set_update_notes("".into());
+                    p.set_apk_size("".into());
+                    p.set_patch_size("".into());
+                    if prepared > 0 {
+                        p.set_update_ready(true);
+                        p.set_update_status(format!("Сборка {prepared} готова к установке").into());
+                    } else {
+                        p.set_update_ready(false);
+                        p.set_update_status("Установлена актуальная версия".into());
+                    }
+                }
+                Err(error) if error.starts_with("GitHub ограничил запросы") => {
+                    p.set_update_status(error.into())
+                }
+                Err(_) => {
+                    p.set_update_status("Не удалось проверить обновления. Повтори позже".into())
+                }
+            }
+        });
+    });
+}
+
+fn download(patch: bool, automatic: bool) {
+    let Some(ui) = crate::ui_weak().and_then(|w| w.upgrade()) else {
+        return;
+    };
+    let p = ui.global::<Prof>();
+    if p.get_downloading() || p.get_checking_update() {
+        return;
+    }
+    let started = STATE.with_borrow_mut(|state| {
+        let Some(release) = &state.release else {
+            return false;
+        };
+        state.waiting_wifi = false;
+        let file = if patch {
+            release.patch.as_ref()
+        } else {
+            Some(&release.apk)
+        };
+        let started =
+            file.is_some_and(|asset| sys::download_update(asset, patch, release, automatic));
+        state.automatic = started && automatic;
+        started
+    });
+    p.set_downloading(started);
+    p.set_update_cancellable(started);
+    p.set_update_progress(0);
+    p.set_update_status(
+        if started {
+            "Подготавливаем обновление…"
+        } else {
+            "Повтори проверку обновлений"
+        }
+        .into(),
+    );
+}
+
+fn cancel() {
+    STATE.with_borrow_mut(|state| {
+        state.paused = state.release.as_ref().map(|r| r.build);
+        state.waiting_wifi = false;
+    });
+    sys::cancel_update();
+}
+
+// Коды состояний определены в UpdateProvider.java.
+#[no_mangle]
+pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_reportUpdate(
+    mut env: jni::EnvUnowned,
+    _: jni::objects::JClass,
+    value: jni::objects::JString,
+    code: i32,
+    percent: i32,
+    prepared: i32,
+) {
+    if let jni::Outcome::Ok(status) = env.with_env(|env| value.try_to_string(env)).into_outcome() {
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = crate::ui_weak().and_then(|w| w.upgrade()) else {
+                return;
+            };
+            let p = ui.global::<Prof>();
+            let busy = matches!(code, 1 | 4);
+            if !busy {
+                STATE.with_borrow_mut(|state| {
+                    state.automatic = false;
+                    state.prepared = prepared.max(0) as u32;
+                    state.waiting_wifi = code == 5;
+                    if code == 3 {
+                        state.paused = state.release.as_ref().map(|r| r.build);
+                    }
+                });
+            }
+            p.set_downloading(busy);
+            p.set_update_ready(code == 2);
+            p.set_update_cancellable(code == 1);
+            if code == 3 {
+                p.set_full_update(true);
+            }
+            p.set_update_progress(percent.clamp(0, 100));
+            p.set_update_status(status.into());
+            if code == 6 || (code == 2 && STATE.with_borrow(|s| s.checked.is_none())) {
+                resume();
+            }
+        });
+    }
+}

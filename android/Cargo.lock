@@ -4802,6 +4802,7 @@ dependencies = [
  "chrono",
  "hmac",
  "image",
+ "libc",
  "md-5",
  "miniz_oxide 0.9.1",
  "reqwest",
@@ -4818,7 +4819,7 @@ dependencies = [
 
 [[package]]
 name = "yanderemusic-android"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "chrono",
  "glow",

@@ -13,6 +13,7 @@ mod pages;
 mod profile;
 mod settings;
 mod sys;
+mod updates;
 mod vector;
 mod wave_gl;
 
@@ -34,6 +35,7 @@ slint::include_modules!();
 struct Window {
     weak: slint::Weak<App>,
     pending: Arc<AtomicBool>,
+    progress_pending: Arc<AtomicBool>,
 }
 static UI: Mutex<Option<Window>> = Mutex::new(None);
 static PLAYER: OnceLock<Player> = OnceLock::new();
@@ -165,9 +167,10 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
         PollEvent::Main(MainEvent::Start | MainEvent::Resume { .. }) => {
             if !VISIBLE.swap(true, Ordering::AcqRel) {
                 if let Some(p) = PLAYER.get() { p.send(Cmd::Visible(true)); }
+                updates::resume();
                 // При возврате из файлового менеджера музыка могла измениться.
                 if ui_weak().and_then(|weak| weak.upgrade()).is_some_and(|ui| ui.get_logged_in()) {
-                    download::refresh_catalog();
+                    download::refresh_on_return();
                 }
             }
             request_refresh();
@@ -198,7 +201,7 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
 fn run() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     let session = Session::next();
-    *UI.lock().unwrap() = Some(Window { weak: ui.as_weak(), pending: Arc::default() });
+    *UI.lock().unwrap() = Some(Window { weak: ui.as_weak(), pending: Arc::default(), progress_pending: Arc::default() });
     if let Some(top) = sys::status_bar_height() {
         ui.set_system_top(top);
     }
@@ -229,9 +232,12 @@ fn run() -> Result<(), slint::PlatformError> {
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let cfg = settings::load();
+        let staged = sys::cache_base().join("updates").read_dir()
+            .is_ok_and(|mut entries| entries.next().is_some());
         session.post(move || {
             let Some(ui) = weak.upgrade() else { return };
             profile::bind(&ui, player);
+            updates::bind(&ui, staged);
             download::bind(&ui);
             api::QUALITY.store(cfg.quality, Ordering::Relaxed);
             ui.global::<Now>().set_quality(quality_index(cfg.quality));
@@ -332,6 +338,7 @@ fn logged_in(ui: &App, token: &str, player: &Player) {
 
 fn logout(ui: &App, player: &Player) {
     download::logout(ui);
+    settings::clear_audio(false);
     PLUS_WARNED.store(false, Ordering::Relaxed);
     player.send(Cmd::Logout);
     let mut c = settings::load();

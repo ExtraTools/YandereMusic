@@ -219,7 +219,7 @@ impl Library {
         }
         let mut existing = HashSet::new();
         let mut subfolders: HashMap<String, HashSet<String>> = HashMap::new();
-        if let Some(paths) = relative.to_str().and_then(sys::saved_audio) {
+        if let Some(paths) = relative.to_str().and_then(|path| sys::saved_audio(path).ok()) {
             for path in paths.lines() {
                 let Some((stem, ext)) = path.rsplit_once('.') else { continue };
                 if !matches!(ext.to_ascii_lowercase().as_str(), "mp3" | "flac" | "m4a" | "aac") { continue; }
@@ -301,9 +301,9 @@ fn run(req: &Request, quality: usize, generation: u64, stop: &AtomicBool) -> (us
                 result
             });
             match result {
-                Ok(()) => {
+                Ok(path) => {
                     library.record(dir, t, req.naming);
-                    super::catalog::saved(t);
+                    super::catalog::saved(t, path);
                     saved += 1;
                     failed_in_row = 0;
                 }
@@ -372,12 +372,12 @@ fn copy_checked(src: &Path, mut out: std::fs::File, stop: &AtomicBool) -> Result
 
 /// Основной путь — незавершённая запись MediaStore. На API 26–28 создаём файл
 /// исключительно через create_new, чтобы не заменить чужой файл между проверкой и записью.
-pub(super) fn move_to(file: &Path, music: &Path, dir: &Path, stop: &AtomicBool) -> Result<(), String> {
+pub(super) fn move_to(file: &Path, music: &Path, dir: &Path, stop: &AtomicBool) -> Result<PathBuf, String> {
     check_stop(stop)?;
     let relative = dir.strip_prefix(music).map_err(|_| "Папка находится вне Music")?;
     let name = file.file_name().and_then(|s| s.to_str()).ok_or("Пустое имя файла")?;
     if sys::publish_audio(relative.to_str().ok_or("Недопустимый путь")?, name, |out| copy_checked(file, out, stop))? {
-        return Ok(());
+        return Ok(relative.join(name));
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let dst = dir.join(name);
@@ -387,5 +387,5 @@ pub(super) fn move_to(file: &Path, music: &Path, dir: &Path, stop: &AtomicBool) 
         return Err(e);
     }
     sys::scan_file(&dst);
-    Ok(())
+    Ok(relative.join(name))
 }

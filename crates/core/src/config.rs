@@ -62,7 +62,7 @@ pub struct Config {
     pub log_volume: bool,
     /// Блоки главной и «Книг и подкастов», которые скрыл пользователь.
     pub hidden_blocks: Vec<HiddenBlock>,
-    /// Раз в полчаса спрашивать GitHub о новой версии.
+    /// Разрешить проверку версий. На Android выполняется при открытии приложения.
     // До Android 1.6 в файле сохранялось неиспользуемое значение для desktop.
     #[cfg_attr(target_os = "android", serde(rename = "android_check_updates"))]
     pub check_updates: bool,
@@ -75,6 +75,10 @@ pub struct Config {
     /// Пятно «Моей волны» движется. Выключено: анимация всё время тратит процессор.
     pub wave_motion: bool,
     pub cover_cache_mb: u32,
+    /// Кэширование прослушанного отдельно от сохранённых пользователем файлов.
+    pub audio_cache_mb: u32,
+    pub cache_audio: bool,
+    pub update_on_wifi: bool,
     pub power_saving: bool,
     pub save_allow_art: bool,
     pub save_allow_prefetch: bool,
@@ -140,6 +144,9 @@ impl Default for Config {
             add_to_end: false,
             wave_motion: false,
             cover_cache_mb: 128,
+            audio_cache_mb: 256,
+            cache_audio: cfg!(target_os = "android"),
+            update_on_wifi: false,
             power_saving: false,
             save_allow_art: false,
             save_allow_prefetch: false,

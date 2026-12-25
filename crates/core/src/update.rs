@@ -99,7 +99,8 @@ fn latest(app: AppInfo<'_>) -> Result<serde_json::Value, String> {
         }
         return Err(format!("GitHub: HTTP {}", resp.status()));
     }
-    resp.json().map_err(|e| e.to_string())
+    let body = crate::api::client::read_text(resp, 2 << 20)?;
+    serde_json::from_str(&body).map_err(|_| "Неверный ответ GitHub".into())
 }
 
 #[derive(Debug)]
@@ -112,21 +113,85 @@ pub struct AndroidAsset {
 #[derive(Debug)]
 pub struct AndroidRelease {
     pub version: String,
-    pub apk: Option<AndroidAsset>,
+    pub notes: String,
+    pub build: u32,
+    pub apk: AndroidAsset,
     pub patch: Option<AndroidAsset>,
 }
 
-pub fn check_android(app: AppInfo<'_>, installed: u32) -> Result<Option<AndroidRelease>, String> {
-    android_release(app, installed, &latest(app)?)
+const ANDROID_INTERVAL: u64 = 6 * 3600;
+
+/// Проверяем при запуске и возврате в приложение, без таймера и без фонового сервиса.
+/// Принудительная проверка пропускает кэш, но соблюдает ограничение GitHub.
+pub fn check_android(app: AppInfo<'_>, installed: u32, manual: bool) -> Result<Option<AndroidRelease>, String> {
+    let dir = crate::config::cache_dir();
+    let path = dir.join("release-v1.json");
+    if !manual {
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                if let Some(data) = recent_release(&record, unix_now(), installed) {
+                    if let Ok(found) = android_release(app, installed, data) {
+                        return Ok(found);
+                    }
+                }
+            }
+        }
+    }
+    let data = latest(app)?;
+    let found = android_release(app, installed, &data)?;
+    let assets = data["assets"].as_array().into_iter().flatten().map(|a| {
+        serde_json::json!({"name":a["name"], "size":a["size"], "digest":a["digest"]})
+    }).collect::<Vec<_>>();
+    let record = serde_json::json!({
+        "checked": unix_now(), "installed": installed,
+        "release": {"tag_name":data["tag_name"], "assets":assets, "body":data["body"].as_str().unwrap_or_default().chars().take(2048).collect::<String>()}
+    });
+    let tmp = path.with_extension("tmp");
+    let _ = std::fs::create_dir_all(dir)
+        .and_then(|_| std::fs::write(&tmp, record.to_string()))
+        .and_then(|_| std::fs::rename(tmp, path));
+    Ok(found)
+}
+
+fn recent_release(record: &serde_json::Value, now: u64, installed: u32) -> Option<&serde_json::Value> {
+    let elapsed = now.checked_sub(record["checked"].as_u64()?)?;
+    (elapsed < ANDROID_INTERVAL && record["installed"] == installed).then_some(&record["release"])
+}
+
+// В приложении показываем только короткий текст из раздела «Что нового».
+// Разметку, инструкции по установке и ссылки оставляем на странице выпуска.
+fn change_notes(data: &serde_json::Value) -> String {
+    let Some(body) = data["body"].as_str() else { return String::new() };
+    body.lines().map(str::trim)
+        .skip_while(|line| line.trim_start_matches('#').trim() != "Что нового")
+        .skip(1)
+        .take_while(|line| !line.starts_with('#'))
+        .filter_map(|line| line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")))
+        .filter(|line| !line.contains("://") && !line.trim().is_empty())
+        .take(4)
+        .map(|line| {
+            let mut plain: String = line.chars()
+                .filter(|c| !c.is_control() && !matches!(c, '*' | '`'))
+                .take(120).collect();
+            if line.chars().count() > 120 { plain.push('…'); }
+            format!("• {plain}")
+        }).collect::<Vec<_>>().join("\n")
 }
 
 fn android_release(app: AppInfo<'_>, installed: u32, data: &serde_json::Value) -> Result<Option<AndroidRelease>, String> {
+    if data["draft"] == true || data["prerelease"] == true {
+        return Err("Нужен стабильный выпуск".into());
+    }
     let tag = data["tag_name"].as_str().ok_or("Нет тега выпуска")?;
     let (version, number) = tag.strip_prefix('v').and_then(|s| s.split_once("-build"))
         .ok_or("Неизвестный формат выпуска")?;
     let build = number.parse::<u32>().map_err(|_| "Неизвестный номер сборки")?;
+    if !(1..=2_100_000_000).contains(&build) || number != build.to_string()
+        || version.split('.').count() != 2
+        || !version.split('.').all(|n| n.parse::<u32>().is_ok_and(|v| n == v.to_string())) {
+        return Err("Неизвестная версия".into());
+    }
     if build <= installed { return Ok(None); }
-    if !version.split('.').all(|n| n.parse::<u32>().is_ok()) { return Err("Неизвестная версия".into()); }
     let assets = data["assets"].as_array().ok_or("Нет списка файлов")?;
     // Строим ссылки только на файлы этого репозитория с известными именами.
     let url = |name: String| {
@@ -140,16 +205,15 @@ fn android_release(app: AppInfo<'_>, installed: u32, data: &serde_json::Value) -
             sha256: sha256.to_ascii_lowercase(),
         })
     };
-    let apk = url(format!("Music-{version}-build{build}-arm64.apk"));
-    let patch = if build == installed + 1 {
-        url(format!("Music-{}-to-{version}-arm64.ympatch", app.version))
+    // Хеш полного APK нужен даже при установке патча — независимо от заголовка YMP1.
+    let apk = url(format!("Music-{version}-build{build}-arm64.apk"))
+        .ok_or("Нет проверенного APK в выпуске")?;
+    let patch = if installed.checked_add(1) == Some(build) {
+        url(format!("Music-{}-to-{version}-arm64.ympatch", app.version)).filter(|asset| asset.bytes < apk.bytes)
     } else {
         None
     };
-    if apk.is_none() && patch.is_none() {
-        return Err("Нет подходящих файлов обновления".into());
-    }
-    Ok(Some(AndroidRelease { version: version.into(), apk, patch }))
+    Ok(Some(AndroidRelease { version: version.into(), notes: change_notes(data), build, apk, patch }))
 }
 
 /// Последний релиз, если он новее запущенной версии.
@@ -207,17 +271,42 @@ mod tests {
         let update = android_release(app, 4, &data).unwrap().unwrap();
         assert!(update.patch.unwrap().url.ends_with("/v1.4-build5/Music-1.3-to-1.4-arm64.ympatch"));
         let skipped = android_release(app, 3, &data).unwrap().unwrap();
-        assert!(skipped.apk.is_some() && skipped.patch.is_none());
+        assert!(skipped.apk.bytes == 512 && skipped.patch.is_none());
         assert!(android_release(app, 5, &data).unwrap().is_none());
         data["assets"][1]["digest"] = "sha256:broken".into();
         let fallback = android_release(app, 4, &data).unwrap().unwrap();
-        assert!(fallback.patch.is_none() && fallback.apk.is_some());
+        assert!(fallback.patch.is_none() && fallback.apk.bytes == 512);
         data["assets"][0]["size"] = 0.into();
         assert!(android_release(app, 4, &data).is_err());
         data["assets"][0]["size"] = 512.into();
         data["assets"][1]["digest"] = format!("sha256:{}", "b".repeat(64)).into();
+        data["assets"][1]["size"] = 512.into();
+        assert!(android_release(app, 4, &data).unwrap().unwrap().patch.is_none());
+        data["assets"][1]["size"] = 256.into();
+        data["assets"][0]["digest"] = serde_json::Value::Null;
+        assert!(android_release(app, 4, &data).is_err());
+        data["assets"][0]["digest"] = format!("sha256:{}", "a".repeat(64)).into();
+        data["prerelease"] = true.into();
+        assert!(android_release(app, 4, &data).is_err());
+        data["prerelease"] = false.into();
         app.version = "1.2";
         assert!(android_release(app, 4, &data).unwrap().unwrap().patch.is_none());
+    }
+
+    #[test]
+    fn release_notes_only_show_changes() {
+        let data = serde_json::json!({"body":"Скачать APK\n## Что нового\n\n- **Музыка** в кэше\n- https://example.com\n- История\n## Установка\n- Не показывать"});
+        assert_eq!(change_notes(&data), "• Музыка в кэше\n• История");
+        assert!(change_notes(&serde_json::json!({"body":"- Произвольный пункт"})).is_empty());
+    }
+
+    #[test]
+    fn automatic_check_expires_and_ignores_clock_rollback_and_new_install() {
+        let data = serde_json::json!({"checked": 90, "installed":7, "release":{"tag_name":"v1.7-build8"}});
+        assert!(recent_release(&data, 91, 7).is_some());
+        assert!(recent_release(&data, 90 + ANDROID_INTERVAL, 7).is_none());
+        assert!(recent_release(&data, 89, 7).is_none());
+        assert!(recent_release(&data, 100, 8).is_none());
     }
 
     #[test]

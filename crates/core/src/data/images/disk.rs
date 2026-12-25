@@ -1,14 +1,18 @@
 //! Сжатые оригиналы обложек. Вызывается только из рабочих потоков.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 const FRESH: Duration = Duration::from_secs(30 * 86400);
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+
+// Один запрос на исходное изображение для списка, плеера и MediaSession.
+type Request = Arc<OnceLock<Option<Vec<u8>>>>;
 
 #[derive(Default)]
 struct Cache {
@@ -16,6 +20,7 @@ struct Cache {
     limit: u64,
     size: u64,
     generation: u64,
+    active: HashMap<PathBuf, Request>,
 }
 
 pub fn set_cache_limit(mb: u32) {
@@ -29,6 +34,15 @@ pub fn set_cache_limit(mb: u32) {
     cache.trim(limit);
 }
 
+pub fn usage() -> u64 {
+    let Some(cache) = CACHE.get() else { return 0 };
+    let mut cache = cache.lock().unwrap();
+    // Система могла освободить часть кэша. При открытии настроек уточняем объём.
+    let limit = cache.limit;
+    cache.trim(limit);
+    cache.size
+}
+
 pub fn clear_cache() -> bool {
     let Some(cache) = CACHE.get() else { return true };
     cache.lock().unwrap().trim(0)
@@ -40,24 +54,39 @@ pub(super) fn fetch(url: &str, download: impl FnOnce() -> Option<Vec<u8>>) -> Op
 }
 
 fn cached_fetch(cache: &Mutex<Cache>, url: &str, download: impl FnOnce() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
-    let (path, generation) = {
-        let c = cache.lock().unwrap();
+    let (path, generation, request) = {
+        let mut c = cache.lock().unwrap();
         if c.limit == 0 {
             drop(c);
             return download();
         }
-        (c.dir.join(URL_SAFE_NO_PAD.encode(Sha256::digest(url))), c.generation)
+        let path = c.dir.join(URL_SAFE_NO_PAD.encode(Sha256::digest(url)));
+        let request = c.active.entry(path.clone()).or_default().clone();
+        (path, c.generation, request)
     };
-    let cached = read(&path);
-    if let Some((bytes, true)) = cached {
-        return Some(bytes);
+    // Сетевой запрос не держит общую блокировку. Параллельные размеры ждут только свой URL.
+    request.get_or_init(|| {
+        let cached = read(&path);
+        if let Some((bytes, true)) = cached {
+            return Some(bytes);
+        }
+        // Вне сети используем и устаревшую обложку.
+        let Some(bytes) = download() else {
+            return cached.map(|(bytes, _)| bytes);
+        };
+        cache.lock().unwrap().store(&path, generation, &bytes);
+        Some(bytes)
+    });
+    let mut c = cache.lock().unwrap();
+    if c.active.get(&path).is_some_and(|other| Arc::ptr_eq(&request, other)) {
+        c.active.remove(&path);
     }
-    // Не держим блокировку на время запроса. Офлайн используем и старую обложку.
-    let Some(bytes) = download() else {
-        return cached.map(|(bytes, _)| bytes);
-    };
-    cache.lock().unwrap().store(&path, generation, &bytes);
-    Some(bytes)
+    drop(c);
+    // В обычном случае владелец один, сжатые данные возвращаются без копирования.
+    match Arc::try_unwrap(request) {
+        Ok(value) => value.into_inner().flatten(),
+        Err(shared) => shared.get().cloned().flatten(),
+    }
 }
 
 fn read(path: &Path) -> Option<(Vec<u8>, bool)> {
@@ -102,10 +131,15 @@ impl Cache {
         if target == 0 {
             // Запросы, начатые до очистки, не должны заполнить кэш снова.
             self.generation += 1;
+            self.active.clear();
         }
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
-            Err(e) => return e.kind() == io::ErrorKind::NotFound,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.size = 0;
+                return true;
+            }
+            Err(_) => return false,
         };
         let mut files = Vec::new();
         self.size = 0;
@@ -114,6 +148,11 @@ impl Cache {
             if !meta.is_file() { continue; }
             if entry.file_name() == "cover.part" {
                 let _ = fs::remove_file(entry.path());
+                continue;
+            }
+            // Не удаляем посторонние файлы даже внутри служебного каталога.
+            let name = entry.file_name();
+            if !name.to_str().is_some_and(|s| s.len() == 43 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))) {
                 continue;
             }
             self.size += meta.len();
@@ -155,5 +194,40 @@ fn persists_repairs_and_bounds_artwork() {
         Some(bytes.clone())
     });
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    fs::remove_dir(dir).unwrap();
+}
+
+
+#[test]
+fn single_download_per_url_even_with_different_consumers() {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Instant;
+
+    let dir = std::env::temp_dir().join(format!("music-coalesce-{}", std::process::id()));
+    let cache = Mutex::new(Cache { dir: dir.clone(), limit: 1024, ..Default::default() });
+    let (entered, started) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    thread::scope(|scope| {
+        let shared = &cache;
+        let worker = scope.spawn(move || cached_fetch(shared, "a", || {
+            entered.send(()).unwrap();
+            blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+            Some(vec![1, 2, 3])
+        }));
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let other = scope.spawn(|| cached_fetch(&cache, "a", || panic!("повторный запрос")));
+        assert_eq!(cached_fetch(&cache, "b", || Some(vec![4])), Some(vec![4]));
+        let start = Instant::now();
+        while !cache.lock().unwrap().active.values().any(|r| Arc::strong_count(r) >= 3) {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(1));
+        }
+        release.send(()).unwrap();
+        assert_eq!(worker.join().unwrap(), Some(vec![1, 2, 3]));
+        assert_eq!(other.join().unwrap(), Some(vec![1, 2, 3]));
+    });
+    assert!(cache.lock().unwrap().active.is_empty());
+    assert!(cache.lock().unwrap().trim(0));
     fs::remove_dir(dir).unwrap();
 }

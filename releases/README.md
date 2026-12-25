@@ -1,17 +1,22 @@
 # Музыка для Android
 
-Android 8.0 и новее · ARM64 · `app.local.yamusicrs.likes`
+[**Установить актуальную версию**](https://github.com/ExtraTools/YandereMusic/releases/latest) · Android 8.0 и новее · ARM64 · `app.local.yamusicrs.likes`
 
-| Версия | Сборка | APK | Что нового |
-| --- | --- | --- | --- |
-| [1.6](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.6-build7) | 7 | [Скачать](Music-1.6-build7-arm64.apk) | Кэш обложек, автоматический выбор патча и адаптивные кнопки |
-| [1.5](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.5-build6) | 6 | [Скачать](Music-1.5-build6-arm64.apk) | Прокрутка коллекций, обложки очереди и обновлённый аудиодвижок |
-| [1.4](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.4-build5) | 5 | [Скачать](Music-1.4-build5-arm64.apk) | Обновления, повторные свайпы, качество трека и отметки загрузок |
-| [1.3](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.3-build4) | 4 | [Скачать](Music-1.3-build4-arm64.apk) | Общий мини-плеер, обновлённая навигация, адаптивные экраны и выбор качества |
-| [1.2](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.2-build3) | 3 | [Скачать](Music-1.2-build3-arm64.apk) | Локальные копии и запасные файлы, оценка размера загрузки, улучшенная перемотка и экономия энергии |
-| [1.1](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.1-build2) | 2 | [Архив · DEBUG](Music-1.1-build2-arm64-DEBUG.apk) | Название «Музыка», возобновление после прерываний, защита входа и обработка одноимённых треков |
-| [1.0](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.0-build1) | 1 | [Архив](YandexMusic-1.0-build1-arm64.apk) | Открытие музыкальных ссылок, загрузка лайков с выбором качества и автоскачивание |
+| Версия | Сборка | APK | Патч | Главное |
+|---|---:|---|---|---|
+| [1.7](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.7-build8) | 8 | [Скачать](https://github.com/ExtraTools/YandereMusic/releases/download/v1.7-build8/Music-1.7-build8-arm64.apk) | [1.6 → 1.7](https://github.com/ExtraTools/YandereMusic/releases/download/v1.7-build8/Music-1.6-to-1.7-arm64.ympatch) | Кэш музыки, быстрые свайпы и обновления по Wi-Fi |
+| [1.6](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.6-build7) | 7 | [Скачать](https://github.com/ExtraTools/YandereMusic/releases/download/v1.6-build7/Music-1.6-build7-arm64.apk) | [1.5 → 1.6](https://github.com/ExtraTools/YandereMusic/releases/download/v1.6-build7/Music-1.5-to-1.6-arm64.ympatch) | Кэш обложек и загрузка обновлений из приложения |
+| [1.5](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.5-build6) | 6 | [Скачать](https://github.com/ExtraTools/YandereMusic/releases/download/v1.5-build6/Music-1.5-build6-arm64.apk) | [1.4 → 1.5](https://github.com/ExtraTools/YandereMusic/releases/download/v1.5-build6/Music-1.4-to-1.5-arm64.ympatch) | Подготовка длинных списков по частям и AAudio |
+| [1.4](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.4-build5) | 5 | [Скачать](https://github.com/ExtraTools/YandereMusic/releases/download/v1.4-build5/Music-1.4-build5-arm64.apk) | [1.3 → 1.4](https://github.com/ExtraTools/YandereMusic/releases/download/v1.4-build5/Music-1.3-to-1.4-arm64.ympatch) | Инерция прокрутки, формат звука и установка патчей |
+| [1.3](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.3-build4) | 4 | [Скачать](https://github.com/ExtraTools/YandereMusic/releases/download/v1.3-build4/Music-1.3-build4-arm64.apk) | — | Две темы, мини-плеер и настройки качества |
+| [1.2](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.2-build3) | 3 | [Скачать](https://github.com/ExtraTools/YandereMusic/releases/download/v1.2-build3/Music-1.2-build3-arm64.apk) | — | Локальное воспроизведение, экономия заряда и постоянная подпись |
+| [1.1](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.1-build2) | 2 | [Архив · DEBUG](https://github.com/ExtraTools/YandereMusic/releases/download/v1.1-build2/Music-1.1-build2-arm64-DEBUG.apk) | — | Название «Музыка», возобновление звука и Keystore |
+| [1.0](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.0-build1) | 1 | [Архив](https://github.com/ExtraTools/YandereMusic/releases/download/v1.0-build1/YandexMusic-1.0-build1-arm64.apk) | — | Ссылки, скачивание лайков и выбор качества |
 
-**Для установки выбирай 1.6.** Стабильные 1.2, 1.3, 1.4 и 1.5 можно обновить с сохранением настроек. Архивные версии и тестовая 1.2 подписаны другими ключами. Перед удалением старой версии сохрани копию музыки. Вход и настройки сбросятся. После установки открой «Настройки → Скачивание → Найти скачанную музыку».
+## Совместимость
 
-[Контрольные суммы SHA-256](SHA256SUMS) · [Патч 1.5 → 1.6](Music-1.5-to-1.6-arm64.ympatch) · [Инструкция](../CHANGELOG-1.6.md)
+Стабильные выпуски начиная с 1.2 подписаны одним ключом. Для перехода через несколько версий скачай полный APK. Патч подходит только для указанной пары соседних сборок. Патч с 1.3 на 1.4 применяется на компьютере. С 1.4 можно открывать патчи в приложении, а с 1.6 можно и скачивать их прямо из настроек.
+
+Архивные 1.0, 1.1 и тестовая 1.2 используют другие подписи. Перед переустановкой сохрани копию музыки. Вход и настройки сбросятся. Для поиска сохранённых треков в 1.7 открой **Настройки → Скачивание и память → Найти скачанную музыку**.
+
+[Контрольные суммы APK и патчей](SHA256SUMS) · [Инструкция для 1.7](../CHANGELOG-1.7.md) · [Сборка и проверка подписи](../README-LIKES.md#сборка)

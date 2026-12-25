@@ -87,6 +87,35 @@ diff -ruN a/i-slint-core/input.rs b/i-slint-core/input.rs
      /// Return the item in the top of the stack
      fn top_item(&self) -> Option<ItemRc> {
          self.item_stack.last().and_then(|x| x.0.upgrade())
+diff -ruN a/i-slint-core/items/flickable.rs b/i-slint-core/items/flickable.rs
+--- i-slint-core/items/flickable.rs
++++ i-slint-core/items/flickable.rs
+@@ -74 +74,2 @@
+-const MOMENTUM_RETAIN_TIMEOUT: Duration = Duration::from_millis(100);
++const MOMENTUM_RETAIN_TIMEOUT: Duration =
++    Duration::from_millis(if cfg!(target_os = "android") { 250 } else { 100 });
+diff -ruN a/i-slint-core/items/flickable/animation.rs b/i-slint-core/items/flickable/animation.rs
+--- i-slint-core/items/flickable/animation.rs
++++ i-slint-core/items/flickable/animation.rs
+@@ -135,5 +135 @@
+-            #[cfg(target_os = "ios")]
+-            AutoBool::Auto => true,
+-            // On Android this momentum carry does not exist
+-            #[cfg(not(target_os = "ios"))]
+-            AutoBool::Auto => false,
++            AutoBool::Auto => cfg!(any(target_os = "ios", target_os = "android")),
+@@ -144 +140,10 @@
+-        if cm && same_direction { current_velocity } else { 0. }
++        if !cm || !same_direction {
++            return 0.;
++        }
++        // A deliberate slow drag should also slow down a fast Android fling.
++        if cfg!(target_os = "android") {
++            let limit = new_estimated_velocity.abs().min(4000.);
++            current_velocity.clamp(-limit, limit)
++        } else {
++            current_velocity
++        }
 diff -ruN a/i-slint-core/items/image.rs b/i-slint-core/items/image.rs
 --- i-slint-core/items/image.rs
 +++ i-slint-core/items/image.rs
@@ -216,6 +245,21 @@ diff -ruN a/i-slint-core/items/input_items.rs b/i-slint-core/items/input_items.r
          match event {
              MouseEvent::Pressed { position, button, touch_finger_id, .. } => {
                  self.grabbed.set(true);
+@@ -862,6 +870,14 @@
+                     .pressed_position()
+                     .apply_pin(self)
+                     .set(crate::lengths::logical_position_to_api(*position));
++                // Зоны системных жестов зависят от места нажатия. Если в этой точке
++                // ни одно направление не активно, сразу передаём касание списку.
++                if !self.handle_swipe_left() && !self.handle_swipe_right()
++                    && !self.handle_swipe_up() && !self.handle_swipe_down()
++                {
++                    self.pressed.set(false);
++                    return InputEventFilterResult::ForwardAndIgnore;
++                }
+                 self.pressed.set(true);
+                 InputEventFilterResult::DelayForwarding(
+                     super::flickable::FORWARD_DELAY.as_millis() as _
 diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
 --- i-slint-core/items/text.rs
 +++ i-slint-core/items/text.rs
@@ -983,6 +1027,21 @@ diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
          // Make Tab/Backtab handle keyboard focus
          let extra_mod = internal_key_event.key_event.modifiers.control
              || internal_key_event.key_event.modifiers.meta
+diff -ruN a/i-slint-renderer-skia/Cargo.toml b/i-slint-renderer-skia/Cargo.toml
+--- i-slint-renderer-skia/Cargo.toml
++++ i-slint-renderer-skia/Cargo.toml
+@@ -151 +151 @@
+-version = "0.157.0"
++version = "0.159.0"
+@@ -194 +194 @@
+-version = "0.157.0"
++version = "0.159.0"
+@@ -220 +220 @@
+-version = "0.157.0"
++version = "0.159.0"
+@@ -306 +306 @@
+-version = "0.157.0"
++version = "0.159.0"
 diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/software_surface.rs
 --- i-slint-renderer-skia/software_surface.rs
 +++ i-slint-renderer-skia/software_surface.rs

@@ -149,7 +149,12 @@ fn restored_position_survives_starting_the_next_source() {
     e.audio = Some((out, sink));
     let (session, updates, _events) = Session::channel();
     e.ynison.session = Some(session);
-    let buf = Buf::from_bytes(&include_bytes!("../../../../tests/fixtures/silence.mp3").repeat(100));
+    // У исходного фрагмента Info объявляет всего 192 мс. Повторяем только
+    // восемь звуковых кадров, без ID3 и Info, чтобы перемотка на 1,5 с была допустима.
+    let mp3 = include_bytes!("../../../../tests/fixtures/silence.mp3");
+    let frames = &mp3[mp3.len() - 8 * 192..];
+    assert_eq!(&frames[..2], &[0xff, 0xfb]);
+    let buf = Buf::from_bytes(&frames.repeat(16));
     let src = Decoded::open(buf.reader()).unwrap();
     // try_seek ждёт подтверждения от микшера. Воспроизведение остаётся на паузе.
     let done = AtomicBool::new(false);

@@ -99,12 +99,28 @@ impl Buf {
 
     /// Качает ответ в фоне. Если соединение оборвалось, `reopen` открывает файл заново с нужного
     /// байта. Если буфер больше никому не нужен (трек пропустили), загрузка останавливается.
-    pub fn download<F>(mut resp: Response, mut reopen: F) -> Result<Arc<Buf>, String>
+    pub fn download<F>(resp: Response, reopen: F) -> Result<Arc<Buf>, String>
     where
         F: FnMut(u64) -> Result<Response, String> + Send + 'static,
     {
-        let buf = Arc::new(Buf::new().map_err(|e| format!("временный файл: {e}"))?);
+        Self::download_cached(resp, reopen, None).map(|(buf, _)| buf)
+    }
+
+    pub(crate) fn download_cached<F>(
+        mut resp: Response, mut reopen: F, cache: Option<super::cache::Entry>,
+    ) -> Result<(Arc<Buf>, Option<std::sync::mpsc::Sender<()>>), String>
+    where
+        F: FnMut(u64) -> Result<Response, String> + Send + 'static,
+    {
         let mut segment = Segment::from_response(&resp, 0, None)?;
+        let staged = cache.and_then(|entry| entry.begin(segment.total?));
+        let (buf, ready, pending) = if let Some((file, pending)) = staged {
+            let (tx, rx) = std::sync::mpsc::channel();
+            (Buf { file, state: Mutex::default(), cv: Condvar::new() }, Some(tx), Some((pending, rx)))
+        } else {
+            (Buf::new().map_err(|e| format!("временный файл: {e}"))?, None, None)
+        };
+        let buf = Arc::new(buf);
         let mut etag = resp.headers().get(reqwest::header::ETAG)
             .filter(|v| v.as_bytes().starts_with(b"\"")).cloned();
         buf.state.lock().unwrap().len = segment.total;
@@ -223,14 +239,21 @@ impl Buf {
                     }
                 }
                 let done = st.done;
+                let complete = done && st.err.is_none() && st.len == Some(st.have) && st.ranges.is_empty();
                 drop(st);
                 b.cv.notify_all();
                 if done {
+                    // Сначала будим декодер. Файл с дырками, ошибкой сети или кодека не публикуем.
+                    if complete {
+                        if let Some((record, ready)) = pending {
+                            if ready.recv_timeout(Duration::from_secs(10)).is_ok() { record.commit(); }
+                        }
+                    }
                     return;
                 }
             }
         });
-        Ok(buf)
+        Ok((buf, ready))
     }
 
     #[cfg(test)]

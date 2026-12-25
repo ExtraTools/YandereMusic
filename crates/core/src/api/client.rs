@@ -154,7 +154,7 @@ pub(super) fn network_error(error: reqwest::Error) -> String {
     format!("сеть: {kind}")
 }
 
-pub(super) fn read_text(response: reqwest::blocking::Response, limit: u64) -> Res<String> {
+pub(crate) fn read_text(response: reqwest::blocking::Response, limit: u64) -> Res<String> {
     use std::io::Read;
     let mut bytes = Vec::new();
     response.take(limit + 1).read_to_end(&mut bytes).map_err(|_| "сеть: чтение ответа прервано")?;
@@ -206,7 +206,7 @@ fn variant_key(x: &Value) -> VariantKey {
     VariantKey {
         codec: x.get("codec").and_then(|c| c.as_str()).unwrap_or("mp3").to_string(),
         bitrate: x.get("bitrateInKbps").and_then(|b| b.as_u64()).unwrap_or(0),
-        preview: x.get("preview").and_then(|p| p.as_bool()).unwrap_or(false),
+        preview: x.get("preview").is_some_and(|p| p != false),
     }
 }
 
@@ -242,6 +242,15 @@ pub struct StreamUrl {
 }
 
 impl StreamUrl {
+    // Короткие фрагменты не должны заменять полные записи и наоборот.
+    pub(crate) fn cache_variant(&self) -> Option<String> {
+        match &self.again {
+            Again::Variant(key) if !key.preview => Some(format!("{}-{}", key.codec, key.bitrate)),
+            Again::File { codec, bitrate, preview: false, .. } => Some(format!("{codec}-{bitrate}")),
+            _ => None,
+        }
+    }
+
     pub(crate) fn expects_flac(&self) -> bool {
         let codec = match &self.again {
             Again::Variant(key) => &key.codec,
@@ -255,7 +264,7 @@ enum Again {
     /// Тот же вариант download-info.
     Variant(VariantKey),
     /// get-file-info с тем же качеством и одним кодеком.
-    File { quality: &'static str, codec: String },
+    File { quality: &'static str, codec: String, bitrate: u64, preview: bool },
 }
 
 /// Ответ `account/experiments/details` → имена экспериментов с группой `on`.
@@ -441,9 +450,9 @@ impl Api {
     /// Что играть и его формат («FLAC», «MP3 320»). При «Превосходном» качестве — lossless.
     pub(crate) fn stream_url(&self, track_id: &str, quality: u8) -> Res<StreamUrl> {
         if quality == 0 {
-            match self.file_info(track_id, "lossless", "flac-mp4,flac") {
-                Ok((codec, url)) if codec.starts_with("flac") => {
-                    return Ok(StreamUrl { url, format: "FLAC".into(), again: Again::File { quality: "lossless", codec } });
+            match self.file_details(track_id, "lossless", "flac-mp4,flac") {
+                Ok((codec, url, bitrate, preview)) if codec.starts_with("flac") => {
+                    return Ok(StreamUrl { url, format: "FLAC".into(), again: Again::File { quality: "lossless", codec, bitrate, preview } });
                 }
                 Ok(_) => {}
                 Err(e) => crate::config::log(format!("flac {track_id}: {e}")),
@@ -457,11 +466,11 @@ impl Api {
         match self.stream_url_legacy(track_id, quality) {
             Ok(u) => Ok(u),
             Err(e1) => self
-                .file_info(track_id, "nq", "mp3,aac,he-aac")
-                .map(|(codec, url)| StreamUrl {
+                .file_details(track_id, "nq", "mp3,aac,he-aac")
+                .map(|(codec, url, bitrate, preview)| StreamUrl {
                     format: codec.replace("he-", "HE-").to_uppercase(),
                     url,
-                    again: Again::File { quality: "nq", codec },
+                    again: Again::File { quality: "nq", codec, bitrate, preview },
                 })
                 .map_err(|e2| format!("download-info: {e1}; get-file-info: {e2}")),
         }
@@ -477,9 +486,12 @@ impl Api {
                 let info_url = pick.get("downloadInfoUrl").and_then(|u| u.as_str()).ok_or("нет downloadInfoUrl")?;
                 self.mp3_from_info(info_url)
             }
-            Again::File { quality, codec } => {
+            Again::File { quality, codec, bitrate, preview } => {
                 let codecs = if codec.is_empty() { "mp3,aac,he-aac" } else { codec.as_str() };
-                let (got, url) = self.file_info(track_id, quality, codecs)?;
+                let (got, url, rate, partial) = self.file_details(track_id, quality, codecs)?;
+                if partial != *preview || rate != *bitrate {
+                    return Err("вариант аудиофайла изменился".into());
+                }
                 if !codec.is_empty() && !got.eq_ignore_ascii_case(codec) {
                     return Err(format!("докачка получила кодек {got}"));
                 }
@@ -542,10 +554,6 @@ impl Api {
     }
 
     /// Кодек и ссылка из get-file-info.
-    fn file_info(&self, track_id: &str, quality: &str, codecs: &str) -> Res<(String, String)> {
-        self.file_details(track_id, quality, codecs).map(|(codec, url, _, _)| (codec, url))
-    }
-
     fn file_details(&self, track_id: &str, quality: &str, codecs: &str) -> Res<(String, String, u64, bool)> {
         let ts = now().as_secs().to_string();
         let transports = "raw";

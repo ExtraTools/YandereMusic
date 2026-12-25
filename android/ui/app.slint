@@ -696,6 +696,7 @@ export component App inherits EdgeSwipeGuard {
     }
 
     if root.logged-in && Pages.shown: PageView {
+        visible: Prof.screen == 0;
         x: Pages.viewer-open ? 0px : root.rail-width;
         width: root.width - self.x;
         height: root.height;

@@ -4,6 +4,7 @@ use std::thread;
 use std::time::Instant;
 
 use crate::api::{Api, Res, StreamUrl, Track};
+use crate::audio::cache::Scope;
 use crate::audio::decode::Decoded;
 use crate::audio::stream::Buf;
 use crate::config::log;
@@ -23,32 +24,46 @@ pub(super) fn local_audio(files: impl Iterator<Item = (std::fs::File, String)>) 
     None
 }
 
-pub(super) fn load_track(api: Option<&Api>, t: &Track, quality: u8) -> Res<Audio> {
+pub(super) fn load_track(api: Option<&Api>, t: &Track, quality: u8, cache: Scope) -> Res<Audio> {
     if let Some(audio) = crate::player::LOCAL_AUDIO.get().and_then(|open| local_audio(open(t))) {
         return Ok(audio);
     }
     let api = api.ok_or("Локальная копия недоступна. Войди в аккаунт для прослушивания онлайн")?;
     let link = api.stream_url(&t.id, quality)?;
     if !link.expects_flac() {
-        return open_track(api, t, link);
+        return open_track(api, t, link, quality, &cache);
     }
-    open_track(api, t, link).or_else(|e| {
+    open_track(api, t, link, quality, &cache).or_else(|e| {
         log(format!("трек {}: FLAC не открылся ({e}), играет mp3", t.id));
-        open_track(api, t, api.mp3_url(&t.id, quality)?)
+        open_track(api, t, api.mp3_url(&t.id, quality)?, quality, &cache)
     })
 }
 
-fn open_track(api: &Api, t: &Track, link: StreamUrl) -> Res<Audio> {
+fn open_track(api: &Api, t: &Track, link: StreamUrl, quality: u8, cache: &Scope) -> Res<Audio> {
     let expect_flac = link.expects_flac();
-    let (first, format) = (api.open_from(&link.url, 0)?, link.format.clone());
+    let format = link.format.clone();
     let mp3 = format.to_ascii_lowercase().contains("mp3");
+    // Сначала сервис подтверждает доступ к конкретному варианту. В кэше нет URL и токенов.
+    let entry = link.cache_variant().and_then(|variant| cache.entry(&t.id, quality, &variant));
+    if let Some(hit) = entry.as_ref() {
+        if let Some(file) = hit.read() {
+            if let Ok(buf) = Buf::local(file) {
+                if let Ok(dec) = Decoded::open_buffer(&buf, expect_flac, mp3) {
+                    return Ok((buf, dec, format!("Кэш · {format}")));
+                }
+            }
+            hit.discard();
+        }
+    }
+    let first = api.open_from(&link.url, 0)?;
     let (again, id) = (api.clone(), t.id.clone());
-    let buf = Buf::download(first, move |from| {
+    let (buf, ready) = Buf::download_cached(first, move |from| {
         again.open_from(&link.url, from)
             .or_else(|_| again.open_from(&again.stream_again(&id, &link)?, from))
-    })?;
+    }, entry)?;
     let dec = Decoded::open_buffer(&buf, expect_flac, mp3)
         .map_err(|e| buf.error().unwrap_or_else(|| format!("не удалось декодировать: {e}")))?;
+    if let Some(tx) = ready { let _ = tx.send(()); }
     Ok((buf, dec, format))
 }
 
@@ -102,8 +117,9 @@ impl Engine {
         let gen = self.gen;
         let tx = self.tx.clone();
         let quality = crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed);
+        let cache = Scope::new(&self.uid, self.sh().has_plus);
         thread::spawn(move || {
-            let res = load_track(api.as_ref(), &t, quality);
+            let res = load_track(api.as_ref(), &t, quality, cache);
             let _ = tx.send(Msg::Audio { gen, res });
         });
     }
@@ -140,8 +156,9 @@ impl Engine {
         let request = self.prefetch_request;
         self.prefetching = Some(key.clone());
         let tx = self.tx.clone();
+        let cache = Scope::new(&self.uid, self.sh().has_plus);
         thread::spawn(move || {
-            let res = load_track(api.as_ref(), &next, key.quality);
+            let res = load_track(api.as_ref(), &next, key.quality, cache);
             let _ = tx.send(Msg::Prefetch { request, key, res });
         });
     }
@@ -150,6 +167,11 @@ impl Engine {
         let Some(t) = self.q.current.clone() else { return };
         let format = if let Some(file_type) = format.strip_prefix("Локально · ") {
             format!("Локально · {}", src.quality(file_type, buf.length()))
+        } else if let Some(file_type) = format.strip_prefix("Кэш · ") {
+            let quality = if matches!(file_type, "FLAC" | "MP3" | "AAC") {
+                src.quality(file_type, buf.length())
+            } else { file_type.to_owned() };
+            format!("Кэш · {quality}")
         } else if matches!(format.as_str(), "FLAC" | "MP3" | "AAC") {
             src.quality(&format, buf.length())
         } else {

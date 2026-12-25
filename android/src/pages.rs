@@ -191,6 +191,11 @@ impl PageData {
         }
     }
 
+    fn at(&self, i: usize) -> Option<&Block> {
+        if i < self.head.len() { return self.head.get(i); }
+        self.tabs.get(self.tab)?.1.get(i - self.head.len())
+    }
+
     fn visible_mut(&mut self, i: usize) -> Option<&mut Block> {
         let n = self.head.len();
         if i < n {
@@ -228,6 +233,7 @@ fn parts_of(block: usize, b: &Block) -> Vec<Part> {
     let (n, step) = match b.kind {
         TRACKS | NUMBERED => (b.tracks.len(), PART_ROWS),
         GRID => (b.shown_cards().len(), PART_CARDS),
+        ROWS => (b.shown_cards().len(), PART_ROWS),
         _ => (b.tracks.len(), usize::MAX),
     };
     if n <= step {
@@ -240,7 +246,7 @@ fn parts_of(block: usize, b: &Block) -> Vec<Part> {
 fn keep_parts(kind: i32) -> usize {
     match kind {
         GRID => 2,
-        TRACKS | NUMBERED => 4,
+        TRACKS | NUMBERED | ROWS => 4,
         _ => 10,
     }
 }
@@ -275,6 +281,9 @@ struct St {
     cache: PageCache,
     credits_seq: u64,
     search_timer: slint::Timer,
+    art_timer: slint::Timer,
+    waiting_parts: Vec<usize>,
+    last_track: Option<String>,
     menu_track: Option<Track>,
 }
 
@@ -325,6 +334,9 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
             cache: PageCache::default(),
             credits_seq: 0,
             search_timer: slint::Timer::default(),
+            art_timer: slint::Timer::default(),
+            waiting_parts: Vec::new(),
+            last_track: None,
             menu_track: None,
         })
     });
@@ -351,7 +363,7 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
         track(b, first + i as usize)
     });
     p.on_appeared(|b| {
-        with(|s| s.load_part(b as usize));
+        with(|s| s.schedule_part(b as usize));
     });
     p.on_more(|b| more(part(b).0));
     p.on_chip(|b, i| chip(part(b).0, i as usize));
@@ -563,6 +575,9 @@ impl St {
     }
 
     fn render_page(&mut self, restore_scroll: bool) {
+        self.waiting_parts.clear();
+        self.art_timer.stop();
+        self.last_track = None;
         let Some(ui) = self.ui.upgrade() else { return };
         let pages = ui.global::<Pages>();
         let is_root = self.stack.len() == 1 && self.tab != 0;
@@ -603,9 +618,15 @@ impl St {
     }
 
     /// Играет ли открытая страница: на кнопке «Слушать» тогда пауза.
-    fn sync_here(&self, now: &Shared) {
+    fn sync_here(&mut self, now: &Shared) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let here = self.top().and_then(|e| e.data.as_ref()).is_some_and(|d| d.is_playing(now));
+        let data = self.top().and_then(|e| e.data.as_ref());
+        // При паузе, перемотке и уведомлениях не ищем один и тот же ID во всей коллекции.
+        let track = now.track.as_ref().map(|t| t.id.as_str());
+        if track.is_some() && self.last_track.as_deref() == track
+            && data.is_some_and(|d| matches!(d.entity, Entity::None)) { return; }
+        let here = data.is_some_and(|d| d.is_playing(now));
+        self.last_track = track.map(str::to_owned);
         ui.global::<Pages>().set_here(here);
     }
 
@@ -618,6 +639,23 @@ impl St {
         self.top().and_then(|e| e.parts.get(shown)).map_or((shown, 0), |p| (p.block, p.rows.start))
     }
 
+    // В одном кадре ListView может создать несколько промежуточных блоков.
+    // Модели текста готовы сразу, а запросы картинок объединяем после раскладки.
+    fn schedule_part(&mut self, shown: usize) {
+        if self.top().is_none_or(|e| shown >= e.parts.len() || e.loaded.contains(&shown))
+            || self.waiting_parts.contains(&shown) { return; }
+        self.waiting_parts.push(shown);
+        if self.art_timer.running() { return; }
+        self.art_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(24), || {
+            with(|s| {
+                let pending = std::mem::take(&mut s.waiting_parts);
+                if s.top().is_none() { return; }
+                for index in pending { s.load_part(index); }
+                IMAGES.with(|images| images.prune_rows());
+            });
+        });
+    }
+
     /// Картинки части грузятся, когда она впервые попала на экран.
     fn load_part(&mut self, shown: usize) {
         if self.top().is_none_or(|e| shown >= e.parts.len() || e.loaded.contains(&shown)) {
@@ -627,8 +665,8 @@ impl St {
         let scale = ui.window().scale_factor();
         let icons = ui.get_icons();
         let Some(e) = self.stack.last_mut() else { return };
-        let Some(visible) = e.data.as_ref().map(|d| d.visible()) else { return };
-        let Some(kind) = e.parts.get(shown).and_then(|p| visible.get(p.block)).map(|b| b.kind) else { return };
+        let Some(data) = e.data.as_ref() else { return };
+        let Some(kind) = e.parts.get(shown).and_then(|p| data.at(p.block)).map(|b| b.kind) else { return };
         // Дальние части отдают картинки и загрузят их снова, когда вернутся на экран.
         // Обходим только загруженные части, даже если в коллекции тысячи треков.
         e.loaded.retain(|&i| {
@@ -636,19 +674,19 @@ impl St {
                 return true;
             }
             let p = &e.parts[i];
-            if let Some(block) = visible.get(p.block) {
+            if let Some(block) = data.at(p.block) {
                 e.blocks.set_row_data(i, pblock(block, p.rows.clone(), &icons));
             }
             false
         });
         let p = &e.parts[shown];
-        let Some(block) = visible.get(p.block) else { return };
+        let Some(block) = data.at(p.block) else { return };
         e.loaded.push(shown);
         load_block_images(&e.blocks, shown, block, p.rows.clone(), scale);
     }
 
     fn block(&self, b: usize) -> Option<&Block> {
-        self.top()?.data.as_ref()?.visible().get(b).copied()
+        self.top()?.data.as_ref()?.at(b)
     }
 
     fn play(&self, tracks: Vec<Track>, start: usize, kind: ListKind, id: String, title: String) {
@@ -678,7 +716,7 @@ impl St {
         let icons = ui.get_icons();
         let scale = ui.window().scale_factor();
         let Some(e) = self.stack.last() else { return };
-        let Some(block) = e.data.as_ref().and_then(|d| d.visible().get(b).copied()) else { return };
+        let Some(block) = e.data.as_ref().and_then(|d| d.at(b)) else { return };
         for (shown, p) in e.parts.iter().enumerate().filter(|(_, p)| p.block == b) {
             e.blocks.set_row_data(shown, pblock(block, p.rows.clone(), &icons));
             if e.loaded.contains(&shown) {
@@ -1286,7 +1324,7 @@ impl Model for TrackRows {
 /// Блок на экране с треками или карточками `rows`; у продолжения длинного списка нет заголовка.
 fn pblock(b: &Block, rows: Range<usize>, icons: &Icons) -> PBlock {
     let first = rows.start;
-    let (cards, rows) = if b.kind == GRID { (&b.shown_cards()[rows], 0..0) } else { (b.shown_cards(), rows) };
+    let (cards, rows) = if matches!(b.kind, GRID | ROWS) { (&b.shown_cards()[rows], 0..0) } else { (b.shown_cards(), rows) };
     let cards: Vec<PCard> = cards.iter().map(|c| pcard(c, icons)).collect();
     let rows = if rows.is_empty() {
         ModelRc::default()
@@ -1302,15 +1340,19 @@ fn pblock(b: &Block, rows: Range<usize>, icons: &Icons) -> PBlock {
             notify: Default::default(),
         })
     };
-    let chips: Vec<SharedString> = b.tabs.iter().map(|t| SharedString::from(t.0.as_str())).collect();
+    let chips = if first != 0 || b.tabs.is_empty() {
+        ModelRc::default()
+    } else {
+        ModelRc::new(VecModel::from(b.tabs.iter().map(|t| SharedString::from(t.0.as_str())).collect::<Vec<_>>()))
+    };
     PBlock {
         kind: b.kind,
         title: if first == 0 { b.title.clone().into() } else { SharedString::default() },
         subtitle: b.subtitle.clone().into(),
         more: first == 0 && b.more.is_some(),
-        cards: ModelRc::from(Rc::new(VecModel::from(cards))),
+        cards: if cards.is_empty() { ModelRc::default() } else { ModelRc::new(VecModel::from(cards)) },
         rows,
-        chips: ModelRc::from(Rc::new(VecModel::from(chips))),
+        chips,
         chip: b.chip as i32,
         image: Image::default(),
         text: b.text.clone().into(),
@@ -1335,7 +1377,7 @@ fn card_dp(kind: i32) -> f32 {
 
 fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Block, shown_rows: Range<usize>, scale: f32) {
     if !yamusic_core::data::images::artwork() { return; }
-    let (shown_cards, shown_rows) = if b.kind == GRID { (&b.shown_cards()[shown_rows], 0..0) } else { (b.shown_cards(), shown_rows) };
+    let (shown_cards, shown_rows) = if matches!(b.kind, GRID | ROWS) { (&b.shown_cards()[shown_rows], 0..0) } else { (b.shown_cards(), shown_rows) };
     let Some(pb) = blocks.row_data(bi) else { return };
     let px = |dp: f32| ((dp * scale).round() as u32).clamp(1, 1000);
     IMAGES.with(|images| {
@@ -1350,34 +1392,38 @@ fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Block, shown_
                 }
             });
         }
-        let Ok(cards): Result<Rc<dyn Model<Data = PCard>>, _> = pb.cards.try_into() else { return };
-        let size = px(card_dp(b.kind));
-        for (i, c) in shown_cards.iter().enumerate() {
-            if c.extra.starts_with("icon:") {
-                continue;
-            }
-            for (slot, uri) in c.covers.iter().filter(|u| !u.is_empty()).take(2).enumerate() {
-                let weak = Rc::downgrade(&cards);
-                let url = if b.kind == BANNERS { api::pic_wide(uri) } else { api::pic(uri, size) };
-                images.get_cancellable(&url, size, move |img| {
-                    let Some(m) = weak.upgrade() else { return };
-                    if let Some(mut row) = m.row_data(i) {
-                        if slot == 0 {
-                            row.cover = img.clone();
-                        } else {
-                            row.cover2 = img.clone();
+        if !shown_cards.is_empty() {
+            let Ok(cards): Result<Rc<dyn Model<Data = PCard>>, _> = pb.cards.try_into() else { return };
+            let size = px(card_dp(b.kind));
+            for (i, c) in shown_cards.iter().enumerate() {
+                if c.extra.starts_with("icon:") {
+                    continue;
+                }
+                for (slot, uri) in c.covers.iter().filter(|u| !u.is_empty()).take(2).enumerate() {
+                    let weak = Rc::downgrade(&cards);
+                    let url = if b.kind == BANNERS { api::pic_wide(uri) } else { api::pic(uri, size) };
+                    images.get_for_card(&url, size, weak.clone(), move |img| {
+                        let Some(m) = weak.upgrade() else { return };
+                        if let Some(mut row) = m.row_data(i) {
+                            if slot == 0 {
+                                row.cover = img.clone();
+                            } else {
+                                row.cover2 = img.clone();
+                            }
+                            m.set_row_data(i, row);
                         }
-                        m.set_row_data(i, row);
-                    }
-                });
+                    });
+                }
             }
         }
+        // В альбомах вместо миниатюры рисуется номер.
+        if b.kind == NUMBERED || shown_rows.is_empty() { return; }
         let Ok(rows): Result<Rc<dyn Model<Data = PRow>>, _> = pb.rows.try_into() else { return };
-        let size = px(52.0);
+        let size = px(52.0).min(192);
         for (i, t) in b.tracks[shown_rows].iter().enumerate() {
             let Some(uri) = &t.cover else { continue };
             let weak = Rc::downgrade(&rows);
-            images.get_cancellable(&api::pic(uri, size), size, move |img| {
+            images.get_for_row(&api::pic(uri, size), size, weak.clone(), move |img| {
                 let Some(m) = weak.upgrade() else { return };
                 if let Some(mut row) = m.row_data(i) {
                     row.cover = img.clone();
@@ -1917,4 +1963,58 @@ fn playlist_header_toggles_only_its_own_queue() {
         now.source = Source::List { kind, id: id.into(), title: page.title.clone() };
         assert_eq!(page.is_playing(&now), expected);
     }
+}
+
+#[test]
+fn long_list_keeps_order_across_virtual_blocks() {
+    let tracks = (1..=501).map(|id| {
+        api::parse_track(&serde_json::json!({"id": id, "title": format!("Трек {id}")})).unwrap()
+    }).collect();
+    let block = Block::tracks("Коллекция", tracks);
+    let icons = Icons::default();
+    let parts = parts_of(3, &block);
+    assert_eq!(parts.len(), 501usize.div_ceil(PART_ROWS));
+    let mut total = 0;
+    for part in parts {
+        assert_eq!(part.block, 3);
+        assert_eq!(part.rows.start, total);
+        let view = pblock(&block, part.rows, &icons);
+        assert_eq!(view.title.is_empty(), total > 0);
+        assert!(view.rows.row_count() <= PART_ROWS);
+        for i in 0..view.rows.row_count() {
+            total += 1;
+            let row = view.rows.row_data(i).unwrap();
+            assert_eq!(row.id.as_str(), total.to_string());
+            assert!(row.local_key.starts_with(row.id.as_str()));
+        }
+    }
+    assert_eq!(total, 501);
+}
+
+#[test]
+fn history_and_grid_keep_the_card_index_and_only_one_heading() {
+    for kind in [ROWS, GRID] {
+        let block = Block::cards(kind, "История", (0..503)
+            .map(|n| LCard { title: format!("Трек {n}"), ..Default::default() }).collect());
+        let mut total = 0;
+        for part in parts_of(1, &block) {
+            let view = pblock(&block, part.rows.clone(), &Icons::default());
+            assert_eq!(view.title.is_empty(), part.rows.start > 0);
+            assert_eq!(view.cards.row_count(), part.rows.len());
+            assert_eq!(view.rows.row_count(), 0);
+            for i in 0..view.cards.row_count() {
+                assert_eq!(part.rows.start + i, total);
+                assert_eq!(view.cards.row_data(i).unwrap().title.as_str(), format!("Трек {total}"));
+                total += 1;
+            }
+        }
+        assert_eq!(total, 503);
+    }
+    let mut page = PageData::new("Коллекция", vec![Block::new(CHIPS, "Жанры")]);
+    page.tabs = vec![("Треки".into(), vec![Block::new(TEXT, "Один")]),
+                     ("Альбомы".into(), vec![Block::new(TEXT, "Два")])];
+    page.tab = 1;
+    assert_eq!(page.at(0).unwrap().title, "Жанры");
+    assert_eq!(page.at(1).unwrap().title, "Два");
+    assert!(page.at(2).is_none());
 }

@@ -1,15 +1,33 @@
 //! Slint-кэш обложек поверх `yamusic_core::data::images::Loader`.
 
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::{Image, Model, Rgba8Pixel, SharedPixelBuffer};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
-use yamusic_core::data::images::{Ask, Loader, RgbaImage};
+use std::rc::{Rc, Weak};
+use yamusic_core::data::images::{Ask, Loader};
 
 /// Бюджет кэша обложек на телефоне.
 const BUDGET: usize = 16 << 20;
 
-type Waiter = Box<dyn FnOnce(&Image)>;
+enum Owner {
+    Row(Weak<dyn Model<Data = crate::PRow>>),
+    Card(Weak<dyn Model<Data = crate::PCard>>),
+}
+
+struct Waiter {
+    owner: Option<Owner>,
+    deliver: Box<dyn FnOnce(&Image)>,
+}
+
+impl Waiter {
+    fn alive(&self) -> bool {
+        match &self.owner {
+            Some(Owner::Row(row)) => row.strong_count() > 0,
+            Some(Owner::Card(card)) => card.strong_count() > 0,
+            None => true,
+        }
+    }
+}
 
 struct Entry {
     image: Image,
@@ -41,6 +59,8 @@ impl Images {
         // Рабочие потоки принадлежат процессу. При пересоздании Activity повторно используем пул.
         static LOADER: std::sync::OnceLock<Loader> = std::sync::OnceLock::new();
         let loader = LOADER.get_or_init(|| Loader::new(|key, img| {
+            // Копируем пиксели на рабочем потоке. На кадр остаётся только обёртка Image.
+            let img = img.map(|img| SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&img.pixels, img.width, img.height));
             let _ = slint::invoke_from_event_loop(move || {
                 CURRENT.with(|c| {
                     if let Some(images) = c.borrow().as_ref() {
@@ -56,15 +76,32 @@ impl Images {
 
     /// `px` — сторона в физических пикселях. Колбэк вызывается сразу, если картинка уже в кэше.
     pub fn get(&self, url: &str, px: u32, f: impl FnOnce(&Image) + 'static) {
-        self.request(url, px, Ask::Never, f)
+        self.request(url, px, Ask::Never, None, f)
     }
 
     /// То же, но запрос снимается `cancel_pending`, если до него не дошла очередь.
     pub fn get_cancellable(&self, url: &str, px: u32, f: impl FnOnce(&Image) + 'static) {
-        self.request(url, px, Ask::Page, f)
+        self.request(url, px, Ask::Page, None, f)
     }
 
-    fn request(&self, url: &str, px: u32, ask: Ask, f: impl FnOnce(&Image) + 'static) {
+    pub fn get_for_row(&self, url: &str, px: u32, owner: Weak<dyn Model<Data = crate::PRow>>, f: impl FnOnce(&Image) + 'static) {
+        self.request(url, px, Ask::Shown, Some(Owner::Row(owner)), f)
+    }
+
+    pub fn get_for_card(&self, url: &str, px: u32, owner: Weak<dyn Model<Data = crate::PCard>>, f: impl FnOnce(&Image) + 'static) {
+        self.request(url, px, Ask::Shown, Some(Owner::Card(owner)), f)
+    }
+
+    pub fn prune_rows(&self) {
+        let mut inner = self.inner.borrow_mut();
+        inner.waiting.retain(|_, waiters| {
+            waiters.retain(Waiter::alive);
+            !waiters.is_empty()
+        });
+        self.loader.retain_shown(|key| inner.waiting.contains_key(key));
+    }
+
+    fn request(&self, url: &str, px: u32, ask: Ask, owner: Option<Owner>, f: impl FnOnce(&Image) + 'static) {
         if !yamusic_core::data::images::artwork() { return; }
         if url.trim_start_matches("https://").is_empty() {
             return;
@@ -81,7 +118,7 @@ impl Images {
             return;
         }
         let first = !inner.waiting.contains_key(&key);
-        inner.waiting.entry(key.clone()).or_default().push(Box::new(f));
+        inner.waiting.entry(key.clone()).or_default().push(Waiter { owner, deliver: Box::new(f) });
         drop(inner);
         if !first {
             self.loader.promote(&key, ask);
@@ -123,12 +160,12 @@ impl Images {
         }
     }
 
-    fn done(&self, key: String, img: Option<RgbaImage>) {
+    fn done(&self, key: String, img: Option<SharedPixelBuffer<Rgba8Pixel>>) {
         let mut inner = self.inner.borrow_mut();
         let Some(waiters) = inner.waiting.remove(&key) else { return };
-        let Some(img) = img else { return };
-        let bytes = img.pixels.len();
-        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&img.pixels, img.width, img.height);
+        let Some(buf) = img else { return };
+        if !waiters.iter().any(Waiter::alive) { return; }
+        let bytes = buf.as_bytes().len();
         let image = Image::from_rgba8(buf);
         inner.tick += 1;
         let tick = inner.tick;
@@ -137,7 +174,7 @@ impl Images {
         Self::evict(&mut inner, BUDGET);
         drop(inner);
         for w in waiters {
-            w(&image);
+            if w.alive() { (w.deliver)(&image); }
         }
     }
 }

@@ -1,6 +1,8 @@
 //! Один снимок настроек на процесс. Файлы и Keystore обновляются по порядку вне потока Slint.
 
 use crate::sys;
+use slint::ComponentHandle;
+use yamusic_core::{audio::cache, data::images};
 use jni::objects::JString;
 use jni::{jni_sig, jni_str};
 use std::sync::{mpsc, Mutex, OnceLock};
@@ -42,7 +44,10 @@ enum Write {
     Forget(String),
     Downloads(usize, bool),
     CoverLimit(u32),
+    AudioLimit(u32),
     ClearCovers,
+    ClearAudio(bool),
+    InspectCache,
     Flush,
 }
 
@@ -68,13 +73,23 @@ fn store() -> &'static Store {
             while let Some(task) = pending.take().or_else(|| rx.recv().ok()) {
                 match task {
                     Write::Flush => {}
-                    Write::CoverLimit(mb) => yamusic_core::data::images::set_cache_limit(mb),
+                    Write::CoverLimit(mb) => images::set_cache_limit(mb),
+                    Write::AudioLimit(mb) => cache::set_limit(mb),
+                    Write::InspectCache => inspect_cache(),
+                    Write::ClearAudio(notify) => {
+                        let cleared = cache::clear();
+                        if notify {
+                            crate::toast(if cleared { "Кэш музыки очищен" } else { "Не удалось очистить весь кэш музыки" });
+                            inspect_cache();
+                        }
+                    }
                     Write::ClearCovers => {
-                        if yamusic_core::data::images::clear_cache() {
+                        if images::clear_cache() {
                             crate::toast("Кэш обложек очищен");
                         } else {
                             crate::toast("Не удалось полностью очистить кэш обложек");
                         }
+                        inspect_cache();
                     }
                     Write::Downloads(quality, auto) => {
                         let path = sys::config_base().join("download-settings.json");
@@ -121,9 +136,40 @@ fn store() -> &'static Store {
         let quality = json["quality"].as_u64().filter(|q| *q < 4).unwrap_or_default() as usize;
         let auto = json["auto"].as_bool().unwrap_or_default();
         let config = Config::load();
+        let _ = tx.send(Write::AudioLimit(audio_limit(&config)));
         let _ = tx.send(Write::CoverLimit(config.cover_cache_mb));
         Store { current: Mutex::new(config), downloads: Mutex::new((quality, auto)), tx }
     })
+}
+
+fn audio_limit(config: &Config) -> u32 {
+    if config.cache_audio { config.audio_cache_mb.clamp(128, 2048) } else { 0 }
+}
+
+pub fn cache_usage() {
+    let _ = store().tx.send(Write::InspectCache);
+}
+
+pub fn clear_audio(notify: bool) {
+    let _ = store().tx.send(Write::ClearAudio(notify));
+}
+
+fn inspect_cache() {
+    let Some(weak) = crate::ui_weak() else { return };
+    let (music, tracks) = cache::usage();
+    let covers = images::usage();
+    let amount = |bytes: u64| match bytes {
+        0 => "0 МБ".to_owned(),
+        1..=1048575 => format!("{} КБ", bytes.div_ceil(1024)),
+        _ => format!("{:.1} МБ", bytes as f64 / 1048576.0).replace('.', ","),
+    };
+    let _ = weak.upgrade_in_event_loop(move |ui| {
+        let p = ui.global::<crate::Prof>();
+        p.set_music_usage(format!("{} · {}", amount(music), crate::pages::tracks_word(tracks as u64)).into());
+        p.set_covers_usage(amount(covers).into());
+        p.set_music_used(music as f32 / 1048576.0);
+        p.set_covers_used(covers as f32 / 1048576.0);
+    });
 }
 
 pub fn clear_covers() {
@@ -155,6 +201,9 @@ pub fn save_band(config: Config) {
 fn write(config: Config, delay: bool) {
     let store = store();
     let previous = std::mem::replace(&mut *store.current.lock().unwrap(), config.clone());
+    if audio_limit(&config) != audio_limit(&previous) {
+        let _ = store.tx.send(Write::AudioLimit(audio_limit(&config)));
+    }
     if config.cover_cache_mb != previous.cover_cache_mb {
         let _ = store.tx.send(Write::CoverLimit(config.cover_cache_mb));
     }
