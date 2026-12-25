@@ -1,0 +1,657 @@
+// Всплывающие окна: громкость, меню трека, настройки звука и эквалайзер.
+
+import { Theme } from "theme.slint";
+import { Icons, Icon, Cover, Label } from "widgets.slint";
+import { T, App } from "state.slint";
+import { MenuEntry } from "models.slint";
+
+// Вертикальный ползунок громкости над кнопкой: 44×216, радиус 24.
+export component VolumePopup inherits Rectangle {
+    in property <brush> fill: #1a1a1a;
+    in property <brush> stroke: #4d4d4d;
+    in property <bool> glass;
+    in property <bool> open;
+    opacity: open ? 1 : 0;
+    visible: open || self.opacity > 0;
+    animate opacity { duration: App.motion ? Theme.duration-transition : 0ms; delay: App.motion ? 200ms : 0ms; easing: ease; }
+    out property <bool> hovered: ta.has-hover || ta.pressed;
+    width: 44px;
+    height: 216px;
+    border-radius: 22px;
+    background: glass ? #ffffff14 : fill;
+    border-width: glass ? 0 : 1px;
+    border-color: stroke;
+
+    property <length> rail-y: 12px;
+    property <length> rail-h: self.height - 2 * rail-y;
+    property <length> rail-w: 8px;
+    property <brush> thumb-color: glass ? #e6e6e6 : Theme.controls-color-primary-default-enabled;
+    property <float> v: max(0, min(1, App.volume));
+
+    Rectangle {
+        x: (parent.width - rail-w) / 2;
+        y: rail-y;
+        width: rail-w;
+        height: rail-h;
+        border-radius: rail-w / 2;
+        background: #ffffff14;
+    }
+    Rectangle {
+        x: (parent.width - rail-w) / 2;
+        y: rail-y + rail-h * (1 - v);
+        width: rail-w;
+        height: rail-h * v;
+        border-radius: rail-w / 2;
+        // Плашка тёмная в обеих темах.
+        background: root.hovered ? root.thumb-color : #e6e6e6;
+    }
+    if root.hovered: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: rail-y + rail-h * (1 - v) - self.height / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: root.thumb-color;
+    }
+    ta := TouchArea {
+        enabled: root.open;
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                App.set-volume(max(0, min(1, 1 - (self.mouse-y - root.rail-y) / root.rail-h)));
+            }
+        }
+        moved => {
+            if self.pressed {
+                App.set-volume(max(0, min(1, 1 - (self.mouse-y - root.rail-y) / root.rail-h)));
+            }
+        }
+        scroll-event(e) => {
+            App.set-volume(App.wheel-volume(e.delta-y));
+            accept
+        }
+    }
+}
+
+export component MenuRow inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon: true;
+    // Круглая аватарка 24 px вместо значка: исполнители в подменю, как ArtistItem оригинала.
+    in property <image> avatar;
+    in property <bool> has-avatar;
+    in property <bool> submenu;
+    in property <bool> active;
+    in property <bool> checked;
+    in property <bool> toggle;
+    in property <bool> lit;
+    in property <bool> themed;
+    callback clicked;
+    callback hovered;
+    property <brush> ink: themed ? Theme.controls-color-primary-text-enabled : #ffffff80;
+    property <brush> ink-on: themed ? Theme.controls-color-primary-text-enabled-variant : #ffffffe6;
+    height: 36px;
+    border-radius: Theme.radius-size-m;
+    background: ta.has-hover || active ? (themed ? Theme.surface-color-primary-enabled-list : #ffffff14) : transparent;
+    animate background { duration: App.motion ? 150ms : 0ms; }
+    if has-icon: Icon {
+        x: 12px;
+        source: icon;
+        size: 20px;
+        colorize: ta.has-hover || active || lit ? ink-on : ink;
+    }
+    if has-avatar: Cover {
+        x: 12px;
+        width: 24px;
+        height: 24px;
+        round: true;
+        source: avatar;
+    }
+    Label {
+        x: has-icon || has-avatar ? 44px : 12px;
+        width: parent.width - self.x - (toggle ? 52px : submenu || checked ? 36px : 12px);
+        text: root.text;
+        overflow: elide;
+        font-size: Theme.font-size-label-m;
+        font-weight: 500;
+        color: ta.has-hover || active || lit ? ink-on : ink;
+        animate color { duration: App.motion ? 150ms : 0ms; }
+    }
+    if submenu: Icon {
+        x: parent.width - 32px;
+        source: Icons.arrow-right-small;
+        size: 20px;
+        colorize: ink;
+    }
+    if checked && !toggle: Icon {
+        x: parent.width - 32px;
+        source: Icons.check;
+        size: 20px;
+        colorize: ta.has-hover || active ? ink-on : ink;
+    }
+    if toggle: Rectangle {
+        x: parent.width - 44px;
+        y: 8px;
+        width: 32px;
+        height: 20px;
+        border-radius: 10px;
+        background: checked ? Theme.controls-color-primary-default-enabled : themed && !Theme.dark ? #0000001f : #ffffff29;
+        animate background { duration: App.motion ? 150ms : 0ms; }
+        Rectangle {
+            x: checked ? 14px : 2px;
+            y: 2px;
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: checked ? #000000 : #ffffffcc;
+            animate x { duration: App.motion ? 150ms : 0ms; }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+        changed has-hover => {
+            if self.has-hover {
+                root.hovered();
+            }
+        }
+    }
+}
+
+// Меню трека: тёмная плашка с размытием, пункты 36 px, подменю справа.
+export component TrackMenu inherits Rectangle {
+    property <length> w: App.menu-width;
+    property <length> h: App.menu-height + 16px;
+    property <length> mx: max(8px, min(App.menu-x - w / 2, root.width - w - 8px));
+    property <length> my: App.menu-below
+        ? (App.menu-y + 8px + h > root.height - 8px ? max(8px, App.menu-y - 48px - h) : App.menu-y + 8px)
+        : App.menu-y - h - 8px < 8px ? min(App.menu-y + 28px, root.height - h - 8px) : App.menu-y - h - 8px;
+    property <brush> fill: App.menu-themed ? Theme.background-color-primary-enabled-popover : #1f1f1ff2;
+    property <color> shadow: App.menu-themed && !Theme.dark ? #00000029 : #0000007a;
+    property <string> sid: App.submenu-open >= 0 && App.submenu-open < App.menu-items.length ? App.menu-items[App.submenu-open].id : "";
+    property <bool> share: sid == "share" || sid == "list-share";
+    property <bool> artists: sid == "artists";
+
+    function pick(id: string) {
+        App.menu-open = false;
+        App.submenu-open = -1;
+        App.menu-action(id);
+    }
+
+    TouchArea {
+        clicked => {
+            App.menu-open = false;
+            App.submenu-open = -1;
+        }
+        scroll-event(e) => {
+            App.menu-open = false;
+            accept
+        }
+    }
+
+    box := Rectangle {
+        x: mx;
+        y: my;
+        width: w;
+        height: h;
+        border-radius: 16px;
+        background: fill;
+        drop-shadow-blur: 20px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: shadow;
+        TouchArea { }
+        for m in App.menu-items: Rectangle {
+            visible: m.divider;
+            x: 8px + Theme.spacer-size-s;
+            y: 8px + m.y - Theme.spacer-size-xxs - 1px;
+            width: parent.width - 16px - 2 * Theme.spacer-size-s;
+            height: 1px;
+            background: App.menu-themed ? Theme.surface-color-primary-enabled-list : #ffffff14;
+        }
+        for m[i] in App.menu-items: MenuRow {
+            x: 8px;
+            y: 8px + m.y;
+            width: parent.width - 16px;
+            text: m.text;
+            icon: m.icon;
+            has-icon: !App.menu-avatars && m.icon.width > 0;
+            has-avatar: App.menu-avatars;
+            avatar: App.menu-artist-covers[i];
+            submenu: m.submenu;
+            checked: m.checked;
+            toggle: m.toggle;
+            lit: m.lit;
+            themed: App.menu-themed;
+            active: App.submenu-open == i;
+            hovered => { App.submenu-open = m.submenu ? i : -1; }
+            clicked => {
+                if !m.submenu {
+                    if !m.toggle {
+                        App.menu-open = false;
+                        App.submenu-open = -1;
+                    }
+                    App.menu-action(m.id);
+                }
+            }
+        }
+    }
+
+    if App.submenu-open >= 0: Rectangle {
+        property <int> n: share ? 2 : artists ? App.menu-artists.length : App.menu-playlists.length + 1;
+        property <length> sh: min(n * 36px + 16px, 360px);
+        x: box.x + w + 248px > root.width ? box.x - 248px : box.x + w - 4px;
+        y: max(8px, min(box.y + App.menu-items[App.submenu-open].y, root.height - sh - 8px));
+        width: 252px;
+        height: sh;
+        border-radius: 16px;
+        background: fill;
+        drop-shadow-blur: 20px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: shadow;
+        TouchArea { }
+        // «Поделиться»: ссылка или код для вставки на сайт.
+        if share: MenuRow {
+            x: 8px;
+            y: 8px;
+            width: parent.width - 16px;
+            text: T.t("Скопировать ссылку");
+            icon: Icons.m-link;
+            themed: App.menu-themed;
+            clicked => { root.pick(root.sid + "-link"); }
+        }
+        if share: MenuRow {
+            x: 8px;
+            y: 44px;
+            width: parent.width - 16px;
+            text: T.t("HTML-код");
+            icon: Icons.m-code;
+            themed: App.menu-themed;
+            clicked => { root.pick(root.sid + "-html"); }
+        }
+        // «Перейти к исполнителям»: исполнители трека, клик открывает страницу.
+        if artists: Flickable {
+            mouse-drag-pan-enabled: false;
+            x: 8px;
+            y: 8px;
+            width: parent.width - 16px;
+            height: parent.height - 16px;
+            content-height: App.menu-artists.length * 36px;
+            for a[i] in App.menu-artists: MenuRow {
+                y: i * 36px;
+                width: parent.width;
+                text: a;
+                has-icon: false;
+                has-avatar: true;
+                avatar: App.menu-artist-covers[i];
+                themed: App.menu-themed;
+                clicked => { root.pick("go-artist:" + i); }
+            }
+        }
+        if !share && !artists: Flickable {
+            mouse-drag-pan-enabled: false;
+            x: 8px;
+            y: 8px;
+            width: parent.width - 16px;
+            height: parent.height - 16px;
+            content-height: (App.menu-playlists.length + 1) * 36px;
+            MenuRow {
+                y: 0;
+                width: parent.width;
+                text: T.t("Создать плейлист");
+                icon: Icons.m-add;
+                themed: App.menu-themed;
+                clicked => {
+                    App.menu-open = false;
+                    App.submenu-open = -1;
+                    App.menu-new-playlist();
+                }
+            }
+            for p[i] in App.menu-playlists: MenuRow {
+                y: (i + 1) * 36px;
+                width: parent.width;
+                text: p;
+                has-icon: false;
+                checked: App.menu-playlist-has[i];
+                themed: App.menu-themed;
+                clicked => {
+                    App.menu-open = false;
+                    App.submenu-open = -1;
+                    App.menu-playlist(i);
+                }
+            }
+        }
+    }
+}
+
+component EqSlider inherits Rectangle {
+    in property <float> value;
+    in property <float> min-value: -12;
+    in property <float> max-value: 12;
+    in property <float> reset-value: 0;
+    in property <bool> enabled;
+    callback changed(float);
+    width: 13px;
+    height: 144px;
+    property <float> k: (value - min-value) / (max-value - min-value);
+    function set-from-y(y: length) {
+        let fraction = 1 - clamp((y - 8px) / (root.height - 16px), 0, 1);
+        root.changed(root.min-value + fraction * (root.max-value - root.min-value));
+    }
+    Rectangle {
+        x: 6px;
+        width: 1px;
+        background: Theme.controls-color-primary-default-disabled;
+    }
+    Rectangle {
+        x: 2.5px;
+        y: 72px;
+        width: 8px;
+        height: 1px;
+        background: Theme.controls-color-primary-default-disabled;
+    }
+    thumb := Rectangle {
+        x: -2px;
+        y: (1 - k) * (root.height - 16px);
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        border-width: 1.5px;
+        border-color: enabled ? Theme.controls-color-primary-default-enabled : Theme.controls-color-secondary-outline-enabled-stroke;
+        background: Theme.background-color-secondary-enabled-blur;
+    }
+    TouchArea {
+        x: -8px;
+        y: 0;
+        width: 29px;
+        height: root.height;
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        property <length> grab-offset;
+        pointer-event(e) => {
+            if e.kind != PointerEventKind.down { return; }
+            if e.button == PointerEventButton.left {
+                let offset = self.mouse-y - (thumb.y + thumb.height / 2);
+                self.grab-offset = abs(offset) <= thumb.height / 2 ? offset : 0px;
+                root.set-from-y(self.mouse-y - self.grab-offset);
+            } else if e.button == PointerEventButton.right {
+                root.changed(root.reset-value);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.set-from-y(self.mouse-y - self.grab-offset);
+            }
+        }
+    }
+}
+
+component QualityItem inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> selected;
+    callback clicked;
+    background: ta.has-hover ? Theme.surface-color-primary-enabled-list : transparent;
+    animate background { duration: App.motion ? 150ms : 0ms; }
+    Label {
+        x: 25px;
+        y: 12px;
+        text: root.title;
+        font-size: Theme.font-size-label-s;
+        font-weight: 500;
+        color: Theme.controls-color-primary-text-enabled-variant;
+    }
+    Label {
+        x: 25px;
+        y: 34px;
+        width: 356px;
+        text: root.subtitle;
+        wrap: word-wrap;
+        font-size: Theme.font-size-label-xs;
+        font-weight: 500;
+        color: Theme.controls-color-primary-text-enabled;
+    }
+    if selected: Icon {
+        x: parent.width - 44px;
+        y: (parent.height - 20px) / 2;
+        source: Icons.check;
+        size: 20px;
+        colorize: Theme.controls-color-primary-text-enabled-variant;
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// «Настройки звука»: выбор качества и эквалайзер.
+component SoundSettingsContent inherits Rectangle {
+    width: 430px;
+    height: 353px + eq-block.height;
+    property <bool> presets-open;
+    in property <length> visible-top;
+    in property <length> visible-height;
+
+    Label {
+        x: 21px;
+        y: 26px;
+        text: T.t("Настройки звука");
+        font-family: "YS Music Headline";
+        font-size: Theme.font-size-headline-xs;
+        font-weight: 700;
+        color: Theme.controls-color-primary-text-enabled-variant;
+    }
+    Rectangle {
+        x: 377px;
+        y: 21px;
+        width: 32px;
+        height: 32px;
+        border-radius: 16px;
+        background: close-ta.has-hover ? Theme.controls-color-secondary-default-hovered : Theme.controls-color-secondary-default-enabled;
+        animate background { duration: App.motion ? 150ms : 0ms; }
+        Icon { source: Icons.close-small; size: 20px; colorize: Theme.controls-color-primary-text-enabled-variant; }
+        close-ta := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { App.eq-open = false; }
+        }
+    }
+
+    QualityItem {
+        x: 1px;
+        y: 69px;
+        width: 428px;
+        height: 82px;
+        title: T.t("Превосходное");
+        subtitle: T.t("Музыка в lossless и других высококачественных форматах для быстрого интернета и хорошей акустики");
+        selected: App.quality == 0;
+        clicked => { App.set-quality(0); }
+    }
+    QualityItem {
+        x: 1px;
+        y: 151px;
+        width: 428px;
+        height: 64px;
+        title: T.t("Оптимальное");
+        subtitle: T.t("Сбалансированный звук для большинства устройств");
+        selected: App.quality == 1;
+        clicked => { App.set-quality(1); }
+    }
+    QualityItem {
+        x: 1px;
+        y: 215px;
+        width: 428px;
+        height: 64px;
+        title: T.t("Экономичное");
+        subtitle: T.t("Стабильное звучание при медленном интернете");
+        selected: App.quality == 2;
+        clicked => { App.set-quality(2); }
+    }
+
+    Label {
+        x: 25px;
+        y: 303px;
+        text: T.t("Эквалайзер");
+        font-size: Theme.font-size-label-l;
+        font-weight: 500;
+        color: Theme.controls-color-primary-text-enabled-variant;
+    }
+    Rectangle {
+        x: 373px;
+        y: 305px;
+        width: 32px;
+        height: 20px;
+        border-radius: 10px;
+        background: App.eq-on ? Theme.controls-color-primary-default-enabled : Theme.controls-color-primary-default-disabled;
+        animate background { duration: App.motion ? Theme.duration-transition : 0ms; }
+        Rectangle {
+            x: App.eq-on ? 14px : 2px;
+            animate x { duration: App.motion ? Theme.duration-transition : 0ms; }
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: App.eq-on ? #000000 : (Theme.dark ? #e6e6e6 : #ffffff);
+        }
+        TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => {
+                root.presets-open = false;
+                App.eq-toggle();
+            }
+        }
+    }
+
+    // Как у оригинала: выключенный эквалайзер сворачивается за 0,2 с, окно становится ниже.
+    eq-block := Rectangle {
+        y: 325px;
+        height: App.eq-on ? 259px : 0;
+        clip: true;
+        opacity: App.eq-on ? 1 : 0;
+        animate height, opacity { duration: App.motion ? 200ms : 0ms; }
+
+        EqSlider {
+            x: 36px;
+            y: 18px;
+            min-value: 0.5;
+            max-value: 1.5;
+            reset-value: 1.0;
+            value: App.eq-preamp;
+            enabled: App.eq-on;
+            changed(v) => { App.eq-set-preamp(v); }
+        }
+        Label { x: 66px; y: 18px; text: "12dB"; font-size: Theme.font-size-label-xs; color: Theme.controls-color-primary-text-enabled; }
+        Label { x: 66px; y: 81px; text: "0dB"; font-size: Theme.font-size-label-xs; color: Theme.controls-color-primary-text-enabled; }
+        Label { x: 66px; y: 144px; text: "-12dB"; font-size: Theme.font-size-label-xs; color: Theme.controls-color-primary-text-enabled; }
+        Label { x: 25px; y: 170px; text: T.t("уровень"); font-size: Theme.font-size-label-xs; color: Theme.controls-color-primary-text-enabled; }
+
+        for g[i] in App.eq-gains: Rectangle {
+            x: 119px + i * 29.3px;
+            y: 18px;
+            width: 13px;
+            height: 170px;
+            EqSlider {
+                y: 0;
+                value: g;
+                enabled: App.eq-on;
+                changed(v) => { App.eq-set-band(i, v); }
+            }
+            Label {
+                y: 152px;
+                x: (13px - self.preferred-width) / 2;
+                text: i == 0 ? "60" : i == 1 ? "170" : i == 2 ? "310" : i == 3 ? "600" : i == 4 ? "1k" : i == 5 ? "3k" : i == 6 ? "6k" : i == 7 ? "12k" : i == 8 ? "14k" : "16k";
+                font-size: Theme.font-size-label-xs;
+                color: Theme.controls-color-primary-text-enabled;
+            }
+        }
+
+        preset-button := Rectangle {
+            x: 25px;
+            y: 211px;
+            width: 380px;
+            height: 48px;
+            border-radius: 24px;
+            border-width: 1px;
+            border-color: App.eq-on ? (dd-ta.has-hover ? Theme.controls-color-secondary-outline-hovered-stroke : Theme.controls-color-secondary-outline-enabled-stroke) : Theme.controls-color-secondary-outline-disabled-stroke;
+            animate border-color { duration: App.motion ? 150ms : 0ms; }
+            Label {
+                x: 20px;
+                text: App.eq-presets[App.eq-preset];
+                font-size: Theme.font-size-label-m;
+                font-weight: 500;
+                color: App.eq-on ? Theme.controls-color-primary-text-enabled-variant : Theme.controls-color-primary-text-disabled;
+            }
+            Icon {
+                x: parent.width - 40px;
+                source: Icons.arrow-down;
+                size: 20px;
+                colorize: App.eq-on ? Theme.controls-color-primary-text-enabled-variant : Theme.controls-color-primary-text-disabled;
+            }
+            dd-ta := TouchArea {
+                enabled: App.eq-on;
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.presets-open = !root.presets-open; }
+            }
+        }
+    }
+
+    if presets-open: Rectangle {
+        property <length> bottom: min(eq-block.y + preset-button.y - 4px, root.visible-top + root.visible-height - 8px);
+        x: 25px;
+        y: bottom - self.height;
+        width: 380px;
+        height: max(0px, min(App.eq-presets.length * 36px + 16px, 420px, bottom - root.visible-top - 8px));
+        visible: self.height > 16px;
+        border-radius: 16px;
+        background: Theme.background-color-primary-enabled-popover;
+        border-width: 1px;
+        border-color: Theme.outline-color-primary-disabled;
+        drop-shadow-blur: 20px;
+        drop-shadow-color: Theme.dark ? #0000007a : #0000003d;
+        TouchArea { }
+        Flickable {
+            mouse-drag-pan-enabled: false;
+            x: 8px;
+            y: 8px;
+            width: parent.width - 16px;
+            height: max(0px, parent.height - 16px);
+            content-height: App.eq-presets.length * 36px;
+            for p[i] in App.eq-presets: MenuRow {
+                y: i * 36px;
+                width: parent.width;
+                text: p;
+                themed: true;
+                has-icon: false;
+                active: i == App.eq-preset;
+                clicked => {
+                    root.presets-open = false;
+                    App.eq-select-preset(i);
+                }
+            }
+        }
+    }
+}
+
+export component SoundSettings inherits Rectangle {
+    in property <length> available-height;
+    width: settings.width;
+    height: min(available-height, settings.height);
+    border-radius: 16px;
+    background: Theme.background-color-primary-enabled-popover;
+    border-width: 1px;
+    border-color: Theme.outline-color-primary-disabled;
+    drop-shadow-blur: 20px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: Theme.dark ? #0000007a : #0000003d;
+    TouchArea { }
+
+    viewport := Flickable {
+        content-width: self.width;
+        content-height: settings.height;
+        interactive: self.content-height > self.height;
+        mouse-drag-pan-enabled: false;
+        settings := SoundSettingsContent {
+            x: 0;
+            y: 0;
+            visible-top: -viewport.content-y;
+            visible-height: viewport.height;
+        }
+    }
+}

@@ -1,0 +1,150 @@
+[package]
+name = "yamusic-rs"
+version = "1.2.2"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-3.0-only"
+description = "Яндекс Музыка RS — неофициальный клиент Яндекс Музыки на Rust"
+repository = "https://github.com/SpolzerMod/yamusic-rs"
+
+[workspace]
+members = [".", "crates/core"]
+default-members = [".", "crates/core"]
+exclude = ["android"]
+
+[dependencies]
+yamusic-core = { path = "crates/core", features = ["socks"] }
+skia-safe = { version = "0.157.0", default-features = false }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "unstable-fontique-012", "unstable-winit-030"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "rustls-tls-native-roots", "gzip", "socks"] }
+serde_json = "1"
+sha2 = "0.10"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.59"
+features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Dwm",
+  "Win32_UI_HiDpi",
+  "Win32_System_Threading",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_DataExchange",
+  "Win32_UI_Shell",
+  "Win32_System_Registry",
+  "Win32_Security_Cryptography",
+  "Win32_UI_Controls_Dialogs",
+  "Win32_UI_Shell_Common",
+  "Win32_System_Com",
+  "Win32_Globalization",
+]
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+  "Foundation",
+  "Media",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+  "Win32_System_WinRT",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control", "image-data"] }
+# MPRIS на zbus 5, как у slint: второй копии zbus в сборке нет. async-io и futures-lite
+# приходят вместе с zbus и нужны для таймера и ожидания двух задач без tokio.
+mpris-server = "0.10"
+async-io = "2"
+futures-lite = "2"
+# Токен в связке ключей (GNOME Keyring, KWallet) через тот же zbus.
+secret-service = { version = "5.2", default-features = false, features = ["rt-async-io-crypto-rust"] }
+# Системный трей StatusNotifierItem через тот же zbus 5 + async-io, без GTK.
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+# Slint 1.19.1 с выделяемым текстом: вес шрифта, многоточие и клик у StyledText (vendor/README.md).
+[patch.crates-io]
+i-slint-core = { path = "vendor/i-slint-core" }
+i-slint-compiler = { path = "vendor/i-slint-compiler" }
+i-slint-renderer-skia = { path = "vendor/i-slint-renderer-skia" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.fast]
+inherits = "release"
+lto = "off"
+opt-level = 1
+codegen-units = 64
+incremental = true
+
+# Пакет для Debian и Ubuntu: `cargo deb` (cargo install cargo-deb).
+# X11, Wayland и xkbcommon winit открывает сам во время работы, dpkg-shlibdeps их не видит.
+[package.metadata.deb]
+maintainer = "Spolzer <132726602+SpolzerMod@users.noreply.github.com>"
+copyright = "2026 Spolzer"
+section = "sound"
+extended-description = "Неофициальный клиент Яндекс Музыки на Rust и Slint, без Electron."
+depends = "$auto, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6, libxcb1, libxcb-shm0, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0"
+recommends = "xdg-utils, zenity | kdialog"
+assets = [
+    ["target/release/yamusic-rs", "usr/bin/", "755"],
+    ["packaging/yamusic-rs.desktop", "usr/share/applications/", "644"],
+    ["packaging/icons/16.png", "usr/share/icons/hicolor/16x16/apps/yamusic-rs.png", "644"],
+    ["packaging/icons/32.png", "usr/share/icons/hicolor/32x32/apps/yamusic-rs.png", "644"],
+    ["packaging/icons/48.png", "usr/share/icons/hicolor/48x48/apps/yamusic-rs.png", "644"],
+    ["packaging/icons/64.png", "usr/share/icons/hicolor/64x64/apps/yamusic-rs.png", "644"],
+    ["packaging/icons/128.png", "usr/share/icons/hicolor/128x128/apps/yamusic-rs.png", "644"],
+    ["packaging/icons/256.png", "usr/share/icons/hicolor/256x256/apps/yamusic-rs.png", "644"],
+]
+
+# cargo generate-rpm: пакет для Fedora и openSUSE. Библиотеки окна winit открывает сам,
+# поэтому они указаны по soname: так зависимость понимают обе системы.
+[package.metadata.generate-rpm]
+summary = "Неофициальный клиент Яндекс Музыки"
+require-sh = false
+assets = [
+    { source = "target/release/yamusic-rs", dest = "/usr/bin/yamusic-rs", mode = "755" },
+    { source = "packaging/yamusic-rs.desktop", dest = "/usr/share/applications/yamusic-rs.desktop", mode = "644" },
+    { source = "packaging/icons/16.png", dest = "/usr/share/icons/hicolor/16x16/apps/yamusic-rs.png", mode = "644" },
+    { source = "packaging/icons/32.png", dest = "/usr/share/icons/hicolor/32x32/apps/yamusic-rs.png", mode = "644" },
+    { source = "packaging/icons/48.png", dest = "/usr/share/icons/hicolor/48x48/apps/yamusic-rs.png", mode = "644" },
+    { source = "packaging/icons/64.png", dest = "/usr/share/icons/hicolor/64x64/apps/yamusic-rs.png", mode = "644" },
+    { source = "packaging/icons/128.png", dest = "/usr/share/icons/hicolor/128x128/apps/yamusic-rs.png", mode = "644" },
+    { source = "packaging/icons/256.png", dest = "/usr/share/icons/hicolor/256x256/apps/yamusic-rs.png", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+"libwayland-client.so.0()(64bit)" = "*"
+"libwayland-cursor.so.0()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+"libxkbcommon-x11.so.0()(64bit)" = "*"
+"libX11.so.6()(64bit)" = "*"
+"libX11-xcb.so.1()(64bit)" = "*"
+"libXcursor.so.1()(64bit)" = "*"
+"libXi.so.6()(64bit)" = "*"
+"libXrandr.so.2()(64bit)" = "*"
+
+[package.metadata.generate-rpm.recommends]
+xdg-utils = "*"
+"(zenity or kdialog)" = "*"

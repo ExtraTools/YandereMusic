@@ -1,0 +1,16 @@
+target/
+
+# Local configuration and signing material
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pass
+*.pem
+*.key
+local.properties
+*.idsig
+*.apk
+!releases/*.apk
