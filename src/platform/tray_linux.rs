@@ -1,8 +1,8 @@
 //! Значок в области уведомлений на Linux (StatusNotifierItem через ksni).
 
 use ksni::blocking::{Handle, TrayMethods};
-use ksni::menu::{StandardItem, SubMenu};
-use ksni::{Icon, MenuItem, OfflineReason, ToolTip, Tray};
+use ksni::menu::{StandardItem, Submenu};
+use ksni::{Icon, MenuItem, ToolTip, Tray};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -136,16 +136,16 @@ impl Tray for LinuxTray {
         ToolTip { title: env!("APP_NAME").into(), ..Default::default() }
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _token: Option<String>) {
         emit(Event::Toggle);
     }
 
-    fn watcher_online(&self) {
+    fn tray_available(&self) {
         ACTIVE.store(true, Ordering::Relaxed);
         log("трей снова доступен");
     }
 
-    fn watcher_offline(&self, reason: OfflineReason) -> bool {
+    fn tray_unavailable(&self, reason: ksni::Error) -> bool {
         ACTIVE.store(false, Ordering::Relaxed);
         log(format!("трей отключился: {reason:?}"));
         true
@@ -156,7 +156,7 @@ impl Tray for LinuxTray {
             StandardItem {
                 label: label.into(),
                 enabled,
-                activate: Box::new(move |_| emit(e)),
+                activate: Box::new(move |_, _| emit(e)),
                 ..Default::default()
             }
             .into()
@@ -169,7 +169,7 @@ impl Tray for LinuxTray {
             item(&self.labels.prev, self.state.can_prev, Event::Prev),
             item(&self.labels.next, self.state.can_next, Event::Next),
             MenuItem::Separator,
-            SubMenu {
+            Submenu {
                 label: self.labels.about.clone(),
                 submenu: vec![
                     item(&self.labels.terms, true, Event::Terms),

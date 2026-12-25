@@ -279,8 +279,8 @@ impl QueueState {
         Some(p)
     }
 
-    pub fn upcoming(&self, limit: usize) -> Vec<Track> {
-        self.queue.iter().take(limit).cloned().collect()
+    pub fn upcoming(&self, limit: usize) -> impl Iterator<Item = &Track> {
+        self.queue.iter().take(limit)
     }
 
     pub fn find_in_wave(&self, track_id: &str) -> Option<Track> {

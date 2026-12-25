@@ -56,14 +56,14 @@ pub struct Named {
     pub decomposed: Vec<Named>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct PlaylistSlot {
     pub(super) revision: u64,
     pub(super) index: usize,
     pub(super) album: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Track {
     /// Позиция в исходном списке плеера до перемешивания. У добавленных вручную — `usize::MAX`.
     pub(crate) queue_index: usize,

@@ -1,7 +1,7 @@
 use super::*;
 use crate::api::Track;
 use crate::audio::{decode::Decoded, output::Output, stream::Buf};
-use rodio::{buffer::SamplesBuffer, Sink};
+use rodio::{buffer::SamplesBuffer, Player as Sink};
 use crate::player::{After, Cmd, ListKind, Repeat, Source};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,8 +23,8 @@ fn next_track_does_not_inherit_the_finished_sinks_position() {
     use crate::player::engine::output::prepare_sink;
 
     // Дочитываем 1:41 без звуковой карты и без ожидания в реальном времени.
-    let (mut sink, mut audio) = Sink::new_idle();
-    sink.append(SamplesBuffer::new(1, 1000, vec![0.0_f32; 101_000]));
+    let (mut sink, mut audio) = Sink::new();
+    sink.append(SamplesBuffer::new(rodio::ChannelCount::new(1).unwrap(), rodio::SampleRate::new(1000).unwrap(), vec![0.0_f32; 101_000]));
     for _ in 0..102_000 {
         if sink.empty() {
             break;
@@ -36,11 +36,11 @@ fn next_track_does_not_inherit_the_finished_sinks_position() {
 
     let mut next_audio = None;
     prepare_sink(&mut sink, || {
-        let (next, output) = Sink::new_idle();
+        let (next, output) = Sink::new();
         next_audio = Some(output);
         next
     });
-    sink.append(SamplesBuffer::new(1, 1000, vec![0.0_f32; 110_000]));
+    sink.append(SamplesBuffer::new(rodio::ChannelCount::new(1).unwrap(), rodio::SampleRate::new(1000).unwrap(), vec![0.0_f32; 110_000]));
     sink.play();
     let mut e = engine();
     let (session, updates, _events) = Session::channel();
@@ -81,8 +81,8 @@ fn transition_publishes_one_consistent_snapshot_before_the_mixer_reads() {
         let (session, updates, _events) = Session::channel();
         e.ynison.session = Some(session);
         let (out, _mixer) = Output::for_test();
-        let (sink, mut samples) = Sink::new_idle();
-        sink.append(SamplesBuffer::new(1, 1000, vec![0.0_f32; 110_544]));
+        let (sink, mut samples) = Sink::new();
+        sink.append(SamplesBuffer::new(rodio::ChannelCount::new(1).unwrap(), rodio::SampleRate::new(1000).unwrap(), vec![0.0_f32; 110_544]));
         let fade = mode == Mode::Crossfade;
         for _ in 0..if fade { 109_000 } else { 111_000 } {
             if sink.empty() {

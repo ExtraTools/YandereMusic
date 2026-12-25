@@ -264,6 +264,8 @@ export component App inherits EdgeSwipeGuard {
     callback retry-login();
     // Плеер что-то поменял: перечитать его состояние.
     callback refresh();
+    out property <bool> queue-visible: player.queue-open && player.open;
+    changed queue-visible => { root.refresh(); }
 
     // Шаг колеса волн: расстояние между центрами соседних карточек.
     out property <length> wheel-spacing: 131px;

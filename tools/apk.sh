@@ -39,7 +39,7 @@ trap 'rm -rf -- "$OUT"' EXIT
 STAGE="$OUT/stage"
 mkdir -p "$STAGE/lib/$ABI"
 cp "$TARGET/$TRIPLE/release/libyamusic.so" "$STAGE/lib/$ABI/"
-# oboe собран с c++_shared: библиотеку надо положить рядом.
+# Skia собрана с c++_shared: библиотеку надо положить рядом.
 cp "$LLVM/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$STAGE/lib/$ABI/"
 
 UNSIGNED="$OUT/unsigned.apk"

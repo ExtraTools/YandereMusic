@@ -91,7 +91,7 @@ pub struct Shared {
     pub has_plus: bool,
     pub track: Option<Track>,
     pub source: Source,
-    pub upcoming: Vec<Track>,
+    pub upcoming: Arc<[Track]>,
     pub playing: bool,
     /// Пауза по воле слушателя, а не ожидание следующего трека.
     pub paused: bool,

@@ -272,7 +272,7 @@ fn run() -> Result<(), slint::PlatformError> {
 
     // В фоне и на паузе нет периодических перерисовок. Команды приходят через notify.
     let weak = ui.as_weak();
-    let queue = RefCell::new(Vec::new());
+    let queue = RefCell::new(Arc::default());
     let timer = Rc::new(slint::Timer::default());
     ui.on_refresh(move || {
         timer.stop();
@@ -575,7 +575,7 @@ fn timer_text(sec: f32) -> String {
 }
 
 /// Состояние плеера → свойства окна и сцена волны.
-fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wave>>, queue: &RefCell<Vec<String>>) {
+fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wave>>, queue: &RefCell<Arc<[Track]>>) {
     now::set_uid(&s.uid);
     now::track_changed(s.track.as_ref());
     pages::source_changed(s);
@@ -622,9 +622,10 @@ fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wa
     let status = s.error.as_ref().map(|(e, _)| e.as_str()).unwrap_or(status);
     now.set_status(status.into());
 
-    if !queue.borrow().iter().eq(s.upcoming.iter().map(|t| &t.id)) || ui.global::<Now>().get_queue().row_count() != s.upcoming.len() {
+    if ui.get_queue_visible() && (!Arc::ptr_eq(&queue.borrow(), &s.upcoming)
+        || now.get_queue().row_count() != s.upcoming.len()) {
         set_queue(ui, &s.upcoming);
-        *queue.borrow_mut() = s.upcoming.iter().map(|t| t.id.clone()).collect();
+        *queue.borrow_mut() = s.upcoming.clone();
     }
     if wave.borrow_mut().as_mut().is_some_and(|w| w.set_mood(s.track.as_ref().and_then(|t| t.mood))) {
         ui.window().request_redraw();
@@ -637,8 +638,9 @@ fn set_queue(ui: &App, tracks: &[Track]) {
     IMAGES.with(|images| {
         for (i, t) in tracks.iter().enumerate() {
             let Some(uri) = &t.cover else { continue };
-            let m = model.clone();
+            let weak = Rc::downgrade(&model);
             images.get(&api::pic(uri, px), px, move |img| {
+                let Some(m) = weak.upgrade() else { return };
                 if let Some(mut row) = m.row_data(i) {
                     row.cover = img.clone();
                     m.set_row_data(i, row);
@@ -972,11 +974,11 @@ static LINK_TARGET: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(Non
 
 #[no_mangle]
 pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_route(
-    mut env: jni::JNIEnv, _: jni::objects::JClass, value: jni::objects::JString,
+    mut env: jni::EnvUnowned, _: jni::objects::JClass, value: jni::objects::JString,
 ) {
-    if let Ok(s) = env.get_string(&value) {
+    if let jni::Outcome::Ok(s) = env.with_env(|env| value.try_to_string(env)).into_outcome() {
         if let Ok(mut pending) = LINK_TARGET.lock() {
-            *pending = Some(s.into());
+            *pending = Some(s);
         }
         request_refresh();
     };

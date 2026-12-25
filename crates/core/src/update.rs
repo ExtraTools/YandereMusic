@@ -36,7 +36,7 @@ pub fn changes_url(app: AppInfo<'_>, version: &str) -> String {
 
 /// HTTP-клиент с обязательным для GitHub API заголовком User-Agent.
 pub fn http_client(app: AppInfo<'_>) -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
+    crate::http_builder()
         .user_agent(format!("{}/{}", app.name, app.version))
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))

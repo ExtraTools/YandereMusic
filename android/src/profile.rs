@@ -45,6 +45,8 @@ fn apply_saving(ui: &App, config: &yamusic_core::config::Config) {
     ui.global::<crate::Now>().set_artwork(art);
     if changed {
         crate::media::changed();
+        ui.global::<crate::Now>().set_queue(slint::ModelRc::default());
+        crate::request_refresh();
         if art {
             crate::now::refresh_art();
         } else {
@@ -80,6 +82,7 @@ fn check_update() {
                     p.set_patch_url(release.patch.unwrap_or_default().into());
                 }
                 Ok(None) => p.set_update_status("Установлена актуальная версия".into()),
+                Err(error) if error.starts_with("GitHub ограничил запросы") => p.set_update_status(error.into()),
                 Err(_) => p.set_update_status("Не удалось проверить обновления".into()),
             }
         });

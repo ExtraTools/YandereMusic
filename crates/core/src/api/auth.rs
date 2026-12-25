@@ -31,7 +31,7 @@ pub enum Poll {
 
 fn client() -> &'static reqwest::blocking::Client {
     static HTTP: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
-    HTTP.get_or_init(|| reqwest::blocking::Client::builder()
+    HTTP.get_or_init(|| crate::http_builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(10))

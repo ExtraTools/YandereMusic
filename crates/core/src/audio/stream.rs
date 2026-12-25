@@ -448,7 +448,7 @@ mod tests {
                 }
                 client.write_all(reply.as_bytes()).unwrap();
             });
-            reqwest::blocking::Client::builder().no_proxy().build().unwrap().get(format!("http://{addr}")).send().unwrap()
+            crate::http_builder().no_proxy().build().unwrap().get(format!("http://{addr}")).send().unwrap()
         }
         let mut late_tag = [("2-3/6", "v1", "cd"), ("4-5/6", "v2", "NO"), ("4-5/*", "v1", "ef")].into_iter();
         let buf = Buf::download(segment("0-1/6", "", "ab"), move |_| {

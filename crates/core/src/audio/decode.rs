@@ -12,13 +12,14 @@ use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use symphonia::core::audio::{Channels, SampleBuffer, SignalSpec};
-use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_FLAC, CODEC_ID_MP3};
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::units::Time;
 
 /// Сколько битых пакетов подряд пропустить, прежде чем считать трек оборвавшимся (как у rodio).
 const MAX_DECODE_RETRIES: usize = 3;
@@ -57,10 +58,11 @@ impl<R: Read + Seek + Send + Sync> MediaSource for Input<R> {
 
 pub struct Decoded {
     format: Box<dyn FormatReader>,
-    decoder: Box<dyn symphonia::core::codecs::Decoder>,
+    decoder: Box<dyn AudioDecoder>,
     track: u32,
-    spec: SignalSpec,
-    buffer: SampleBuffer<f32>,
+    channels: rodio::ChannelCount,
+    rate: rodio::SampleRate,
+    buffer: Vec<f32>,
     at: usize,
     total: Option<Duration>,
     seek_mode: SeekMode,
@@ -86,34 +88,35 @@ impl Decoded {
         let seekable = Arc::new(AtomicBool::new(fast_mp3 && length.is_some()));
         let input = Input { inner, length, seekable: seekable.clone() };
         let mss = MediaSourceStream::new(Box::new(input), Default::default());
-        let opts = FormatOptions { enable_gapless: true, ..Default::default() };
-        let probed = symphonia::default::get_probe()
-            .format(&Hint::new(), mss, &opts, &MetadataOptions::default())
+        let format = symphonia::default::get_probe()
+            .probe(&Hint::new(), mss, FormatOptions::default(), MetadataOptions::default())
             .map_err(|e| format!("формат: {e}"))?;
         seekable.store(true, Ordering::Relaxed);
-        let format = probed.format;
-        let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or("нет звуковой дорожки")?;
-        if expect_flac && track.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_FLAC {
+        let (track, params) = format.tracks().iter().find_map(|track| {
+            Some((track, track.codec_params.as_ref()?.audio()?))
+        }).ok_or("нет звуковой дорожки")?;
+        if expect_flac && params.codec != CODEC_ID_FLAC {
             return Err("вместо FLAC получен другой кодек".into());
         }
-        let total = track.codec_params.time_base.zip(track.codec_params.n_frames).map(|(base, n)| {
-            let t = base.calc_time(n);
-            Duration::from_secs(t.seconds) + Duration::from_secs_f64(t.frac)
-        });
+        let total = track.time_base.zip(track.duration)
+            .and_then(|(base, duration)| base.calc_duration(duration))
+            .and_then(|time| Duration::try_from_secs_f64(time.as_secs_f64()).ok());
         let decoder = symphonia::default::get_codecs()
-            .make(&track.codec_params, &DecoderOptions::default())
+            .make_audio_decoder(params, &AudioDecoderOptions::default())
             .map_err(|e| format!("кодек: {e}"))?;
         // Для сетевого MP3 Accurate линейно перебирает пакеты с начала файла.
         let seek_mode = if fast_mp3 && length.is_some() && total.is_some()
-            && track.codec_params.codec == symphonia::core::codecs::CODEC_TYPE_MP3 {
+            && params.codec == CODEC_ID_MP3 {
             SeekMode::Coarse
         } else {
             SeekMode::Accurate
         };
         let track = track.id;
-        // Заготовка до первого пакета: у SampleBuffer каналов не может быть ноль.
-        let spec = SignalSpec::new(44100, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
-        let mut d = Decoded { format, decoder, track, spec, buffer: SampleBuffer::new(0, spec), at: 0, total, seek_mode };
+        // Действительные параметры появятся после первого непустого пакета.
+        let mut d = Decoded {
+            format, decoder, track, channels: rodio::ChannelCount::MIN, rate: rodio::SampleRate::MIN,
+            buffer: Vec::new(), at: 0, total, seek_mode,
+        };
         if !d.decode_next() {
             return Err("в треке нет звука".into());
         }
@@ -122,15 +125,14 @@ impl Decoded {
 
     /// Для локальных файлов расширение может обозначать контейнер, а не кодек.
     pub(crate) fn quality(&self, fallback: &str, bytes: Option<u64>) -> String {
-        use symphonia::core::codecs::{CODEC_TYPE_AAC, CODEC_TYPE_FLAC, CODEC_TYPE_MP3};
         let codec = match self.decoder.codec_params().codec {
-            CODEC_TYPE_FLAC => "FLAC",
-            CODEC_TYPE_MP3 => "MP3",
-            CODEC_TYPE_AAC => "AAC",
+            CODEC_ID_FLAC => "FLAC",
+            CODEC_ID_MP3 => "MP3",
+            CODEC_ID_AAC => "AAC",
             _ => return fallback.to_owned(),
         };
         if codec == "FLAC" {
-            return format!("FLAC · {} кГц", self.spec.rate as f32 / 1000.);
+            return format!("FLAC · {} кГц", self.rate.get() as f32 / 1000.);
         }
         if let Some((size, duration)) = bytes.zip(self.total).filter(|(_, d)| !d.is_zero()) {
             let kbps = size as f64 * 8. / duration.as_secs_f64() / 1000.;
@@ -140,24 +142,27 @@ impl Decoded {
     }
 
     pub(crate) fn is_mp3(&self) -> bool {
-        self.decoder.codec_params().codec == symphonia::core::codecs::CODEC_TYPE_MP3
+        self.decoder.codec_params().codec == CODEC_ID_MP3
     }
 
     /// Следующий пакет своей дорожки в буфер. `false` — трек кончился или оборвался.
     fn decode_next(&mut self) -> bool {
         let mut errors = 0;
         loop {
-            let Ok(packet) = self.format.next_packet() else { return false };
-            if packet.track_id() != self.track {
+            let Ok(Some(packet)) = self.format.next_packet() else { return false };
+            if packet.track_id != self.track {
                 continue;
             }
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
-                    self.spec = *decoded.spec();
-                    if self.buffer.capacity() < decoded.capacity() * self.spec.channels.count() {
-                        self.buffer = SampleBuffer::new(decoded.capacity() as u64, self.spec);
-                    }
-                    self.buffer.copy_interleaved_ref(decoded);
+                    if decoded.samples_interleaved() == 0 { continue; }
+                    let spec = decoded.spec();
+                    let Some(rate) = rodio::SampleRate::new(spec.rate()) else { return false };
+                    let Ok(channels) = rodio::ChannelCount::try_from(spec.channels().count() as u16) else { return false };
+                    self.rate = rate;
+                    self.channels = channels;
+                    self.buffer.resize(decoded.samples_interleaved(), 0.);
+                    decoded.copy_to_slice_interleaved(&mut self.buffer);
                     self.at = 0;
                     return true;
                 }
@@ -175,23 +180,23 @@ impl Iterator for Decoded {
         if self.at >= self.buffer.len() && !self.decode_next() {
             return None;
         }
-        let x = *self.buffer.samples().get(self.at)?;
+        let x = *self.buffer.get(self.at)?;
         self.at += 1;
         Some(x)
     }
 }
 
 impl Source for Decoded {
-    fn current_frame_len(&self) -> Option<usize> {
+    fn current_span_len(&self) -> Option<usize> {
         Some(self.buffer.len().saturating_sub(self.at).max(1))
     }
 
-    fn channels(&self) -> u16 {
-        self.spec.channels.count().max(1) as u16
+    fn channels(&self) -> rodio::ChannelCount {
+        self.channels
     }
 
-    fn sample_rate(&self) -> u32 {
-        self.spec.rate
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.rate
     }
 
     fn total_duration(&self) -> Option<Duration> {
@@ -199,7 +204,8 @@ impl Source for Decoded {
     }
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
-        let time = pos.as_secs_f64().into();
+        let time = Time::try_from_secs_f64(pos.as_secs_f64())
+            .ok_or(SeekError::NotSupported { underlying_source: "decode::Decoded" })?;
         let seeked = self
             .format
             .seek(self.seek_mode, SeekTo::Time { time, track_id: Some(self.track) })
@@ -207,16 +213,16 @@ impl Source for Decoded {
         self.decoder.reset();
         // Точно на место, как у rodio: после перехода к ближайшему пакету лишние кадры
         // пропускаются.
-        let mut skip = seeked.required_ts.saturating_sub(seeked.actual_ts);
+        let mut skip = seeked.required_ts.duration_from(seeked.actual_ts).map_or(0, |d| d.get());
         loop {
             if !self.decode_next() {
                 self.buffer.clear();
                 self.at = 0;
                 return Ok(());
             }
-            let frames = (self.buffer.len() / self.channels() as usize) as u64;
+            let frames = (self.buffer.len() / usize::from(self.channels.get())) as u64;
             if frames > skip {
-                self.at = skip as usize * self.channels() as usize;
+                self.at = skip as usize * usize::from(self.channels.get());
                 return Ok(());
             }
             skip -= frames;

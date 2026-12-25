@@ -362,6 +362,8 @@ fn playback_uses_snapshot_during_rescan() {
     assert!(catalog::contains(&catalog::local_key(&track("Лето"))));
     RELEASE.store(true, Ordering::Release);
     worker.join().unwrap();
+    // Переход к уже известному треку не расходует отложенное обновление другого.
+    assert!(catalog::open(&track("Весна")).next().is_some());
     // Отменённый снимок не должен затереть запрос на обновление.
     std::fs::write(dir.join("Артист — Лето.mp3"), b"song").unwrap();
     assert!(catalog::open(&track("Лето")).next().is_some());

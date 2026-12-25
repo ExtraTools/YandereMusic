@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rodio::Sink;
+use rodio::Player as Sink;
 
 use crate::api::{Api, Track};
 use crate::audio::decode::Decoded;
@@ -271,7 +271,13 @@ impl Engine {
             self.resume_at.as_ref().filter(|(id, _)| self.q.current.as_ref().is_some_and(|t| t.id == *id))
                 .map_or(0.0, |(_, pos)| *pos)
         };
-        let upcoming = self.q.upcoming(30);
+        // Шторка и окно читают один снимок. Не копируем метаданные очереди при паузе и перемотке.
+        let previous = self.sh().upcoming.clone();
+        let upcoming = if self.q.upcoming(30).eq(previous.iter()) {
+            previous
+        } else {
+            self.q.upcoming(30).cloned().collect()
+        };
         let mut s = self.shared.lock().unwrap();
         s.playing = playing;
         s.buffering = playing && self.clock.as_ref().is_some_and(|c| c.buffering());

@@ -2,6 +2,7 @@
 
 use crate::sys;
 use jni::objects::JString;
+use jni::{jni_sig, jni_str};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::Duration;
 use yamusic_core::config::{log, Config, Secrets};
@@ -13,8 +14,8 @@ fn open(value: &str) -> Option<String> {
     sys::with_env(|env, context| {
         let class = sys::app_class(env, context, CLASS)?;
         let value = env.new_string(value)?;
-        let result = env.call_static_method(class, "open", "(Ljava/lang/String;)Ljava/lang/String;", &[(&value).into()])?.l()?;
-        let text: String = env.get_string(&JString::from(result))?.into();
+        let result = env.call_static_method(class, jni_str!("open"), jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"), &[(&value).into()])?.l()?;
+        let text: String = env.cast_local::<JString>(result)?.try_to_string(env)?;
         Ok(text)
     })
 }
@@ -24,9 +25,9 @@ fn seal(name: &str, value: &str) -> Option<String> {
         let class = sys::app_class(env, context, CLASS)?;
         let name = env.new_string(name)?;
         let value = env.new_string(value)?;
-        let result = env.call_static_method(class, "seal", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        let result = env.call_static_method(class, jni_str!("seal"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
             &[(&name).into(), (&value).into()])?.l()?;
-        let text: String = env.get_string(&JString::from(result))?.into();
+        let text: String = env.cast_local::<JString>(result)?.try_to_string(env)?;
         Ok(text)
     })
 }
@@ -77,7 +78,7 @@ fn store() -> &'static Store {
                         if sys::with_env(|env, context| {
                             let class = sys::app_class(env, context, CLASS)?;
                             let name = env.new_string(name)?;
-                            env.call_static_method(class, "forget", "(Ljava/lang/String;)V", &[(&name).into()])?;
+                            env.call_static_method(class, jni_str!("forget"), jni_sig!("(Ljava/lang/String;)V"), &[(&name).into()])?;
                             Ok(())
                         }).is_none() {
                             log("не удалось удалить ключ входа");

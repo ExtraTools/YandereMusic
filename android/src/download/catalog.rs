@@ -136,10 +136,11 @@ impl Catalog {
 
 // Пока MediaStore и файловая система заняты, плеер читает предыдущий снимок.
 // Новая загрузка или более свежий запрос отменяют публикацию старого снимка.
-fn snapshot(force: bool) -> Arc<Catalog> {
+fn snapshot(requested_id: Option<&str>) -> Arc<Catalog> {
     let generation = {
         let mut index = INDEX.lock().unwrap();
-        if !force && index.pending.is_empty() {
+        // Во время загрузки коллекции пересканировать диск нужно только для нового файла.
+        if requested_id.is_some_and(|id| !index.pending.contains(id)) {
             if let Some(current) = &index.current {
                 return Arc::clone(current);
             }
@@ -160,7 +161,7 @@ fn snapshot(force: bool) -> Arc<Catalog> {
 }
 
 pub fn refresh() -> usize {
-    snapshot(true).count
+    snapshot(None).count
 }
 
 /// В старых папках профиль иногда отсутствует. Для «Мне нравится» учитываем
@@ -182,7 +183,7 @@ pub fn saved(t: &Track) {
 }
 
 pub fn open(t: &Track) -> Box<dyn Iterator<Item = (std::fs::File, String)>> {
-    let paths = snapshot(false).candidates(t);
+    let paths = snapshot(Some(&safe_id(&t.id))).candidates(t);
     Box::new(paths.into_iter().filter_map(|path| {
         let file = sys::music_dir().and_then(|base| std::fs::File::open(base.join(&path)).ok())
             .or_else(|| sys::open_audio(&path));

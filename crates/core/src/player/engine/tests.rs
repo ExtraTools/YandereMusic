@@ -7,6 +7,22 @@ use std::collections::VecDeque;
 use std::io::Cursor;
 
 #[test]
+fn queue_snapshot_is_reused_until_metadata_changes() {
+    let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
+    engine.q.queue.push_back(track);
+    engine.sync();
+    let initial = engine.sh().upcoming.clone();
+    engine.paused = true;
+    engine.sync();
+    assert!(Arc::ptr_eq(&initial, &engine.sh().upcoming));
+    engine.q.queue[0].title = "updated".into();
+    engine.sync();
+    assert_eq!(engine.sh().upcoming[0].title, "updated");
+    assert_eq!(initial[0].title, "track");
+}
+
+#[test]
 fn damaged_copy_falls_back_to_local_mp3() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let copies = [
@@ -531,7 +547,7 @@ fn stalled_start_gets_time_and_repeated_failure_stops_reopening() {
     let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     let (out, _mixer) = Output::for_test();
     let sink = out.sink();
-    sink.append(rodio::source::Zero::<f32>::new(2, 44_100));
+    sink.append(rodio::source::Zero::new(rodio::ChannelCount::new(2).unwrap(), rodio::SampleRate::new(44_100).unwrap()));
     e.audio = Some((out, sink));
     e.loaded = true;
     e.paused = false;

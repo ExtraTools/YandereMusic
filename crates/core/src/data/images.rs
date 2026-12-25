@@ -103,7 +103,7 @@ pub struct Loader {
 impl Loader {
     /// Запустить пул воркеров; `on_done` вызывается из рабочего потока.
     pub fn new(on_done: impl Fn(String, Option<RgbaImage>) + Send + Sync + 'static) -> Loader {
-        let http = Client::builder().timeout(Duration::from_secs(30)).build().expect("http client");
+        let http = crate::http_builder().timeout(Duration::from_secs(30)).build().expect("http client");
         let queue: Queue = Default::default();
         let on_done: OnDone = Arc::new(on_done);
         for i in 0..WORKERS {

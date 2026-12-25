@@ -148,7 +148,7 @@ features = ["std"]
 version = "0.1"
 
 [dependencies.skia-safe]
-version = "0.157.0"
+version = "0.159.0"
 features = ["gl"]
 
 [dependencies.spin_on]
@@ -191,7 +191,7 @@ features = [
 default-features = false
 
 [target.'cfg(not(any(target_vendor = "apple", target_family = "windows")))'.dependencies.skia-safe]
-version = "0.157.0"
+version = "0.159.0"
 features = [
     "gl",
     "vulkan",
@@ -217,7 +217,7 @@ optional = true
 default-features = false
 
 [target.'cfg(target_family = "windows")'.dependencies.skia-safe]
-version = "0.157.0"
+version = "0.159.0"
 features = ["d3d"]
 
 [target.'cfg(target_family = "windows")'.dependencies.wgpu-29]
@@ -303,7 +303,7 @@ default-features = false
 version = "0.41"
 
 [target.'cfg(target_vendor = "apple")'.dependencies.skia-safe]
-version = "0.157.0"
+version = "0.159.0"
 features = ["metal"]
 
 [target.'cfg(target_vendor = "apple")'.dependencies.wgpu-29]

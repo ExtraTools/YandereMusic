@@ -47,7 +47,7 @@ pub fn refresh_catalog() {
 
 #[no_mangle]
 pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_rescan(
-    _: jni::JNIEnv, _: jni::objects::JClass,
+    _: jni::EnvUnowned, _: jni::objects::JClass,
 ) {
     refresh_catalog();
 }

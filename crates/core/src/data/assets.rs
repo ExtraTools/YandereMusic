@@ -131,7 +131,7 @@ impl WebCache {
             }
         }
         let http = self.http.get_or_insert_with(|| {
-            reqwest::blocking::Client::builder()
+            crate::http_builder()
                 .timeout(std::time::Duration::from_secs(15))
                 .connect_timeout(std::time::Duration::from_secs(5))
                 .build()

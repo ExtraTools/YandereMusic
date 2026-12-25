@@ -970,14 +970,14 @@ export component AboutPage inherits Rectangle {
             }
             Rectangle { height: 8px; }
             Text {
-                text: "Что нового в 1.4";
+                text: "Что нового в 1.5";
                 color: T.fg;
                 font-size: T.heading;
                 font-family: T.display-font;
                 font-weight: 700;
             }
             Text {
-                text: "• В настройках можно выбрать APK или патч.\n• Над обложкой виден формат звука, рядом со скачанными треками — галочка.\n• Повторный свайп ускоряет прокрутку.";
+                text: "• Длинные списки загружаются по мере прокрутки.\n• Обложки очереди загружаются при её открытии.\n• Исправлена смена обложки в меню трека.";
                 color: T.fg;
                 font-size: 15px;
                 wrap: word-wrap;
@@ -1003,7 +1003,7 @@ export component AboutPage inherits Rectangle {
                 clicked => { root.credits = !root.credits; }
             }
             if root.credits: Text {
-                text: "YandereMusic · GPL-3.0-only\nСведения об авторах и изменениях приведены в README. Интерфейс — Slint и Skia. Звук — Rodio, Symphonia, Rubato и Oboe.";
+                text: "YandereMusic · GPL-3.0-only\nСведения об авторах и изменениях приведены в README. Интерфейс — Slint и Skia. Звук — Rodio, Symphonia, Rubato, CPAL и AAudio.";
                 color: T.fg;
                 font-size: 15px;
                 wrap: word-wrap;

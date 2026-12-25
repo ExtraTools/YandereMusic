@@ -192,7 +192,7 @@ impl<S: Source<Item = f32>> Eq<S> {
     }
 
     fn rate(&self) -> f32 {
-        self.inner.sample_rate().max(8000) as f32
+        self.inner.sample_rate().get().max(8000) as f32
     }
 
     fn refresh(&mut self) {
@@ -213,7 +213,7 @@ impl<S: Source<Item = f32>> Eq<S> {
                 band.gain.to.push_back((at, gain));
             }
         }
-        let channels = self.inner.channels().max(1) as usize;
+        let channels = self.inner.channels().get() as usize;
         if self.state.len() != channels {
             self.state = vec![[[0.0; 4]; 10]; channels];
         }
@@ -283,15 +283,15 @@ impl<S: Source<Item = f32>> Iterator for Eq<S> {
 }
 
 impl<S: Source<Item = f32>> Source for Eq<S> {
-    fn current_frame_len(&self) -> Option<usize> {
-        self.inner.current_frame_len()
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
     }
 
-    fn channels(&self) -> u16 {
+    fn channels(&self) -> rodio::ChannelCount {
         self.inner.channels()
     }
 
-    fn sample_rate(&self) -> u32 {
+    fn sample_rate(&self) -> rodio::SampleRate {
         self.inner.sample_rate()
     }
 
@@ -364,7 +364,7 @@ mod tests {
     fn disabled_eq_does_not_limit() {
         let params = Arc::new(EqParams::default());
         params.set(false, 1.5, &[12.0; 10]);
-        let src = rodio::buffer::SamplesBuffer::new(1, 44_100, vec![1.2, -1.2]);
+        let src = rodio::buffer::SamplesBuffer::new(rodio::ChannelCount::new(1).unwrap(), rodio::SampleRate::new(44_100).unwrap(), vec![1.2, -1.2]);
         let mut eq = Eq::new(src, params);
         assert_eq!(eq.next(), Some(1.2));
         assert_eq!(eq.next(), Some(-1.2));
@@ -376,7 +376,7 @@ mod tests {
         params.set(true, 1.5, &[0.0; 10]);
         let rate = 44_100u32;
         let samples: Vec<f32> = (0..rate).map(|n| (std::f32::consts::TAU * 440.0 * n as f32 / rate as f32).sin()).collect();
-        let src = rodio::buffer::SamplesBuffer::new(1, rate, samples);
+        let src = rodio::buffer::SamplesBuffer::new(rodio::ChannelCount::new(1).unwrap(), rodio::SampleRate::new(rate).unwrap(), samples);
         let played: Vec<f32> = Eq::new(src, params).take(rate as usize).collect();
         let peak = played.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
         // Жёсткий срез дал бы ровно 1. Мягкий порог остаётся ниже полной шкалы.
@@ -391,7 +391,7 @@ mod tests {
         let samples: Vec<f32> = (0..rate * 2)
             .map(|n| 0.05 * (std::f32::consts::TAU * 1000.0 * n as f32 / rate as f32).sin())
             .collect();
-        let mut eq = Eq::new(rodio::buffer::SamplesBuffer::new(1, rate, samples), params.clone());
+        let mut eq = Eq::new(rodio::buffer::SamplesBuffer::new(rodio::ChannelCount::new(1).unwrap(), rodio::SampleRate::new(rate).unwrap(), samples), params.clone());
         for _ in 0..rate / 10 {
             eq.next();
         }

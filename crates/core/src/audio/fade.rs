@@ -44,7 +44,7 @@ impl<S: Source<Item = f32>> Fade<S> {
 
 /// Шаг громкости на сэмпл, чтобы пройти от 0 до 1 за `over`.
 fn step_for<S: Source<Item = f32>>(s: &S, over: Duration) -> f32 {
-    let samples = over.as_secs_f32() * s.sample_rate() as f32 * s.channels().max(1) as f32;
+    let samples = over.as_secs_f32() * s.sample_rate().get() as f32 * s.channels().get() as f32;
     if samples >= 1.0 { 1.0 / samples } else { 0.0 }
 }
 
@@ -77,15 +77,15 @@ impl<S: Source<Item = f32>> Iterator for Fade<S> {
 }
 
 impl<S: Source<Item = f32>> Source for Fade<S> {
-    fn current_frame_len(&self) -> Option<usize> {
-        self.inner.current_frame_len()
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
     }
 
-    fn channels(&self) -> u16 {
+    fn channels(&self) -> rodio::ChannelCount {
         self.inner.channels()
     }
 
-    fn sample_rate(&self) -> u32 {
+    fn sample_rate(&self) -> rodio::SampleRate {
         self.inner.sample_rate()
     }
 

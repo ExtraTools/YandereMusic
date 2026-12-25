@@ -1,7 +1,7 @@
 //! HTTP-клиент API Яндекс Музыки: заголовки, подписи запросов, потоки скачивания.
 
 use base64::Engine as _;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use md5::{Digest, Md5};
 use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::Method;
@@ -276,14 +276,14 @@ pub struct Api {
 
 impl Api {
     pub fn new(token: &str) -> Self {
-        let http = Client::builder()
+        let http = crate::http_builder()
             .timeout(Duration::from_secs(120))
             .connect_timeout(Duration::from_secs(10))
             .user_agent("Yandex-Music-API")
             .gzip(true)
             .build()
             .expect("http client");
-        let stream_http = Client::builder()
+        let stream_http = crate::http_builder()
             .timeout(STREAM_TIMEOUT)
             .connect_timeout(Duration::from_secs(10))
             .user_agent("Yandex-Music-API")
@@ -307,8 +307,8 @@ impl Api {
     fn local_server_with_stream_timeout(base: String, timeout: Duration) -> Self {
         Self {
             test_base: Some(base),
-            http: Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap(),
-            stream_http: Client::builder().no_proxy().timeout(timeout).build().unwrap(),
+            http: crate::http_builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap(),
+            stream_http: crate::http_builder().no_proxy().timeout(timeout).build().unwrap(),
             token: String::new(),
         }
     }

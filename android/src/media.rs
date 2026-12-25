@@ -2,9 +2,10 @@
 
 use yamusic_core::config::log;
 use yamusic_core::player::{Cmd, Player};
-use jni::objects::{GlobalRef, JClass, JValue};
+use jni::objects::JClass;
+use jni::refs::Global;
 use jni::sys::{jint, jlong};
-use jni::{JNIEnv, NativeMethod};
+use jni::{jni_sig, jni_str, EnvUnowned, JValue, NativeMethod};
 use std::ffi::c_void;
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -14,7 +15,7 @@ const CLASS_NAME: &str = "app.local.yamusicrs.likes.MediaService";
 
 use crate::PLAYER;
 static WAKE: OnceLock<SyncSender<()>> = OnceLock::new();
-static CLASS: OnceLock<GlobalRef> = OnceLock::new();
+static CLASS: OnceLock<Global<JClass<'static>>> = OnceLock::new();
 
 /// Что сейчас показано в шторке.
 struct Shown {
@@ -57,7 +58,7 @@ pub fn start(player: Player) {
     let latest = Arc::new(Mutex::new(None::<(i64, String)>));
     let covers = latest.clone();
     std::thread::spawn(move || {
-        let Ok(http) = reqwest::blocking::Client::builder()
+        let Ok(http) = yamusic_core::http_builder()
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(10))
             .build() else { return };
@@ -123,8 +124,8 @@ fn set_art(generation: i64, data: &[u8]) {
     let Some(class) = CLASS.get() else { return };
     crate::sys::with_env(|env, _| {
         let bytes = env.byte_array_from_slice(data)?;
-        let class: &JClass = class.as_obj().into();
-        env.call_static_method(class, "setArt", "(J[B)V", &[generation.into(), (&bytes).into()])?;
+        let class: &JClass = class;
+        env.call_static_method(class, jni_str!("setArt"), jni_sig!("(J[B)V"), &[generation.into(), (&bytes).into()])?;
         Ok(())
     });
 }
@@ -132,15 +133,18 @@ fn set_art(generation: i64, data: &[u8]) {
 fn register() -> bool {
     crate::sys::with_env(|env, activity| {
         let class = crate::sys::app_class(env, activity, CLASS_NAME)?;
-        env.register_native_methods(
-            &class,
-            &[
-                NativeMethod { name: "action".into(), sig: "(I)V".into(), fn_ptr: on_action as *mut c_void },
-                NativeMethod { name: "seek".into(), sig: "(J)V".into(), fn_ptr: on_seek as *mut c_void },
-                NativeMethod { name: "volume".into(), sig: "(II)V".into(), fn_ptr: on_volume as *mut c_void },
-            ],
-        )?;
-        env.call_static_method(&class, "readVolume", "(Landroid/content/Context;)V", &[JValue::Object(activity)])?;
+        // SAFETY: Сигнатуры статических методов MediaService совпадают с extern "system" ниже.
+        unsafe {
+            env.register_native_methods(
+                &class,
+                &[
+                    NativeMethod::from_raw_parts(jni_str!("action"), jni_str!("(I)V"), on_action as *mut c_void),
+                    NativeMethod::from_raw_parts(jni_str!("seek"), jni_str!("(J)V"), on_seek as *mut c_void),
+                    NativeMethod::from_raw_parts(jni_str!("volume"), jni_str!("(II)V"), on_volume as *mut c_void),
+                ],
+            )?;
+        }
+        env.call_static_method(&class, jni_str!("readVolume"), jni_sig!("(Landroid/content/Context;)V"), &[JValue::Object(activity)])?;
         let global = env.new_global_ref(&class)?;
         let _ = CLASS.set(global);
         Ok(())
@@ -153,11 +157,11 @@ fn update(title: &str, artists: &str, generation: i64, state: &Shown) -> bool {
     let ok = crate::sys::with_env(|env, activity| {
         let title = env.new_string(title)?;
         let artists = env.new_string(artists)?;
-        let class: &JClass = class.as_obj().into();
+        let class: &JClass = class;
         env.call_static_method(
             class,
-            "update",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;JJJZZZ)V",
+            jni_str!("update"),
+            jni_sig!("(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;JJJZZZ)V"),
             &[
                 JValue::Object(activity),
                 JValue::Object(&title),
@@ -165,9 +169,9 @@ fn update(title: &str, artists: &str, generation: i64, state: &Shown) -> bool {
                 JValue::Long(generation),
                 JValue::Long((state.duration * 1000.0) as i64),
                 JValue::Long((state.position * 1000.0) as i64),
-                JValue::Bool(state.playing.into()),
-                JValue::Bool(state.buffering.into()),
-                JValue::Bool(state.liked.into()),
+                JValue::Bool(state.playing),
+                JValue::Bool(state.buffering),
+                JValue::Bool(state.liked),
             ],
         )?;
         Ok(())
@@ -179,13 +183,13 @@ fn update(title: &str, artists: &str, generation: i64, state: &Shown) -> bool {
 fn hide() {
     let Some(class) = CLASS.get() else { return };
     crate::sys::with_env(|env, _| {
-        let class: &JClass = class.as_obj().into();
-        env.call_static_method(class, "hide", "()V", &[])?;
+        let class: &JClass = class;
+        env.call_static_method(class, jni_str!("hide"), jni_sig!("()V"), &[])?;
         Ok(())
     });
 }
 
-extern "system" fn on_action(_env: JNIEnv, _class: JClass, code: jint) {
+extern "system" fn on_action(_env: EnvUnowned, _class: JClass, code: jint) {
     let Some(p) = PLAYER.get() else { return };
     match code {
         0 => p.send(Cmd::Resume),
@@ -202,13 +206,13 @@ extern "system" fn on_action(_env: JNIEnv, _class: JClass, code: jint) {
     }
 }
 
-extern "system" fn on_seek(_env: JNIEnv, _class: JClass, ms: jlong) {
+extern "system" fn on_seek(_env: EnvUnowned, _class: JClass, ms: jlong) {
     if let Some(p) = PLAYER.get() {
         p.seek(ms as f32 / 1000.0);
     }
 }
 
-extern "system" fn on_volume(_env: JNIEnv, _class: JClass, level: jint, max: jint) {
+extern "system" fn on_volume(_env: EnvUnowned, _class: JClass, level: jint, max: jint) {
     if let Some(p) = PLAYER.get() {
         p.send(Cmd::SystemVolume(level, max));
     }

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rodio::{Sink, Source as _};
+use rodio::{Player as Sink, Source as _};
 
 use crate::audio::ahead::Ahead;
 use crate::audio::decode::Decoded;
@@ -20,7 +20,7 @@ use super::{Engine, End};
 fn default_output_name() -> Option<String> {
     use rodio::cpal::traits::HostTrait;
     use rodio::DeviceTrait;
-    rodio::cpal::default_host().default_output_device()?.name().ok()
+    rodio::cpal::default_host().default_output_device()?.description().ok().map(|d| d.name().to_owned())
 }
 
 /// Многоканальные выходы Windows (виртуальные 7.1 у гарнитур) искажают f32, а i32 играют чисто: cpal#892.
@@ -51,13 +51,13 @@ fn open_surround() -> Option<Output> {
 }
 
 /// Только выход по умолчанию: `try_default` при неудаче молча берёт любое другое устройство (#53).
-fn open_output() -> Result<Output, rodio::StreamError> {
+fn open_output() -> Result<Output, rodio::CpalError> {
     use rodio::cpal::traits::HostTrait;
     #[cfg(windows)]
     if let Some(out) = open_surround() {
         return Ok(out);
     }
-    let dev = rodio::cpal::default_host().default_output_device().ok_or(rodio::StreamError::NoDevice)?;
+    let dev = rodio::cpal::default_host().default_output_device().ok_or(rodio::CpalErrorKind::DeviceNotAvailable)?;
     Output::open(&dev)
 }
 
@@ -140,7 +140,7 @@ impl Engine {
     pub(super) fn source(&mut self, src: Decoded, fade_in: Duration) -> impl rodio::Source<Item = f32> + Send + 'static {
         self.fade_out = Arc::default();
         self.stall = (0.0, Instant::now());
-        let rate = self.audio.as_ref().map_or_else(|| src.sample_rate(), |(out, _)| out.sample_rate());
+        let rate = self.audio.as_ref().map_or_else(|| src.sample_rate().get(), |(out, _)| out.sample_rate());
         let eq = Eq::new(src, self.eq.clone());
         let ahead = if cfg!(target_os = "android") {
             let (source, clock) = Ahead::playback(eq, rate);
