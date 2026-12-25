@@ -10,6 +10,32 @@ public final class MusicActivity extends NativeActivity {
     private static native void route(String target);
     private static native void rescan();
 
+    private static final int PICK_APK = 10;
+    private static final int PICK_PATCH = 11;
+
+    public void pickUpdate(boolean patch) {
+        runOnUiThread(() -> {
+            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*");
+            try {
+                startActivityForResult(picker, patch ? PICK_PATCH : PICK_APK);
+            } catch (android.content.ActivityNotFoundException e) {
+                UpdateProvider.message(this, "Нет приложения для выбора файла");
+            }
+        });
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if ((request == PICK_APK || request == PICK_PATCH) && result == RESULT_OK && data != null) {
+            Uri uri = data.getData();
+            if (uri != null && "content".equals(uri.getScheme())) {
+                UpdateProvider.prepare(this, uri, request == PICK_PATCH);
+            }
+        }
+    }
+
     public void findMusic() {
         runOnUiThread(() -> {
             String permission = android.os.Build.VERSION.SDK_INT >= 33

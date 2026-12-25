@@ -185,6 +185,13 @@ pub fn saved_audio(folder: &str) -> Option<String> {
     }).flatten()
 }
 
+pub fn pick_update(patch: bool) {
+    with_env(|env, activity| {
+        env.call_method(activity, "pickUpdate", "(Z)V", &[JValue::Bool(patch.into())])?;
+        Ok(())
+    });
+}
+
 pub fn find_music() {
     with_env(|env, activity| {
         env.call_method(activity, "findMusic", "()V", &[])?;

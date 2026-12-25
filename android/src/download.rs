@@ -1,6 +1,7 @@
 //! Выбор качества и отображение очереди. Активная задача живёт независимо от окна.
 
 mod catalog;
+pub use catalog::local_key;
 mod queue;
 pub use queue::{cancel, login, on_like, safe_id};
 use queue::{busy, enqueue, Request};
@@ -27,12 +28,18 @@ fn show_progress(ui: &App) {
     pages.set_likes_status(progress.text.into());
 }
 
-fn refresh_catalog() {
+fn update_checks(ui: &App) {
+    let now = ui.global::<crate::Now>();
+    now.set_catalog_revision(now.get_catalog_revision().wrapping_add(1));
+}
+
+pub fn refresh_catalog() {
     crate::Session::spawn(move |session| {
         let count = catalog::refresh();
         session.post(move || {
             if let Some(ui) = ui_weak().and_then(|weak| weak.upgrade()) {
                 ui.global::<Prof>().set_local_status(format!("Файлов на устройстве · {count}").into());
+                update_checks(&ui);
             }
         });
     });
@@ -50,6 +57,7 @@ fn progress_changed(finished: bool) {
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = weak.upgrade() {
             show_progress(&ui);
+            update_checks(&ui);
             if finished && !queue::busy() { refresh_catalog(); }
         }
     });
@@ -65,6 +73,7 @@ fn persist(ui: &App) {
 
 pub fn bind(ui: &App) {
     let _ = yamusic_core::player::LOCAL_AUDIO.set(catalog::open);
+    ui.global::<crate::Now>().on_saved(|key, _| catalog::contains(key.as_str()));
     refresh_catalog();
     let (quality, auto) = crate::settings::downloads();
     let p = ui.global::<Prof>();

@@ -57,6 +57,7 @@ export struct WheelCard {
 
 /// Строка списка: трек, плейлист.
 export struct Row {
+    local-key: string,
     title: string,
     subtitle: string,
     cover: image,
@@ -85,6 +86,11 @@ export global Now {
     in property <Icons> icons;
     in property <bool> has-track;
     in property <string> track-id;
+    in property <string> audio-format;
+    in property <string> local-key;
+    in property <int> catalog-revision;
+    pure callback saved(string, int) -> bool;
+    out property <bool> downloaded: root.has-track && root.saved(root.local-key, root.catalog-revision);
     in property <string> source: "Моя волна";
     in property <string> title;
     in property <string> version;
@@ -252,7 +258,7 @@ export component TrackRow inherits Rectangle {
         x: Now.artwork ? 92px : 28px;
         y: 12.8px;
         width: max(0px, root.width - self.x - 24px);
-        text: root.item.title;
+        text: (Now.saved(root.item.local-key, Now.catalog-revision) ? "✓  " : "") + root.item.title;
         color: root.fg;
         font-size: 17px;
         font-weight: 500;
@@ -341,7 +347,8 @@ export component Sheet inherits Rectangle {
 export component MiniPlayer inherits Rectangle {
     in property <bool> immersive;
     property <color> ink: root.immersive ? #fff : T.fg;
-    property <length> text-left: Now.artwork ? 64px : 16px;
+    property <bool> show-cover: Now.artwork && root.width >= 250px;
+    property <length> text-left: root.show-cover ? 64px : 16px;
     callback open();
     height: 60px;
     border-radius: 18px;
@@ -371,14 +378,14 @@ export component MiniPlayer inherits Rectangle {
                 y: 8px;
                 width: 44px;
                 height: 44px;
-                visible: Now.artwork;
+                visible: root.show-cover;
                 source: Now.cover;
             }
             Text {
                 x: root.text-left;
                 y: 10px;
                 width: parent.width - root.text-left;
-                text: Now.title;
+                text: (Now.downloaded ? "✓  " : "") + Now.title;
                 color: root.ink;
                 font-size: 16px;
                 font-weight: 600;

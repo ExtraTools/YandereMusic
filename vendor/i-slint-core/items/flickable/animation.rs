@@ -132,16 +132,21 @@ impl FlickAnimation {
         carry_momentum: AutoBool,
     ) -> f32 {
         let cm = match carry_momentum {
-            #[cfg(target_os = "ios")]
-            AutoBool::Auto => true,
-            // On Android this momentum carry does not exist
-            #[cfg(not(target_os = "ios"))]
-            AutoBool::Auto => false,
+            AutoBool::Auto => cfg!(any(target_os = "ios", target_os = "android")),
             AutoBool::On => true,
             AutoBool::Off => false,
         };
         let same_direction = new_estimated_velocity.signum() == current_velocity.signum();
-        if cm && same_direction { current_velocity } else { 0. }
+        if !cm || !same_direction {
+            return 0.;
+        }
+        // A deliberate slow drag should also slow down a fast Android fling.
+        if cfg!(target_os = "android") {
+            let limit = new_estimated_velocity.abs().min(4000.);
+            current_velocity.clamp(-limit, limit)
+        } else {
+            current_velocity
+        }
     }
 
     /// Whether to bounce or not depending on the bounce variable

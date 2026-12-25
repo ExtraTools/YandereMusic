@@ -196,6 +196,7 @@ pub fn track_changed(track: Option<&Track>) {
             return;
         };
         now.set_has_track(true);
+        now.set_local_key(crate::download::local_key(t).into());
         now.set_title(t.title.clone().into());
         now.set_version(t.version.clone().into());
         now.set_artists(t.artists.clone().into());
@@ -442,7 +443,7 @@ impl State {
         let Some(ui) = self.ui.upgrade() else { return };
         let rows: Vec<Row> = list
             .iter()
-            .map(|p| Row { title: p.title.clone().into(), subtitle: tracks_word(p.track_count).into(), cover: Image::default(), explicit: false })
+            .map(|p| Row { title: p.title.clone().into(), subtitle: tracks_word(p.track_count).into(), ..Default::default() })
             .collect();
         let model = Rc::new(VecModel::from(rows));
         let px = (80.0 * ui.window().scale_factor()).round() as u32;
@@ -478,7 +479,13 @@ impl State {
 
 /// Строка трека для списков; обложку дозагружает тот, кто строит модель.
 pub fn track_row(t: &Track) -> Row {
-    Row { title: t.title.clone().into(), subtitle: t.artists.clone().into(), cover: Image::default(), explicit: t.explicit }
+    Row {
+        title: t.title.clone().into(),
+        subtitle: t.artists.clone().into(),
+        local_key: crate::download::local_key(t).into(),
+        cover: Image::default(),
+        explicit: t.explicit,
+    }
 }
 
 /// Фото исполнителя тает книзу, к плашке трека, как у оригинала.

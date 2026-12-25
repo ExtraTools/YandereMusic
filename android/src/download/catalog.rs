@@ -10,9 +10,13 @@ const ROOTS: [&str; 2] = ["YandexMusic", "Яндекс Музыка"];
 struct Index {
     generation: u64,
     current: Option<Arc<Catalog>>,
+    // Галочки новых файлов видны ещё до завершения большой очереди.
+    pending: HashSet<String>,
 }
 
-static INDEX: Mutex<Index> = Mutex::new(Index { generation: 0, current: None });
+static INDEX: std::sync::LazyLock<Mutex<Index>> = std::sync::LazyLock::new(|| {
+    Mutex::new(Index { generation: 0, current: None, pending: HashSet::new() })
+});
 
 #[derive(Default)]
 struct Catalog {
@@ -36,6 +40,34 @@ fn files(dir: &Path, base: &Path, paths: &mut HashSet<PathBuf>) {
             if let Ok(relative) = path.strip_prefix(base) { paths.insert(relative.into()); }
         }
     }
+}
+
+fn legacy_stems(t: &Track) -> [String; 3] {
+    [track_file_stem(t, Naming::Plain), track_file_stem(t, Naming::Numbered),
+     file_name_max(&format!("{} — {}", t.artists, t.title), 120)]
+}
+
+// Имена файлов и safe_id исключают табуляцию. Для разных версий нужен точный ID.
+pub fn local_key(t: &Track) -> String {
+    let mut key = safe_id(&t.id);
+    if t.version.is_empty() {
+        for stem in legacy_stems(t) {
+            key.push('\t');
+            key.push_str(&stem.to_lowercase());
+        }
+    }
+    key
+}
+
+// Проверка видимых строк читает только готовый снимок без обращений к MediaStore.
+pub fn contains(key: &str) -> bool {
+    let index = INDEX.lock().unwrap();
+    let mut keys = key.split('\t');
+    let id = keys.next().unwrap_or_default();
+    if index.pending.contains(id) { return true; }
+    let Some(catalog) = &index.current else { return false };
+    catalog.by_id.contains_key(id)
+        || keys.any(|stem| catalog.legacy.contains_key(stem))
 }
 
 impl Catalog {
@@ -90,8 +122,7 @@ impl Catalog {
         // Старые копии проверяем после всех точных, даже если индекс устарел.
         if t.version.is_empty() {
             let exact = paths.len();
-            for stem in [track_file_stem(t, Naming::Plain), track_file_stem(t, Naming::Numbered),
-                         file_name_max(&format!("{} — {}", t.artists, t.title), 120)] {
+            for stem in legacy_stems(t) {
                 if let Some(matches) = self.legacy.get(&stem.to_lowercase()) {
                     paths.extend_from_slice(matches);
                 }
@@ -108,7 +139,7 @@ impl Catalog {
 fn snapshot(force: bool) -> Arc<Catalog> {
     let generation = {
         let mut index = INDEX.lock().unwrap();
-        if !force {
+        if !force && index.pending.is_empty() {
             if let Some(current) = &index.current {
                 return Arc::clone(current);
             }
@@ -121,6 +152,7 @@ fn snapshot(force: bool) -> Arc<Catalog> {
     if index.generation != generation {
         return index.current.clone().unwrap_or(catalog);
     }
+    index.pending.clear();
     let previous = index.current.replace(Arc::clone(&catalog));
     drop(index);
     drop(previous);
@@ -143,12 +175,10 @@ pub(super) fn old_likes(profile: &str) -> HashSet<String> {
         .collect()
 }
 
-pub fn invalidate() {
+pub fn saved(t: &Track) {
     let mut index = INDEX.lock().unwrap();
     index.generation = index.generation.wrapping_add(1);
-    let previous = index.current.take();
-    drop(index);
-    drop(previous);
+    index.pending.insert(safe_id(&t.id));
 }
 
 pub fn open(t: &Track) -> Box<dyn Iterator<Item = (std::fs::File, String)>> {

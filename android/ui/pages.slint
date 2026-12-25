@@ -20,6 +20,7 @@ export struct PCard {
 }
 
 export struct PRow {
+    local-key: string,
     id: string,
     title: string,
     subtitle: string,
@@ -292,6 +293,13 @@ component TrackLine inherits Rectangle {
         height: 22px;
         spacing: 4px;
         alignment: start;
+        if Now.saved(root.item.local-key, Now.catalog-revision): Image {
+            y: 2px;
+            width: 18px;
+            height: 18px;
+            source: Now.icons.check;
+            colorize: T.mark;
+        }
         Text {
             text: root.item.title;
             color: T.fg;

@@ -303,7 +303,7 @@ fn run(req: &Request, quality: usize, generation: u64, stop: &AtomicBool) -> (us
             match result {
                 Ok(()) => {
                     library.record(dir, t, req.naming);
-                    super::catalog::invalidate();
+                    super::catalog::saved(t);
                     saved += 1;
                     failed_in_row = 0;
                 }

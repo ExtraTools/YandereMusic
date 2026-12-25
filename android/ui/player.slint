@@ -260,6 +260,13 @@ export component Player inherits Rectangle {
                     height: 30px;
                     alignment: start;
                     spacing: 6px;
+                    if Now.downloaded: Image {
+                        y: 6px;
+                        width: 18px;
+                        height: 18px;
+                        source: Now.icons.check;
+                        colorize: T.accent;
+                    }
                     Text {
                         text: Now.version == "" ? Now.title : Now.title + " (" + Now.version + ")";
                         color: #fff;
@@ -760,6 +767,7 @@ export component Player inherits Rectangle {
             content-width: self.width;
             content-height: (Now.queue.length + 1) * 84.5px + 60px;
             Rectangle {
+                y: 0;
                 height: 76px;
                 background: #ffffff14;
                 Cover {
@@ -774,7 +782,7 @@ export component Player inherits Rectangle {
                     x: Now.artwork ? 80px : 16px;
                     y: 18.9px;
                     width: queue.width - self.x - 16px;
-                    text: Now.title;
+                    text: (Now.downloaded ? "✓  " : "") + Now.title;
                     color: #fff;
                     font-size: 17px;
                     font-weight: 500;
@@ -805,7 +813,7 @@ export component Player inherits Rectangle {
                     x: Now.artwork ? 80px : 16px;
                     y: 18.9px;
                     width: queue.width - self.x - 16px;
-                    text: row.title;
+                    text: (Now.saved(row.local-key, Now.catalog-revision) ? "✓  " : "") + row.title;
                     color: #fff;
                     font-size: 17px;
                     font-weight: 500;
@@ -831,6 +839,11 @@ export component Player inherits Rectangle {
     }
 
     // Шапка остаётся на месте, лента едет под ней.
+    if flick.content-y < -4px || root.queue-open: Rectangle {
+        y: 0;
+        height: root.header-y + 52px;
+        background: #17171bf5;
+    }
     IconButton {
         x: 0;
         y: root.header-y;
@@ -845,13 +858,26 @@ export component Player inherits Rectangle {
         }
     }
     Text {
-        y: root.header-y + 15px;
-        width: root.width;
+        x: 52px;
+        y: root.header-y + (Now.audio-format == "" ? 15px : 5px);
+        width: root.width - 152px;
         text: Now.source;
+        overflow: elide;
         color: #ffffffe6;
         font-size: 14px;
         font-weight: 500;
         horizontal-alignment: center;
+    }
+    if Now.audio-format != "": Text {
+        x: 52px;
+        y: root.header-y + 25px;
+        width: root.width - 152px;
+        text: Now.audio-format;
+        color: T.accent;
+        font-size: 13px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        overflow: elide;
     }
     // Название альбома или плейлиста в шапке открывает его.
     TouchArea {

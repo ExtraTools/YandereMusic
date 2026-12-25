@@ -53,6 +53,39 @@ fn apply_saving(ui: &App, config: &yamusic_core::config::Config) {
     }
 }
 
+fn check_update() {
+    use yamusic_core::update::{check_android, AppInfo};
+    let Some(ui) = crate::ui_weak().and_then(|w| w.upgrade()) else { return };
+    let p = ui.global::<Prof>();
+    if p.get_checking_update() { return; }
+    p.set_checking_update(true);
+    p.set_update_status("Проверяем обновления…".into());
+    p.set_apk_url("".into());
+    p.set_patch_url("".into());
+    crate::Session::spawn(|session| {
+        let app = AppInfo {
+            name: "YandereMusic",
+            version: env!("ANDROID_VERSION_NAME"),
+            repository: env!("CARGO_PKG_REPOSITORY"),
+        };
+        let result = check_android(app, env!("ANDROID_VERSION_CODE").parse().unwrap());
+        session.post(move || {
+            let Some(ui) = crate::ui_weak().and_then(|w| w.upgrade()) else { return };
+            let p = ui.global::<Prof>();
+            p.set_checking_update(false);
+            match result {
+                Ok(Some(release)) => {
+                    p.set_update_status(format!("Доступна версия {}", release.version).into());
+                    p.set_apk_url(release.apk.unwrap_or_default().into());
+                    p.set_patch_url(release.patch.unwrap_or_default().into());
+                }
+                Ok(None) => p.set_update_status("Установлена актуальная версия".into()),
+                Err(_) => p.set_update_status("Не удалось проверить обновления".into()),
+            }
+        });
+    });
+}
+
 /// Настройки из config.json в интерфейс и плеер, кнопки экранов настроек.
 pub fn bind(ui: &App, player: &Player) {
     let c = settings::load();
@@ -170,6 +203,8 @@ pub fn bind(ui: &App, player: &Player) {
         settings::save(c);
     });
 
+    p.on_check_update(check_update);
+    p.on_pick_update(sys::pick_update);
     p.on_link(|id| {
         let url = match id.as_str() {
             "plus" => "https://plus.yandex.ru/my".to_string(),
@@ -179,8 +214,9 @@ pub fn bind(ui: &App, player: &Player) {
             "terms" => "https://yandex.ru/legal/music_mobile_agreement/".into(),
             "privacy" => "https://yandex.ru/legal/confidential/".into(),
             "recommendations" => "https://music.yandex.ru/legal/recommendations/ru/#music".into(),
-            // Закрытый репозиторий доступен только в браузере владельца после входа.
+            path if path.starts_with(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/download/")) => path.to_string(),
             "update" => concat!(env!("CARGO_PKG_REPOSITORY"), "/releases").into(),
+            "latest" => concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest").into(),
             _ => return,
         };
         if !url.is_empty() {
@@ -231,6 +267,7 @@ pub fn clear(ui: &App) {
     API.with(|a| *a.borrow_mut() = None);
     let p = ui.global::<Prof>();
     p.set_screen(0);
+    p.set_checking_update(false);
     p.set_less_ai(false);
     api::LESS_AI.store(false, Relaxed);
     p.set_name("".into());

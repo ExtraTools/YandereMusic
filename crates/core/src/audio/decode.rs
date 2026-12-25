@@ -120,6 +120,25 @@ impl Decoded {
         Ok(d)
     }
 
+    /// Для локальных файлов расширение может обозначать контейнер, а не кодек.
+    pub(crate) fn quality(&self, fallback: &str, bytes: Option<u64>) -> String {
+        use symphonia::core::codecs::{CODEC_TYPE_AAC, CODEC_TYPE_FLAC, CODEC_TYPE_MP3};
+        let codec = match self.decoder.codec_params().codec {
+            CODEC_TYPE_FLAC => "FLAC",
+            CODEC_TYPE_MP3 => "MP3",
+            CODEC_TYPE_AAC => "AAC",
+            _ => return fallback.to_owned(),
+        };
+        if codec == "FLAC" {
+            return format!("FLAC · {} кГц", self.spec.rate as f32 / 1000.);
+        }
+        if let Some((size, duration)) = bytes.zip(self.total).filter(|(_, d)| !d.is_zero()) {
+            let kbps = size as f64 * 8. / duration.as_secs_f64() / 1000.;
+            return format!("{codec} ≈{kbps:.0} кбит/с");
+        }
+        codec.to_owned()
+    }
+
     pub(crate) fn is_mp3(&self) -> bool {
         self.decoder.codec_params().codec == symphonia::core::codecs::CODEC_TYPE_MP3
     }

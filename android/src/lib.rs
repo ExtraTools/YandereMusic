@@ -166,6 +166,10 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
         PollEvent::Main(MainEvent::Start | MainEvent::Resume { .. }) => {
             if !VISIBLE.swap(true, Ordering::AcqRel) {
                 if let Some(p) = PLAYER.get() { p.send(Cmd::Visible(true)); }
+                // При возврате из файлового менеджера музыка могла измениться.
+                if ui_weak().and_then(|weak| weak.upgrade()).is_some_and(|ui| ui.get_logged_in()) {
+                    download::refresh_catalog();
+                }
             }
             request_refresh();
         }
@@ -579,6 +583,10 @@ fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wa
     now.set_track_id(s.track.as_ref().map(|t| t.id.as_str()).unwrap_or("").into());
     now.set_playing(s.playing || (s.loading && !s.paused));
     now.set_loading(s.loading || s.buffering);
+    let format = s.format.strip_prefix("Локально · ").unwrap_or(&s.format);
+    if now.get_audio_format().as_str() != format {
+        now.set_audio_format(format.into());
+    }
     if s.playing || (s.loading && !s.paused && s.track.is_some()) {
         ui.set_started(true);
         warn_no_plus(s);

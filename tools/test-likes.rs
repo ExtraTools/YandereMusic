@@ -178,6 +178,8 @@ fn playback_uses_id_then_legacy_and_checks_deleted_files() {
     assert!(run(&["Ночь"]).is_empty());
     let live = Track { id: "live42".into(), version: "Live".into(), ..track("Ночь") };
     assert!(catalog::open(&live).next().is_none());
+    assert!(catalog::contains(&catalog::local_key(&track("Ночь"))));
+    assert!(!catalog::contains(&catalog::local_key(&live)));
     let request = queue::Request::new(Arc::new(Api), "Likes".into(), Naming::Plain, vec![live.clone()], true);
     queue::enqueue(request, 0);
     assert_eq!(finish(), ["live42"]);
@@ -185,6 +187,9 @@ fn playback_uses_id_then_legacy_and_checks_deleted_files() {
     assert!(catalog::open(&live).next().is_some());
     std::fs::remove_file(file).unwrap();
     assert!(catalog::open(&track("Ночь")).next().is_none());
+    catalog::refresh();
+    assert!(catalog::contains(&catalog::local_key(&live)));
+    assert!(!catalog::contains(&catalog::local_key(&track("Ночь"))));
 }
 
 #[test]
@@ -352,7 +357,9 @@ fn playback_uses_snapshot_during_rescan() {
     let worker = std::thread::spawn(catalog::refresh);
     wait_for(|| SCAN_STARTED.load(Ordering::Acquire));
     assert!(catalog::open(&track("Весна")).next().is_some());
-    catalog::invalidate();
+    catalog::saved(&track("Лето"));
+    assert!(catalog::contains(&catalog::local_key(&track("Весна"))));
+    assert!(catalog::contains(&catalog::local_key(&track("Лето"))));
     RELEASE.store(true, Ordering::Release);
     worker.join().unwrap();
     // Отменённый снимок не должен затереть запрос на обновление.

@@ -471,6 +471,13 @@ export component App inherits EdgeSwipeGuard {
                     animate x { duration: plate-swipe.swiping ? 0ms : 200ms; }
                     alignment: center;
                     spacing: 6px;
+                    if Now.downloaded: Image {
+                        y: 19px;
+                        width: 18px;
+                        height: 18px;
+                        source: Now.icons.check;
+                        colorize: T.accent;
+                    }
                     Text {
                         text: Now.title != "" ? Now.title : Now.status;
                         color: #fff;

@@ -1,4 +1,4 @@
-//! Проверка выпусков через GitHub для десктопа. Android открывает страницу в браузере по запросу.
+//! Проверка выпусков через GitHub для десктопа и Android.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -80,8 +80,7 @@ pub fn next_check() -> Duration {
     POLL.max(Duration::from_secs(RETRY_AT.load(Ordering::Relaxed).saturating_sub(unix_now())))
 }
 
-/// Последний релиз, если он новее запущенной версии.
-pub fn check(app: AppInfo<'_>) -> Result<Option<Release>, String> {
+fn latest(app: AppInfo<'_>) -> Result<serde_json::Value, String> {
     // Пока лимит не сброшен, GitHub всё равно ответит 403: запрос не тратим.
     let at = RETRY_AT.load(Ordering::Relaxed);
     if at > unix_now() {
@@ -100,7 +99,44 @@ pub fn check(app: AppInfo<'_>) -> Result<Option<Release>, String> {
         }
         return Err(format!("GitHub: HTTP {}", resp.status()));
     }
-    let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+    resp.json().map_err(|e| e.to_string())
+}
+
+#[derive(Debug)]
+pub struct AndroidRelease {
+    pub version: String,
+    pub apk: Option<String>,
+    pub patch: Option<String>,
+}
+
+pub fn check_android(app: AppInfo<'_>, installed: u32) -> Result<Option<AndroidRelease>, String> {
+    android_release(app, installed, &latest(app)?)
+}
+
+fn android_release(app: AppInfo<'_>, installed: u32, data: &serde_json::Value) -> Result<Option<AndroidRelease>, String> {
+    let tag = data["tag_name"].as_str().ok_or("Нет тега выпуска")?;
+    let (version, number) = tag.strip_prefix('v').and_then(|s| s.split_once("-build"))
+        .ok_or("Неизвестный формат выпуска")?;
+    let build = number.parse::<u32>().map_err(|_| "Неизвестный номер сборки")?;
+    if build <= installed { return Ok(None); }
+    if !version.split('.').all(|n| n.parse::<u32>().is_ok()) { return Err("Неизвестная версия".into()); }
+    let assets = data["assets"].as_array().ok_or("Нет списка файлов")?;
+    // Строим ссылки только на файлы этого репозитория с известными именами.
+    let url = |name: String| {
+        assets.iter().any(|a| a["name"] == name).then(|| format!("{}/releases/download/{tag}/{name}", app.repository))
+    };
+    let apk = url(format!("Music-{version}-build{build}-arm64.apk"));
+    let patch = if build == installed + 1 {
+        url(format!("Music-{}-to-{version}-arm64.ympatch", app.version))
+    } else {
+        None
+    };
+    Ok(Some(AndroidRelease { version: version.into(), apk, patch }))
+}
+
+/// Последний релиз, если он новее запущенной версии.
+pub fn check(app: AppInfo<'_>) -> Result<Option<Release>, String> {
+    let v = latest(app)?;
     let tag = v.get("tag_name").and_then(|t| t.as_str()).ok_or("в релизе нет версии")?;
     let (Some(latest), Some(current)) = (parse_version(tag), parse_version(app.version)) else {
         return Err(format!("непонятная версия {tag}"));
@@ -139,6 +175,25 @@ pub fn check(app: AppInfo<'_>) -> Result<Option<Release>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_patch_requires_the_previous_build_and_matching_file() {
+        let mut app = AppInfo { name: "Music", version: "1.3", repository: "https://github.com/ExtraTools/YandereMusic" };
+        let data = serde_json::json!({
+            "tag_name": "v1.4-build5",
+            "assets": [
+                {"name": "Music-1.4-build5-arm64.apk"},
+                {"name": "Music-1.3-to-1.4-arm64.ympatch"}
+            ]
+        });
+        let update = android_release(app, 4, &data).unwrap().unwrap();
+        assert!(update.patch.unwrap().ends_with("/v1.4-build5/Music-1.3-to-1.4-arm64.ympatch"));
+        let skipped = android_release(app, 3, &data).unwrap().unwrap();
+        assert!(skipped.apk.is_some() && skipped.patch.is_none());
+        assert!(android_release(app, 5, &data).unwrap().is_none());
+        app.version = "1.2";
+        assert!(android_release(app, 4, &data).unwrap().unwrap().patch.is_none());
+    }
 
     #[test]
     fn versions() {

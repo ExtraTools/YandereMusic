@@ -145,6 +145,13 @@ impl Engine {
 
     pub(super) fn play_loaded(&mut self, (buf, src, format): Audio) {
         let Some(t) = self.q.current.clone() else { return };
+        let format = if let Some(file_type) = format.strip_prefix("Локально · ") {
+            format!("Локально · {}", src.quality(file_type, buf.length()))
+        } else if matches!(format.as_str(), "FLAC" | "MP3" | "AAC") {
+            src.quality(&format, buf.length())
+        } else {
+            format
+        };
         let paused = self.paused;
         if !paused || self.audio.is_some() {
             if !self.ensure_audio() {

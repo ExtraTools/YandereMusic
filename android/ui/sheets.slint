@@ -83,7 +83,7 @@ export component TrackSheet inherits Sheet {
         x: Now.artwork ? 108px : T.gutter;
         y: 55px;
         width: parent.width - self.x - T.gutter;
-        text: Pages.menu-track.title;
+        text: (Now.saved(Pages.menu-track.local-key, Now.catalog-revision) ? "✓  " : "") + Pages.menu-track.title;
         color: T.fg;
         font-size: 22px;
         font-weight: 700;
@@ -128,7 +128,7 @@ export component TrackSheet inherits Sheet {
                 colorize: #fff;
             }
             Text {
-                text: Pages.menu-track.title;
+                text: (Now.saved(Pages.menu-track.local-key, Now.catalog-revision) ? "✓  " : "") + Pages.menu-track.title;
                 color: #fff;
                 font-family: "YS Music Headline";
                 font-weight: 700;
@@ -416,7 +416,7 @@ export component MenuSheet inherits Sheet {
         x: Now.artwork ? 108px : T.gutter;
         y: 55px;
         width: parent.width - self.x - T.gutter;
-        text: Now.title;
+        text: (Now.downloaded ? "✓  " : "") + Now.title;
         color: T.fg;
         font-size: 22px;
         font-weight: 700;
@@ -485,7 +485,7 @@ export component MenuSheet inherits Sheet {
                 colorize: #fff;
             }
             Text {
-                text: Now.title;
+                text: (Now.downloaded ? "✓  " : "") + Now.title;
                 color: #fff;
                 font-family: "YS Music Headline";
                 font-weight: 700;

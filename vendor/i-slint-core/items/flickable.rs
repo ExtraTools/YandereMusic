@@ -71,7 +71,8 @@ const WHEEL_SCROLL_DURATION: Duration = Duration::from_millis(180);
 const VELOCITY_TRACKER_SAMPLES: usize = 20;
 /// How long a pause between two tracked move samples is still considered part of the same
 /// flick
-const MOMENTUM_RETAIN_TIMEOUT: Duration = Duration::from_millis(100);
+const MOMENTUM_RETAIN_TIMEOUT: Duration =
+    Duration::from_millis(if cfg!(target_os = "android") { 250 } else { 100 });
 
 // https://github.com/androidx/androidx/blob/6c35dc9bdc74b5521a03319c5d98dc4dcfc3a4f9/compose/animation/animation-core/src/commonMain/kotlin/androidx/compose/animation/core/VectorizedAnimationSpec.kt#L801
 // https://github.com/androidx/androidx/blob/6c35dc9bdc74b5521a03319c5d98dc4dcfc3a4f9/compose/animation/animation-core/src/commonMain/kotlin/androidx/compose/animation/core/AnimationSpec.kt#L144-L145

@@ -3,7 +3,7 @@
 import { Icons, Now, Sheet, Toggle, QualityOption, AudioQualityList, T } from "common.slint";
 
 export global Prof {
-    // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер.
+    // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления.
     in-out property <int> screen;
     in-out property <bool> about-open;
     in-out property <bool> logout-open;
@@ -32,6 +32,12 @@ export global Prof {
     in property <string> queue-status;
     in property <bool> queue-active;
     callback find-music();
+    callback pick-update(bool);
+    callback check-update();
+    in property <bool> checking-update;
+    in property <string> update-status;
+    in property <string> apk-url;
+    in property <string> patch-url;
     callback cancel-download();
     in-out property <bool> saving;
     in-out property <bool> allow-art;
@@ -687,6 +693,12 @@ component SettingsPage inherits Screen {
         Section { text: "О приложении и помощь"; }
         SetRow {
             icons: root.icons;
+            title: "Обновить";
+            text: "Полный APK или патч";
+            clicked => { Prof.screen = 5; }
+        }
+        SetRow {
+            icons: root.icons;
             title: "О приложении";
             text: "Музыка " + Prof.version;
             clicked => { Prof.about-open = true; }
@@ -696,6 +708,106 @@ component SettingsPage inherits Screen {
             title: "Справка";
             kind: 2;
             clicked => { Prof.link("help"); }
+        }
+    }
+}
+
+component UpdateButton inherits Rectangle {
+    in property <string> title;
+    in property <bool> primary;
+    callback clicked();
+    height: 52px;
+    border-radius: 26px;
+    background: root.primary ? (tap.pressed ? T.accent-down : T.accent)
+        : (tap.pressed ? T.pressed : T.card);
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        text: root.title;
+        color: root.primary ? #141414 : T.fg;
+        font-size: 16px;
+        font-weight: 700;
+    }
+    tap := TouchArea { clicked => { root.clicked(); } }
+}
+
+component UpdatePage inherits Screen {
+    title: "Обновление";
+    back => { Prof.back(); }
+    property <bool> patch;
+    property <string> download-url: root.patch ? Prof.patch-url : Prof.apk-url;
+    init => { Prof.check-update(); }
+    content-height: col.preferred-height;
+    col := VerticalLayout {
+        padding: T.gutter;
+        spacing: 12px;
+        alignment: start;
+        Rectangle {
+            height: 108px;
+            border-radius: 24px;
+            background: @linear-gradient(120deg, #18181c 20%, #433a12 100%);
+            Image {
+                x: 20px;
+                width: 44px;
+                height: 44px;
+                source: Now.icons.tab-wave;
+                colorize: T.accent;
+            }
+            Text {
+                x: 80px;
+                y: 25px;
+                text: "Установлено";
+                color: #cacaca;
+                font-size: 14px;
+            }
+            Text {
+                x: 80px;
+                y: 50px;
+                width: parent.width - 88px;
+                text: Prof.version;
+                color: #fff;
+                font-size: min(21px, root.width / 16);
+                font-weight: 700;
+            }
+        }
+        Text {
+            text: Prof.update-status;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            font-size: 15px;
+            color: T.secondary;
+        }
+        QualityOption {
+            title: "Полный APK";
+            text: "Можно перейти сразу на последнюю версию";
+            checked: !root.patch;
+            clicked => { root.patch = false; }
+        }
+        QualityOption {
+            title: "Патч";
+            text: "Только на следующую сборку. Обычно меньше по размеру";
+            checked: root.patch;
+            clicked => { root.patch = true; }
+        }
+        Text {
+            text: root.patch ? "Скачай файл .ympatch для своей сборки в GitHub Releases. Затем выбери его здесь."
+                : "Скачай APK из последнего релиза на GitHub. Затем выбери его здесь.";
+            wrap: word-wrap;
+            font-size: 15px;
+            color: T.secondary;
+        }
+        UpdateButton {
+            title: root.download-url == "" ? "Выпуски на GitHub" : (root.patch ? "Скачать патч" : "Скачать APK");
+            primary: true;
+            clicked => {
+                if root.download-url != "" { Prof.link(root.download-url); }
+                else { Prof.link(root.patch ? "update" : "latest"); }
+            }
+        }
+        UpdateButton {
+            title: root.patch ? "Выбрать патч" : "Выбрать APK";
+            clicked => { Prof.pick-update(root.patch); }
         }
     }
 }
@@ -788,6 +900,9 @@ export component ProfileScreens inherits Rectangle {
     if Prof.screen == 3: QualityPage {
         bottom: root.bottom;
     }
+    if Prof.screen == 5: UpdatePage {
+        bottom: root.bottom;
+    }
     if Prof.screen == 4: EqPage {
         icons: root.icons;
         bottom: root.bottom;
@@ -855,14 +970,14 @@ export component AboutPage inherits Rectangle {
             }
             Rectangle { height: 8px; }
             Text {
-                text: "Что нового в 1.3";
+                text: "Что нового в 1.4";
                 color: T.fg;
                 font-size: T.heading;
                 font-family: T.display-font;
                 font-weight: 700;
             }
             Text {
-                text: "• У вкладок появились подписи, у мини-плеера — полоса прогресса.\n• Качество звука в плеере и настройках выбирается одинаково.\n• Если страница не загрузилась, запрос можно повторить.";
+                text: "• В настройках можно выбрать APK или патч.\n• Над обложкой виден формат звука, рядом со скачанными треками — галочка.\n• Повторный свайп ускоряет прокрутку.";
                 color: T.fg;
                 font-size: 15px;
                 wrap: word-wrap;

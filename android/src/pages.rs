@@ -490,6 +490,7 @@ impl St {
             }
             return;
         };
+        let refreshing = e.data.is_some();
         match res {
             Ok(d) => {
                 self.cache.insert(key, &d);
@@ -498,18 +499,22 @@ impl St {
             }
             Err(err) => {
                 log(format!("страница {key:?}: {err}"));
-                if e.data.is_none() {
-                    e.error = "Не удалось загрузить страницу".into();
-                }
+                if refreshing { return; }
+                e.error = "Не удалось загрузить страницу".into();
             }
         }
         if self.stack.last().is_some_and(|e| e.id == id) {
-            self.show();
+            // Во время обновления кэша пользователь уже мог прокрутить список.
+            self.render_page(!refreshing);
         }
     }
 
     /// Показать верх стека: собрать модели и докачать картинки.
     fn show(&mut self) {
+        self.render_page(true);
+    }
+
+    fn render_page(&mut self, restore_scroll: bool) {
         let Some(ui) = self.ui.upgrade() else { return };
         let pages = ui.global::<Pages>();
         let is_root = self.stack.len() == 1 && self.tab != 0;
@@ -543,7 +548,7 @@ impl St {
             error: e.error.clone().into(),
             blocks: ModelRc::from(e.blocks.clone()),
         });
-        pages.set_scroll(e.scroll);
+        if restore_scroll { pages.set_scroll(e.scroll); }
         pages.set_shown(true);
         self.sync_here(&self.player.state());
     }
@@ -1154,6 +1159,7 @@ fn pcard(c: &LCard, icons: &Icons) -> PCard {
 
 fn prow(t: &Track, pos: Option<&String>, best: bool) -> PRow {
     PRow {
+        local_key: crate::download::local_key(t).into(),
         id: t.id.clone().into(),
         title: if t.version.is_empty() { t.title.clone() } else { format!("{} {}", t.title, t.version) }.into(),
         subtitle: if t.artists.is_empty() { t.album_title.clone() } else { t.artists.clone() }.into(),
