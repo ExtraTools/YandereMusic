@@ -176,6 +176,9 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
             request_refresh();
         }
         PollEvent::Main(MainEvent::Stop | MainEvent::Destroy) => {
+            if matches!(event, PollEvent::Main(MainEvent::Destroy)) && sys::changing_configuration() {
+                pages::recreation::retain();
+            }
             if VISIBLE.swap(false, Ordering::AcqRel) {
                 if let Some(p) = PLAYER.get() { p.send(Cmd::Visible(false)); }
             }
@@ -230,6 +233,7 @@ fn run() -> Result<(), slint::PlatformError> {
     // Чтение конфигурации и первая миграция ключей не задерживают первый кадр.
     ui.set_login_hint("Открываем приложение…".into());
     let weak = ui.as_weak();
+    let navigation = pages::recreation::take();
     std::thread::spawn(move || {
         let cfg = settings::load();
         let staged = sys::cache_base().join("updates").read_dir()
@@ -242,10 +246,15 @@ fn run() -> Result<(), slint::PlatformError> {
             api::QUALITY.store(cfg.quality, Ordering::Relaxed);
             ui.global::<Now>().set_quality(quality_index(cfg.quality));
             if let Some(token) = cfg.token {
-                if player.state().status == Status::LoggedOut {
+                let state = player.state();
+                if state.status == Status::LoggedOut {
                     player.send(Cmd::Login(token.clone()));
                 }
                 logged_in(&ui, &token, player);
+                if let Some(navigation) = navigation {
+                    let link = LINK_TARGET.lock().map_or(true, |pending| pending.is_some());
+                    navigation.restore(&ui, &state, link);
+                }
                 ui.invoke_refresh();
             } else {
                 start_login(&ui, player.clone());

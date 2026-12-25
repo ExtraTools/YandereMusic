@@ -50,6 +50,13 @@ pub fn cache_base() -> PathBuf {
     files.parent().map(|p| p.join("cache")).unwrap_or(files)
 }
 
+/// Android уже решил заменить окно, например после смены системных ресурсов.
+pub fn changing_configuration() -> bool {
+    with_env(|env, activity| {
+        env.call_method(activity, jni_str!("isChangingConfigurations"), jni_sig!("()Z"), &[])?.z()
+    }).unwrap_or(false)
+}
+
 /// Частота, на которой микширует выход телефона (`PROPERTY_OUTPUT_SAMPLE_RATE`).
 /// На большинстве аппаратов это 48 кГц, не 44,1.
 pub fn output_sample_rate() -> Option<u32> {

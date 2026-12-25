@@ -1,6 +1,8 @@
 //! Светлые страницы: стек живёт в UI-потоке, данные качаются в фоне.
 
-use crate::{now, sys, App, Icons, PBlock, PCard, PPage, PRow, Pages, IMAGES};
+pub(crate) mod recreation;
+
+use crate::{now, sys, App, Icons, PBlock, PCard, PPage, PRow, Pages, ScrollPosition, IMAGES};
 use chrono::{Datelike, NaiveDate};
 use serde_json::Value;
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
@@ -211,7 +213,7 @@ struct Entry {
     key: Key,
     data: Option<PageData>,
     error: String,
-    scroll: f32,
+    scroll: ScrollPosition,
     blocks: Rc<VecModel<PBlock>>,
     parts: Vec<Part>,
     loaded: Vec<usize>,
@@ -477,7 +479,7 @@ impl St {
     fn open(&mut self, key: Key) {
         let Some(ui) = self.ui.upgrade() else { return };
         if let Some(top) = self.stack.last_mut() {
-            top.scroll = ui.global::<Pages>().get_scroll();
+            top.scroll = ui.global::<Pages>().invoke_remember_scroll();
             // Модели и картинки закрытой страницы соберутся заново при возврате.
             top.blocks = Rc::new(VecModel::default());
             top.parts.clear();
@@ -498,7 +500,7 @@ impl St {
             }
         }
         let hit = cached.is_some();
-        self.stack.push(Entry { id, key: key.clone(), data: cached, error: String::new(), scroll: 0.0, blocks: Rc::new(VecModel::default()), parts: Vec::new(), loaded: Vec::new() });
+        self.stack.push(Entry { id, key: key.clone(), data: cached, error: String::new(), scroll: Default::default(), blocks: Rc::new(VecModel::default()), parts: Vec::new(), loaded: Vec::new() });
         self.show();
         if hit
             && !matches!(key, Key::Collection | Key::Likes | Key::LikedArtists | Key::Dislikes | Key::Playlists | Key::Albums | Key::Shelf | Key::NewEpisodes | Key::History)
@@ -612,7 +614,9 @@ impl St {
             error: e.error.clone().into(),
             blocks: ModelRc::from(e.blocks.clone()),
         });
-        if restore_scroll { pages.set_scroll(e.scroll); }
+        if restore_scroll {
+            pages.invoke_restore_scroll(std::mem::take(&mut e.scroll));
+        }
         pages.set_shown(true);
         self.sync_here(&self.player.state());
     }
@@ -1185,7 +1189,7 @@ fn search_edited(text: String, delay: Duration) {
         let id = entry.id;
         entry.error.clear();
         entry.data = None;
-        entry.scroll = 0.0;
+        entry.scroll = Default::default();
         let text = text.trim().to_string();
         if text.is_empty() {
             s.search_timer.stop();
@@ -1198,30 +1202,31 @@ fn search_edited(text: String, delay: Duration) {
         }
         s.show();
         let api = s.api.clone();
-        let run = move || {
-            let (api, text) = (api.clone(), text.clone());
-            crate::Session::spawn(move |session| {
-                let res = fetch(&api, "", &Key::Results(text));
-                session.post(move || {
-                    with(|s| {
-                        let Some(e) = s.stack.iter_mut().find(|e| e.id == id) else { return };
-                        match res {
-                            Ok(d) => e.data = Some(d),
-                            Err(_) => e.error = "Не удалось выполнить поиск".into(),
-                        }
-                        if s.top().is_some_and(|e| e.id == id) {
-                            s.show();
-                        }
-                    });
-                });
-            });
-        };
+        let run = move || fetch_search(api.clone(), id, text.clone());
         if delay.is_zero() {
             s.search_timer.stop();
             run();
         } else {
             s.search_timer.start(slint::TimerMode::SingleShot, delay, run);
         }
+    });
+}
+
+fn fetch_search(api: Arc<Api>, id: u64, text: String) {
+    crate::Session::spawn(move |session| {
+        let res = fetch(&api, "", &Key::Results(text));
+        session.post(move || {
+            with(|s| {
+                let Some(e) = s.stack.iter_mut().find(|e| e.id == id) else { return };
+                match res {
+                    Ok(d) => e.data = Some(d),
+                    Err(_) => e.error = "Не удалось выполнить поиск".into(),
+                }
+                if s.top().is_some_and(|e| e.id == id) {
+                    s.show();
+                }
+            });
+        });
     });
 }
 

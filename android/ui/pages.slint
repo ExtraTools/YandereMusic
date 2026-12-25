@@ -62,6 +62,9 @@ export struct PPage {
     blocks: [PBlock],
 }
 
+// Позиция внутри первого видимого блока не зависит от высоты заголовка.
+export struct ScrollPosition { block: int, offset: length }
+
 export global Pages {
     in property <bool> saving-likes;
     in property <string> likes-status;
@@ -71,6 +74,27 @@ export global Pages {
     // Играет трек с этой страницы.
     in property <bool> here;
     in-out property <length> scroll;
+    in-out property <int> first-block;
+    in-out property <length> first-base;
+    in-out property <ScrollPosition> pending-scroll: { block: -1, offset: 0px };
+
+    public function remember-scroll() -> ScrollPosition {
+        if self.pending-scroll.block >= 0 { return self.pending-scroll; }
+        if self.scroll >= 0px { return { block: 0, offset: 0px }; }
+        if self.first-block > 0 && self.first-base + self.scroll <= 0px {
+            return { block: self.first-block, offset: self.first-base + self.scroll };
+        }
+        return { block: 0, offset: self.scroll };
+    }
+
+    public function restore-scroll(pos: ScrollPosition) {
+        self.first-block = 0;
+        self.first-base = 0px;
+        self.scroll = 0px;
+        self.pending-scroll = (pos.block > 0 || pos.offset < 0px) && pos.block < self.page.blocks.length
+            ? pos : { block: -1, offset: 0px };
+    }
+
     in-out property <string> query;
     callback card(int, int);
     callback track(int, int);
@@ -1766,6 +1790,14 @@ export component PageView inherits Rectangle {
     property <length> bar-h: 56px;
     TouchArea { }
 
+    // У ListView координата content-y зависит от средней высоты видимых блоков.
+    // Сначала показываем нужный блок, затем один раз уточняем смещение после раскладки.
+    if Pages.pending-scroll.block >= 0: Rectangle {
+        width: 0px;
+        height: 0px;
+        init => { list.ensure-row-visible(Pages.pending-scroll.block, ScrollBehavior.instant); }
+    }
+
     list := ListView {
         y: root.page.overlay ? 0 : root.bar-y + root.bar-h;
         height: root.height - self.y;
@@ -1773,6 +1805,27 @@ export component PageView inherits Rectangle {
         mouse-drag-pan-enabled: true;
         for b[i] in root.page.blocks: Rectangle {
             height: blk.height + (i == root.page.blocks.length - 1 ? root.bottom : 0);
+            property <length> top: self.y + list.content-y;
+            property <length> first: self.top <= 0px && self.top + self.height > 0px ? self.y : -1px;
+            changed first => {
+                if self.first >= 0px {
+                    Pages.first-block = i;
+                    Pages.first-base = self.y;
+                }
+            }
+            Timer {
+                interval: 1ms;
+                running: Pages.pending-scroll.block == i;
+                triggered => {
+                    if Pages.pending-scroll.block == i {
+                        Pages.first-block = i;
+                        Pages.first-base = parent.y;
+                        list.content-y = max(1px - parent.height, Pages.pending-scroll.offset) - parent.y;
+                        Pages.pending-scroll = { block: -1, offset: 0px };
+                    }
+                }
+            }
+
             blk := BlockView {
                 x: (parent.width - self.width) / 2;
                 y: 0;
