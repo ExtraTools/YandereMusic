@@ -57,7 +57,9 @@ find android/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 APK="$OUT/yamusic-rs-$ABI.apk"
 # Подпись v1 apksigner при minSdk 26 пропускает, а установщики некоторых оболочек без неё пишут «нет сертификата».
 SIGN="--v1-signing-enabled true"
-if [ -n "${ANDROID_KEYSTORE:-}" ]; then
+if [ -n "${ANDROID_SIGNING_DIR:-}" ]; then
+  "$BT/apksigner" sign $SIGN --ks "$ANDROID_SIGNING_DIR/music.p12" --ks-pass "file:$ANDROID_SIGNING_DIR/release.pass" --ks-key-alias music --out "$APK" "$OUT/aligned.apk"
+elif [ -n "${ANDROID_KEYSTORE:-}" ]; then
   : "${ANDROID_KEYSTORE_PASSWORD:?Не указан пароль ключа}" "${ANDROID_KEY_ALIAS:?Не указан псевдоним ключа}"
   KS="$OUT/release.keystore"
   printf '%s' "$ANDROID_KEYSTORE" | base64 -d > "$KS"
@@ -70,7 +72,12 @@ else
     -dname 'CN=Debug' -keyalg RSA -keysize 2048 -validity 30 >/dev/null
   "$BT/apksigner" sign $SIGN --ks "$KS" --ks-pass pass:android --out "$APK" "$OUT/aligned.apk"
 fi
-"$BT/apksigner" verify --verbose --print-certs "$APK"
+"$BT/apksigner" verify --verbose --print-certs "$APK" | tee "$OUT/verification.txt"
+if [ -n "${ANDROID_SIGNING_DIR:-}${ANDROID_KEYSTORE:-}" ]; then
+  expected=8736ea4d41f198b7db9f74451fdf1c47a88da6e86cb6d7ab86ffdc577741c053
+  grep -Fxq "Signer #1 certificate SHA-256 digest: $expected" "$OUT/verification.txt" ||
+    { echo "Подпись не совпадает с сертификатом выпуска 1.2"; exit 1; }
+fi
 "$BT/zipalign" -c -P 16 4 "$APK"
 "$BT/aapt" dump badging "$APK" | grep -E '^(package:|application-label:|sdkVersion:|targetSdkVersion:|native-code:)'
 for lib in "$STAGE"/lib/"$ABI"/*.so; do

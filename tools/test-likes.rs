@@ -18,6 +18,8 @@ use names::Naming;
 static ORDER: AtomicUsize = AtomicUsize::new(0);
 static REQUESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static STORE: AtomicUsize = AtomicUsize::new(0);
+static SCAN_PAUSED: AtomicBool = AtomicBool::new(false);
+static SCAN_STARTED: AtomicBool = AtomicBool::new(false);
 static HOLD: AtomicBool = AtomicBool::new(false);
 static RELEASE: AtomicBool = AtomicBool::new(false);
 
@@ -60,6 +62,10 @@ mod sys {
     pub fn open_audio(_: &Path) -> Option<std::fs::File> { None }
     pub fn storage_permission() -> bool { true }
     pub fn saved_audio(_: &str) -> Option<String> {
+        if SCAN_PAUSED.swap(false, Ordering::AcqRel) {
+            SCAN_STARTED.store(true, Ordering::Release);
+            wait_for(|| RELEASE.load(Ordering::Acquire));
+        }
         (STORE.load(Ordering::Acquire) == 4).then(|| "Артист - Только в медиатеке.flac\nz3/Артист - Одно имя.mp3\nАртист — Старый путь.aac\n".into())
     }
     pub fn config_base() -> PathBuf { "files".into() }
@@ -317,4 +323,39 @@ fn storage_cancel_disk_full_and_no_overwrite() {
     STORE.store(1, Ordering::Release);
     assert_eq!(run(&["normal"]), ["normal"]);
     assert_eq!(std::fs::read(dir.join("Артист - normal.mp3")).unwrap(), b"normal");
+}
+
+#[test]
+fn deleted_indexed_file_falls_back_without_rescan() {
+    reset();
+    assert_eq!(run(&["Заря"]), ["Заря"]);
+    let legacy = Path::new("Music/Яндекс Музыка/Lossless");
+    std::fs::create_dir_all(legacy).unwrap();
+    std::fs::write(legacy.join("Артист — Заря.flac"), b"legacy").unwrap();
+    catalog::refresh();
+    let formats = || catalog::open(&track("Заря")).map(|(_, f)| f).collect::<Vec<_>>();
+    assert_eq!(formats(), ["Локально · MP3", "Локально · FLAC"]);
+    std::fs::remove_file("Music/YandexMusic/Likes/Lossless/Артист - Заря.mp3").unwrap();
+    assert_eq!(formats(), ["Локально · FLAC"]);
+    let remix = Track { version: "Remix".into(), ..track("Заря") };
+    assert!(catalog::open(&remix).next().is_none());
+}
+
+#[test]
+fn playback_uses_snapshot_during_rescan() {
+    reset();
+    let dir = Path::new("Music/Яндекс Музыка");
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("Артист — Весна.mp3"), b"song").unwrap();
+    catalog::refresh();
+    SCAN_PAUSED.store(true, Ordering::Release);
+    let worker = std::thread::spawn(catalog::refresh);
+    wait_for(|| SCAN_STARTED.load(Ordering::Acquire));
+    assert!(catalog::open(&track("Весна")).next().is_some());
+    catalog::invalidate();
+    RELEASE.store(true, Ordering::Release);
+    worker.join().unwrap();
+    // Отменённый снимок не должен затереть запрос на обновление.
+    std::fs::write(dir.join("Артист — Лето.mp3"), b"song").unwrap();
+    assert!(catalog::open(&track("Лето")).next().is_some());
 }

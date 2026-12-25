@@ -2,12 +2,17 @@
 use super::{queue::{safe_id, PROFILES}, sys};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use yamusic_core::api::Track;
 use yamusic_core::data::save::{file_name_max, track_file_stem, Naming};
 
 const ROOTS: [&str; 2] = ["YandexMusic", "Яндекс Музыка"];
-static INDEX: Mutex<Option<Catalog>> = Mutex::new(None);
+struct Index {
+    generation: u64,
+    current: Option<Arc<Catalog>>,
+}
+
+static INDEX: Mutex<Index> = Mutex::new(Index { generation: 0, current: None });
 
 #[derive(Default)]
 struct Catalog {
@@ -80,26 +85,50 @@ impl Catalog {
     fn candidates(&self, t: &Track) -> Vec<PathBuf> {
         let mut paths = self.by_id.get(&safe_id(&t.id)).cloned().unwrap_or_default();
         // В старых именах отсутствует версия. Для ремиксов и live нужен точный ID.
-        if paths.is_empty() && t.version.is_empty() {
+        let rank = |path: &PathBuf| (priority(path), path.extension().is_none_or(|ext| ext != "flac"), path.clone());
+        paths.sort_by_cached_key(rank);
+        // Старые копии проверяем после всех точных, даже если индекс устарел.
+        if t.version.is_empty() {
+            let exact = paths.len();
             for stem in [track_file_stem(t, Naming::Plain), track_file_stem(t, Naming::Numbered),
                          file_name_max(&format!("{} — {}", t.artists, t.title), 120)] {
                 if let Some(matches) = self.legacy.get(&stem.to_lowercase()) {
                     paths.extend_from_slice(matches);
                 }
             }
+            paths[exact..].sort_by_cached_key(rank);
         }
-        paths.sort_by_key(|path| (priority(path), path.extension().is_none_or(|ext| ext != "flac")));
         paths.dedup();
         paths
     }
 }
 
+// Пока MediaStore и файловая система заняты, плеер читает предыдущий снимок.
+// Новая загрузка или более свежий запрос отменяют публикацию старого снимка.
+fn snapshot(force: bool) -> Arc<Catalog> {
+    let generation = {
+        let mut index = INDEX.lock().unwrap();
+        if !force {
+            if let Some(current) = &index.current {
+                return Arc::clone(current);
+            }
+        }
+        index.generation = index.generation.wrapping_add(1);
+        index.generation
+    };
+    let catalog = Arc::new(Catalog::scan(&ROOTS));
+    let mut index = INDEX.lock().unwrap();
+    if index.generation != generation {
+        return index.current.clone().unwrap_or(catalog);
+    }
+    let previous = index.current.replace(Arc::clone(&catalog));
+    drop(index);
+    drop(previous);
+    catalog
+}
+
 pub fn refresh() -> usize {
-    let mut slot = INDEX.lock().unwrap();
-    let catalog = Catalog::scan(&ROOTS);
-    let count = catalog.count;
-    *slot = Some(catalog);
-    count
+    snapshot(true).count
 }
 
 /// В старых папках профиль иногда отсутствует. Для «Мне нравится» учитываем
@@ -115,11 +144,15 @@ pub(super) fn old_likes(profile: &str) -> HashSet<String> {
 }
 
 pub fn invalidate() {
-    *INDEX.lock().unwrap() = None;
+    let mut index = INDEX.lock().unwrap();
+    index.generation = index.generation.wrapping_add(1);
+    let previous = index.current.take();
+    drop(index);
+    drop(previous);
 }
 
 pub fn open(t: &Track) -> Box<dyn Iterator<Item = (std::fs::File, String)>> {
-    let paths = INDEX.lock().unwrap().get_or_insert_with(|| Catalog::scan(&ROOTS)).candidates(t);
+    let paths = snapshot(false).candidates(t);
     Box::new(paths.into_iter().filter_map(|path| {
         let file = sys::music_dir().and_then(|base| std::fs::File::open(base.join(&path)).ok())
             .or_else(|| sys::open_audio(&path));
