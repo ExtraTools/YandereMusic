@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Проверьте версии инструментов по [инструкции](https://github.com/ExtraTools/YandereMusic/blob/main/README-LIKES.md#сборка). Не присылайте ключи и пароли.
+        Проверьте версии инструментов по [инструкции](https://github.com/ExtraTools/YandereMusic/blob/main/docs/ANDROID.md#сборка). Не присылайте ключи и пароли.
 
   - type: input
     id: os

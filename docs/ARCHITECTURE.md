@@ -79,7 +79,7 @@ update.rs       проверка релизов на GitHub
 
 В основе поведения лежат [открытые настройки Яндекс Музыки](https://yandex.ru/support/music/ru/listening-and-settings/app-settings), [рекомендации Android по работе с временными файлами](https://developer.android.com/training/data-storage/app-specific), [кэшированию медиаданных](https://developer.android.com/media/media3/exoplayer/network-stacks) и [отрисовке кадров](https://developer.android.com/topic/performance/issues/render). Внутренний алгоритм оригинального клиента публично не описан. Здесь используется собственная реализация на Rust без подключения Media3.
 
-У Android и корневого проекта отдельные lock-файлы. Вендорные изменения перечислены в [vendor/README.md](../vendor/README.md). [Порядок сборки и проверок](../README-LIKES.md#сборка).
+У Android и корневого проекта отдельные lock-файлы. Вендорные изменения перечислены в [vendor/README.md](../vendor/README.md). [Порядок сборки и проверок](ANDROID.md#сборка).
 
 ## Десктоп: `src`
 

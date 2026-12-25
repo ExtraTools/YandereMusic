@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="196" viewBox="0 0 1000 196" role="img" aria-labelledby="title">
+  <title id="title">YandereMusic</title>
+  <defs>
+    <clipPath id="frame"><rect width="1000" height="196" rx="28"/></clipPath>
+    <radialGradient id="rose">
+      <stop stop-color="#ff3960"/><stop offset="1" stop-color="#ec1859" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sun">
+      <stop stop-color="#ffcd1b"/><stop offset=".45" stop-color="#ff7d11" stop-opacity=".85"/><stop offset="1" stop-color="#f43830" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="iris">
+      <stop stop-color="#9444ff"/><stop offset="1" stop-color="#7623f4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="fade">
+      <stop stop-color="#0c0b10"/><stop offset=".46" stop-color="#0c0b10"/><stop offset=".78" stop-color="#0c0b10" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="wave">
+      <stop stop-color="#fff" stop-opacity="0"/><stop offset=".29" stop-color="#ffe9f9"/>
+      <stop offset=".69" stop-color="#fff485"/><stop offset="1" stop-color="#fff" stop-opacity=".2"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1000" height="196" fill="#100919"/>
+    <ellipse cx="728" cy="142" rx="312" ry="206" fill="url(#rose)"/>
+    <ellipse cx="851" cy="46" rx="196" ry="176" fill="url(#sun)"/>
+    <ellipse cx="930" cy="207" rx="258" ry="156" fill="url(#iris)"/>
+    <rect width="1000" height="196" fill="url(#fade)"/>
+    <g fill="none" stroke="url(#wave)" stroke-width="2">
+      <path d="M518 98 C610 98 625 202 722 109 S865 -15 1018 93" opacity=".26"/>
+      <path d="M518 98 C625 98 687 15 768 92 S935 200 1020 87" opacity=".26"/>
+      <path d="M518 98 C610 98 665 138 740 85 S845 149 1010 98" opacity=".42"/>
+    </g>
+    <path d="M558 97v2 M572 96v4 M586 95v6 M600 97v2 M614 94v8 M628 91v14 M642 95v6 M656 89v18 M670 83v30 M684 70v56 M698 81v34 M712 89v18 M726 76v44 M740 57v82 M754 37v122 M768 65v66 M782 78v40 M796 47v102 M810 26v144 M824 51v94 M838 67v62 M852 83v30 M866 74v48 M880 58v80 M894 71v54 M908 83v30 M922 92v12 M936 88v20 M950 93v10 M964 96v4 M978 94v8 M992 97v2" stroke="url(#wave)" stroke-width="7" stroke-linecap="round"/>
+    <circle cx="92" cy="98" r="52" fill="#ffeb00"/>
+    <path d="M66 93v10 M79 80v36 M92 72v52 M105 85v26 M118 94v8" stroke="#101014" stroke-width="8" stroke-linecap="round"/>
+    <text x="166" y="120" font-family="Arial, Liberation Sans, sans-serif" font-weight="700" font-size="64" letter-spacing="-3.2" fill="#fff">Yandere<tspan fill="#ffeb00">Music</tspan></text>
+  </g>
+</svg>

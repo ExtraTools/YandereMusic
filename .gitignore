@@ -1,6 +1,6 @@
 target/
 
-# Local configuration and signing material
+# Локальные настройки, пакеты и данные подписи
 .env
 .env.*
 *.jks
@@ -13,4 +13,4 @@ target/
 local.properties
 *.idsig
 *.apk
-!releases/*.apk
+*.ympatch

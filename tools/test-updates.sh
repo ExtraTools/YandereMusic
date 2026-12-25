@@ -1,9 +1,38 @@
 #!/bin/bash
-# Проверяем все выпущенные патчи на локальных APK. Скрипту не нужен ключ подписи.
+# APK и патчи лежат в ветке releases. Проверке не нужны сеть и ключ подписи.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 d=$(mktemp -d)
 trap 'rm -rf -- "$d"' EXIT
+# В обычном клоне берём архив из удалённой ветки, не меняя рабочее дерево.
+# Для проверки до публикации можно передать путь к локальному архиву.
+if (( $# > 1 )); then echo "Использование: $0 [папка архива]" >&2; exit 2; fi
+archive=${1:-}
+if [[ -z "$archive" ]]; then
+    ref=refs/remotes/origin/releases
+    if ! git rev-parse --verify -q "$ref^{commit}" >/dev/null; then
+        ref=refs/heads/releases
+        if ! git rev-parse --verify -q "$ref^{commit}" >/dev/null; then
+            echo "Нужна ветка releases. Выполни git fetch origin releases:refs/remotes/origin/releases или укажи папку архива." >&2
+            exit 1
+        fi
+    fi
+    archive="$d/archive"
+    mkdir "$archive"
+    git archive "$ref" apk patches SHA256SUMS | tar -xf - -C "$archive"
+fi
+shopt -s nullglob
+patches=("$archive"/patches/Music-*-to-*-arm64.ympatch)
+(( ${#patches[@]} > 0 )) || { echo "В архиве нет патчей" >&2; exit 1; }
+(
+    cd "$archive"
+    # Исходники и JAR для эталонной проверки не нужны. Сверяем каждый входной файл.
+    awk '$2 ~ /^(apk|patches)\// {print}' SHA256SUMS | sha256sum --strict --check
+    for file in apk/*.apk patches/*.ympatch; do
+        awk -v file="$file" '$2 == file {n++} END {exit n != 1}' SHA256SUMS ||
+            { echo "Нужна ровно одна контрольная сумма для $file" >&2; exit 1; }
+    done
+)
 j=android/java/app/local/yamusicrs/likes
 mkdir "$d/classes" "$d/tests"
 javac --release 17 -encoding UTF-8 -d "$d/classes" "$j/UpdatePatch.java" tools/ApplyPatch.java
@@ -15,21 +44,20 @@ run_test() {
 }
 run_test TestMusicLinks
 run_test TestUpdateDownload
-(cd releases && sha256sum --check SHA256SUMS)
 # Имя версии может содержать два или три компонента. Номер сборки
 # проверяем отдельно, в том числе при переходе с 1.7 на 1.7.1.
 version='[0-9]+[.][0-9]+([.][0-9]+)?'
-for patch in releases/Music-*-to-*-arm64.ympatch; do
-    pair=${patch#releases/Music-}
+for patch in "${patches[@]}"; do
+    pair=${patch##*/Music-}
     pair=${pair%-arm64.ympatch}
     [[ "$pair" =~ ^${version}-to-${version}$ ]]
-    from=(releases/Music-"${pair%%-to-*}"-build*-arm64.apk)
+    from=("$archive"/apk/Music-"${pair%%-to-*}"-build*-arm64.apk)
     [[ ${#from[@]} == 1 && -f "${from[0]}" ]]
     [[ "${from[0]}" =~ -build([1-9][0-9]*)-arm64[.]apk$ ]]
     installed=${BASH_REMATCH[1]}
-    to="releases/Music-${pair#*-to-}-build$((installed + 1))-arm64.apk"
+    to="$archive/apk/Music-${pair#*-to-}-build$((installed + 1))-arm64.apk"
     [[ -f "$to" ]] || { echo "Не найден целевой APK $to" >&2; exit 1; }
-    hash=$(awk -v apk="${to##*/}" '$2 == apk {print $1}' releases/SHA256SUMS)
+    hash=$(awk -v apk="apk/${to##*/}" '$2 == apk {print $1}' "$archive/SHA256SUMS")
     echo "Проверка $patch"
     run_test TestUpdatePatch "${from[0]}" "$installed" "$patch" "$to"
     output="$d/from-$installed.apk"
