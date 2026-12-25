@@ -1,7 +1,7 @@
 //! Плеер в шторке уведомлений и на экране блокировки. Саму шторку ведёт MediaService.java.
 
 use yamusic_core::config::log;
-use yamusic_core::player::{Cmd, Player};
+use yamusic_core::player::{Cmd, Player, Shared};
 use jni::objects::JClass;
 use jni::refs::Global;
 use jni::sys::{jint, jlong};
@@ -19,7 +19,8 @@ static CLASS: OnceLock<Global<JClass<'static>>> = OnceLock::new();
 
 /// Что сейчас показано в шторке.
 struct Shown {
-    id: String,
+    /// Пока волна подбирает следующий трек, в шторке доступна только пауза.
+    id: Option<String>,
     artwork: bool,
     track_generation: u64,
     playing: bool,
@@ -31,6 +32,11 @@ struct Shown {
 }
 
 impl Shown {
+    fn same_track(&self, s: &Shared) -> bool {
+        self.track_generation == s.track_generation
+            && self.id.as_deref() == s.track.as_ref().map(|t| t.id.as_str())
+    }
+
     fn position_now(&self) -> f32 {
         if self.playing {
             self.position + self.at.elapsed().as_secs_f32()
@@ -78,42 +84,56 @@ pub fn start(player: Player) {
         let mut generation = 0i64;
         while rx.recv().is_ok() {
             let s = player.state();
-            let Some(t) = s.track else {
+            let track = s.track.as_ref();
+            // Не останавливаем foreground-сервис между списком и ответом волны.
+            // При заблокированном экране Android может запретить повторный запуск.
+            if track.is_none() && (!s.loading || s.paused) {
                 if shown.take().is_some() {
                     latest.lock().unwrap().take();
+                    yamusic_core::diagnostics::event("Медиасессия", "Закрыта");
                     hide();
                 }
                 continue;
-            };
+            }
             let buffering = (s.loading || s.buffering) && !s.paused;
             let playing = s.playing && !buffering;
             if shown.is_none() && !s.playing && !buffering { continue; }
-            let liked = player.is_liked(&t.id);
-            let artwork = yamusic_core::data::images::artwork();
-            let same_track = shown.as_ref().is_some_and(|w| {
-                w.id == t.id && w.artwork == artwork && w.track_generation == s.track_generation
-            });
+            let liked = track.is_some_and(|t| player.is_liked(&t.id));
+            let artwork = track.is_some() && yamusic_core::data::images::artwork();
+            let same_track = shown.as_ref().is_some_and(|w| w.artwork == artwork && w.same_track(&s));
+            let (title, artists, duration, position) = match track {
+                Some(t) => (t.title.as_str(), t.artists.as_str(), s.duration, s.position),
+                None => ("Моя волна", "", 0.0, 0.0),
+            };
             if same_track && shown.as_ref().is_some_and(|w| {
                 w.playing == playing && w.buffering == buffering && w.liked == liked
-                    && w.duration == s.duration && (w.position_now() - s.position).abs() < 2.0
+                    && w.duration == duration && (w.position_now() - position).abs() < 2.0
             }) {
                 continue;
             }
             if !same_track {
+                yamusic_core::diagnostics::event("Медиасессия", if track.is_some() { "Новый трек" } else { "Ожидание волны" });
                 generation = generation.wrapping_add(1);
             }
+            if shown.as_ref().is_none_or(|old| !same_track || old.buffering != buffering || old.playing != playing) {
+                yamusic_core::diagnostics::event("Звук", if buffering { "Буферизация" } else if playing { "Играет" } else { "Пауза" });
+            }
             let state = Shown {
-                id: t.id.clone(), artwork, track_generation: s.track_generation, playing, buffering, liked,
-                duration: s.duration, position: s.position, at: Instant::now(),
+                id: track.map(|t| t.id.clone()), artwork, track_generation: s.track_generation, playing,
+                buffering, liked, duration, position, at: Instant::now(),
             };
             // Уведомление и запуск foreground-сервиса не ждут HTTP и декодирования обложки.
-            if !update(&t.title, &t.artists, generation, &state) {
-                if s.playing || buffering { player.send(Cmd::Pause); }
+            if !update(title, artists, generation, &state) {
+                if (playing || buffering) && state.same_track(&player.state()) {
+                    player.send(Cmd::Pause);
+                }
                 continue;
             }
             if !same_track {
-                *latest.lock().unwrap() = t.cover_url(400).filter(|_| artwork).map(|url| (generation, url));
-                let _ = ask.try_send(());
+                let job = track.filter(|_| artwork).and_then(|t| t.cover_url(400)).map(|url| (generation, url));
+                let fetch = job.is_some();
+                *latest.lock().unwrap() = job;
+                if fetch { let _ = ask.try_send(()); }
             }
             shown = Some(state);
         }
@@ -161,7 +181,7 @@ fn update(title: &str, artists: &str, generation: i64, state: &Shown) -> bool {
         env.call_static_method(
             class,
             jni_str!("update"),
-            jni_sig!("(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;JJJZZZ)V"),
+            jni_sig!("(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;JJJZZZZ)V"),
             &[
                 JValue::Object(activity),
                 JValue::Object(&title),
@@ -172,6 +192,7 @@ fn update(title: &str, artists: &str, generation: i64, state: &Shown) -> bool {
                 JValue::Bool(state.playing),
                 JValue::Bool(state.buffering),
                 JValue::Bool(state.liked),
+                JValue::Bool(state.id.is_some()),
             ],
         )?;
         Ok(())
@@ -191,6 +212,7 @@ fn hide() {
 
 extern "system" fn on_action(_env: EnvUnowned, _class: JClass, code: jint) {
     let Some(p) = PLAYER.get() else { return };
+    yamusic_core::diagnostics::event("Медиасессия", "Команда Android");
     match code {
         0 => p.send(Cmd::Resume),
         1 => p.send(Cmd::Pause),

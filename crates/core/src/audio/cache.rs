@@ -307,6 +307,7 @@ impl Entry {
             let _ = file.set_modified(now);
         }
         item.used = now;
+        crate::diagnostics::event("Кэш", "Трек прочитан");
         Some(file)
     }
 
@@ -380,6 +381,7 @@ impl Pending {
         {
             return;
         }
+        crate::diagnostics::event("Кэш", "Трек записан");
         index.size += self.len;
         index.files.insert(
             entry.key.clone(),

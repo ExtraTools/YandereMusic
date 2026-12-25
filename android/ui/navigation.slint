@@ -1,0 +1,68 @@
+// Номер раздела совпадает с обработчиком tab в pages.rs. «Ещё» не сохраняется.
+import { Now, Sheet, T } from "common.slint";
+
+export global Nav {
+    in property <[int]> bar: [0, 1, 2, 3];
+    in property <[int]> extra;
+    in property <[bool]> enabled: [true, true, true, true, false, false, false, false, false, false];
+    in-out property <bool> open;
+    callback toggle(int);
+    callback reset();
+
+    public pure function icon(id: int) -> image {
+        if id < 0 { return Now.icons.more; }
+        return [Now.icons.tab-wave, Now.icons.tab-home, Now.icons.tab-concerts, Now.icons.tab-collection,
+            Now.icons.like, Now.icons.playlist, Now.icons.album, Now.icons.timer, Now.icons.listeners, Now.icons.dislike][id];
+    }
+    public pure function label(id: int) -> string {
+        if id < 0 { return "Ещё"; }
+        return ["Моя волна", "Обзор", "Концерты", "Коллекция", "Лайки", "Плейлисты",
+            "Альбомы", "История", "Артисты", "Дизлайки"][id];
+    }
+    public pure function title(id: int) -> string {
+        return id == 4 ? "Мне нравится" : id == 8 ? "Любимые исполнители" : root.label(id);
+    }
+    public pure function overflow-selected(id: int) -> bool {
+        return root.extra.length > 0 && root.enabled[id] && root.bar[0] != id
+            && root.bar[1] != id && root.bar[2] != id && root.bar[3] != id;
+    }
+}
+
+export component MoreTabs inherits Sheet {
+    in property <int> active;
+    callback choose(int);
+    open <=> Nav.open;
+    panel-height: 76px + Nav.extra.length * 56px;
+    Text {
+        x: 20px; y: 24px;
+        height: 36px;
+        text: "Ещё";
+        font-family: T.display-font;
+        font-size: 24px; font-weight: 800;
+        color: T.fg;
+    }
+    for id[i] in Nav.extra: Rectangle {
+        x: 8px; y: 62px + i * 56px;
+        height: 56px; width: parent.width - 16px;
+        border-radius: 16px;
+        background: tap.pressed ? T.pressed : id == root.active ? T.selected : transparent;
+        accessible-role: button;
+        accessible-label: Nav.title(id);
+        accessible-action-default => { root.choose(id); }
+        Image {
+            x: 14px; width: 24px; height: 24px;
+            colorize: id == root.active ? T.mark : T.fg;
+            source: Nav.icon(id);
+        }
+        Text {
+            x: 54px;
+            width: parent.width - 68px;
+            text: Nav.title(id);
+            color: T.fg;
+            font-size: 16px;
+            font-weight: id == root.active ? 700 : 500;
+            overflow: elide;
+        }
+        tap := TouchArea { clicked => { root.choose(id); } }
+    }
+}

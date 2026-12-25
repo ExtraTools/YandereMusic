@@ -4,6 +4,12 @@ pub mod api;
 pub mod audio;
 pub mod config;
 pub mod data;
+#[cfg(any(target_os = "android", test))]
+pub mod diagnostics;
+#[cfg(not(any(target_os = "android", test)))]
+pub mod diagnostics {
+    pub fn event(_: &'static str, _: &'static str) {}
+}
 pub mod fmt;
 pub mod player;
 pub mod update;

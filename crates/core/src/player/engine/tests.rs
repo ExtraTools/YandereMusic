@@ -400,6 +400,116 @@ fn pause_releases_the_playback_stream() {
 }
 
 #[test]
+fn back_to_wave_stops_likes_and_starts_the_new_track_without_resume() {
+    use crate::api::ynison::{Change, Event, Playing, Session, Update};
+    use crate::player::ListKind;
+    for paused in [false, true] {
+        let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+        let track = |id| crate::api::parse_track(&serde_json::json!({"id": id, "title": "test", "durationMs": 90000})).unwrap();
+        let source = Source::List { kind: ListKind::Likes, id: "3".into(), title: "Любимое".into() };
+        e.cmd(Cmd::PlayList { source, tracks: vec![track(1), track(2)], start: 0, after: After::Loop });
+        e.q.history.push(track(3));
+        e.q.repeat = Repeat::All;
+        let buf = Buf::from_bytes(include_bytes!("../../../tests/fixtures/silence.mp3"));
+        let audio = || (buf.clone(), Decoded::open(buf.reader()).unwrap(), "MP3".into());
+        e.current_buf = Some(buf.clone());
+        e.loaded = true;
+        e.paused = paused;
+        if paused {
+            e.held_pos = Some(42.0);
+        } else {
+            let (out, _mixer) = Output::for_test();
+            e.fading = Some(out.sink());
+            e.audio = Some((out, Sink::new().0));
+        }
+        e.sh().sleep_timer = Some(SleepTimer::AfterTrack("1".into()));
+        e.sh().format = "MP3".into();
+        let (session, updates, events) = Session::channel();
+        let old = Playing { track_ids: vec!["1".into()], paused: true, ..Playing::default() };
+        events.send(Event::Player(old, Change::Status)).unwrap();
+        e.ynison.session = Some(session);
+        let (bg, jobs) = mpsc::channel();
+        e.bg = bg;
+        e.api = Some(Api::new(""));
+        let (gen, batch, request) = (e.gen, e.wave.batch_gen, e.ynison.remote_request);
+        let key = PrefetchKey::current("2");
+        e.prefetching = Some(key.clone());
+        e.sync();
+        e.cmd(Cmd::BackToWave);
+        e.sync();
+        e.tick();
+        assert!(jobs.try_recv().is_ok() && e.wave.fetching);
+        assert!(matches!(updates.try_recv(), Ok((1, Update::Status(s))) if s.paused));
+        assert!(!e.loaded && !e.paused && e.held_pos.is_none() && e.current_buf.is_none());
+        assert!(e.audio.is_none() && e.fading.is_none());
+        assert!(e.q.current.is_none() && e.q.list.is_none() && e.q.history.is_empty());
+        {
+            let s = e.sh();
+            assert!(s.track.is_none() && s.upcoming.is_empty() && s.sleep_timer.is_none());
+            assert!(s.loading && !s.playing && !s.paused && s.format.is_empty());
+            assert_eq!((s.source.clone(), s.repeat, s.position, s.duration), (Source::Wave, Repeat::Off, 0.0, 0.0));
+            assert_ne!(s.track_generation, gen);
+        }
+        // Запоздалые ответы старой очереди не возвращают песню или паузу.
+        e.handle(Msg::Audio { gen, res: Err("старая ошибка".into()) });
+        e.handle(Msg::Batch { gen: batch, replace: true, res: Err("старый пакет".into()) });
+        e.handle(Msg::Prefetch { request: e.prefetch_request, key, res: Ok(audio()) });
+        e.handle(Msg::Remote { request, paused: true, res: Ok(None) });
+        e.handle(Msg::TransferOut { session: e.session, request });
+        assert!(e.sh().error.is_none() && e.prefetch.is_none() && e.wave.fetching && !e.paused);
+
+        // Пакет и аудио подаём локально, без запросов к сервису и звуковой карты.
+        e.api = None;
+        let wave = crate::api::Batch {
+            tracks: vec![track(4), track(5)], liked: vec![], seeds: vec![], batch_id: "new".into(), session: "new".into(),
+        };
+        e.handle(Msg::Batch { gen: e.wave.batch_gen, replace: true, res: Ok(wave) });
+        let (out, _mixer) = Output::for_test();
+        let sink = out.sink();
+        e.audio = Some((out, sink));
+        e.handle(Msg::Audio { gen: e.gen, res: Ok(audio()) });
+        e.sync();
+        assert!(e.sh().playing && !e.paused);
+        assert_eq!(e.sh().track.as_ref().unwrap().id, "4");
+        assert_eq!(e.sh().upcoming[0].id, "5");
+        assert!(matches!(updates.try_recv(), Ok((_, Update::Queue(q))) if q.tracks[0].id == "4" && !q.playback.paused));
+    }
+}
+
+#[test]
+fn back_to_wave_cancels_stale_retries_and_respects_pause_during_loading() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    let (bg, _jobs) = mpsc::channel();
+    e.bg = bg;
+    e.api = Some(Api::new(""));
+    e.sh().status = Status::Ready;
+    e.sh().sleep_timer = Some(SleepTimer::At(Instant::now() + Duration::from_secs(60)));
+    e.retry_audio = Some(Instant::now());
+    e.resume_at = Some(("7".into(), 13.0));
+    e.wave.retry_at = Some(Instant::now());
+    let (gen, request) = (e.gen, e.ynison.remote_request);
+    e.cmd(Cmd::BackToWave);
+    assert!(e.retry_audio.is_none() && e.wave.retry_at.is_none() && e.resume_at.is_none());
+    assert!(matches!(e.sh().sleep_timer, Some(SleepTimer::At(_))));
+    e.cmd(Cmd::Pause);
+    let previous = || Resume {
+        tracks: vec![crate::api::parse_track(&serde_json::json!({"id": 7, "title": "old"})).unwrap()],
+        source: Source::Wave, index: 0, position: 13.0, repeat: Repeat::Off, order: None,
+    };
+    e.handle(Msg::Resume(gen, Ok(Some(previous()))));
+    e.handle(Msg::Claimed { session: e.session, request, res: Ok(Some(previous())), done: Box::new(|r| assert!(r.is_err())) });
+    assert!(e.q.current.is_none() && e.paused);
+    e.handle(Msg::Batch { gen: e.wave.batch_gen, replace: true, res: Err("нет сети".into()) });
+    assert!(e.paused && !e.sh().loading && e.wave.retry_at.is_none());
+    e.cmd(Cmd::Resume);
+    assert!(e.wave.fetching && e.sh().loading);
+    e.handle(Msg::Batch { gen: e.wave.batch_gen, replace: false, res: Err("нет сети".into()) });
+    assert!(e.wave.retry_at.is_some());
+    e.cmd(Cmd::Pause);
+    assert!(!e.sh().loading && e.wave.retry_at.is_none());
+}
+
+#[test]
 fn wave_drops_list_repeat_and_keeps_track_repeat() {
     let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     engine.q.repeat = Repeat::All;
@@ -440,7 +550,7 @@ fn logout_discards_late_account_and_playback_events() {
     e.sh().status = Status::Connecting;
     e.paused = false;
     e.handle(Msg::Account(old, Err("нет доступа (HTTP 401)".into())));
-    e.handle(Msg::TransferOut(old));
+    e.handle(Msg::TransferOut { session: old, request: e.ynison.remote_request });
     e.uid = "old".into();
     e.handle(Msg::Likes(old, Ok(vec!["1".into()])));
     e.handle(Msg::Dislikes(old, Ok(vec!["2".into()])));

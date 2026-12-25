@@ -16,19 +16,25 @@ run_test() {
 run_test TestMusicLinks
 run_test TestUpdateDownload
 (cd releases && sha256sum --check SHA256SUMS)
+# Имя версии может содержать два или три компонента. Номер сборки
+# проверяем отдельно, в том числе при переходе с 1.7 на 1.7.1.
+version='[0-9]+[.][0-9]+([.][0-9]+)?'
 for patch in releases/Music-*-to-*-arm64.ympatch; do
-    [[ "$patch" =~ /Music-([0-9.]+)-to-([0-9.]+)-arm64.ympatch$ ]]
-    from=(releases/Music-"${BASH_REMATCH[1]}"-build*-arm64.apk)
-    to=(releases/Music-"${BASH_REMATCH[2]}"-build*-arm64.apk)
-    [[ ${#from[@]} == 1 && ${#to[@]} == 1 && -f "${from[0]}" && -f "${to[0]}" ]]
-    [[ "${from[0]}" =~ -build([0-9]+)-arm64.apk$ ]]
+    pair=${patch#releases/Music-}
+    pair=${pair%-arm64.ympatch}
+    [[ "$pair" =~ ^${version}-to-${version}$ ]]
+    from=(releases/Music-"${pair%%-to-*}"-build*-arm64.apk)
+    [[ ${#from[@]} == 1 && -f "${from[0]}" ]]
+    [[ "${from[0]}" =~ -build([1-9][0-9]*)-arm64[.]apk$ ]]
     installed=${BASH_REMATCH[1]}
-    hash=$(awk -v apk="$(basename "${to[0]}")" '$2 == apk {print $1}' releases/SHA256SUMS)
+    to="releases/Music-${pair#*-to-}-build$((installed + 1))-arm64.apk"
+    [[ -f "$to" ]] || { echo "Не найден целевой APK $to" >&2; exit 1; }
+    hash=$(awk -v apk="${to##*/}" '$2 == apk {print $1}' releases/SHA256SUMS)
     echo "Проверка $patch"
-    run_test TestUpdatePatch "${from[0]}" "$installed" "$patch" "${to[0]}"
+    run_test TestUpdatePatch "${from[0]}" "$installed" "$patch" "$to"
     output="$d/from-$installed.apk"
     java -jar "$d/ApplyPatch.jar" "${from[0]}" "$patch" "$hash" "$output"
-    cmp "${to[0]}" "$output"
+    cmp "$to" "$output"
     if java -jar "$d/ApplyPatch.jar" "${from[0]}" "$patch" "$hash" "$output" 2>/dev/null; then
         echo "Ошибка защиты от перезаписи" >&2
         exit 1

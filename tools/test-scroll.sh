@@ -21,4 +21,5 @@ cargo build --offline --locked --profile fast --bin music-scroll-test
 for size in "320 680" "390 842" "420 915"; do
   xvfb-run -a -s '-screen 0 1280x1280x24' "$CARGO_TARGET_DIR/fast/music-scroll-test" $size
   xvfb-run -a -s '-screen 0 1280x1280x24' "$CARGO_TARGET_DIR/fast/music-scroll-test" $size return
+  xvfb-run -a -s '-screen 0 1280x1280x24' "$CARGO_TARGET_DIR/fast/music-scroll-test" $size panel
 done

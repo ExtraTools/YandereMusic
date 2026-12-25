@@ -1,3 +1,4 @@
+import { Nav, MoreTabs } from "navigation.slint";
 // Фон «Моей волны» рисует OpenGL под прозрачным окном.
 
 import { Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Cover, MiniPlayer, T } from "common.slint";
@@ -6,7 +7,7 @@ import { MenuSheet, QualitySheet, DevicesSheet, TimerSheet, TrackSheet, PickShee
 import { Prof, ProfileScreens, AboutPage, LogoutSheet, SaveSheet } from "profile.slint";
 import { Pages, PageView, PCard, PRow, PBlock, PPage, ScrollPosition } from "pages.slint";
 
-export { Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Pages, PCard, PRow, PBlock, PPage, ScrollPosition, Prof, T }
+export { Nav, Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Pages, PCard, PRow, PBlock, PPage, ScrollPosition, Prof, T }
 
 component TabIcon inherits Rectangle {
     in property <image> icon;
@@ -14,20 +15,20 @@ component TabIcon inherits Rectangle {
     in property <color> tint;
     in property <bool> rail;
     in property <bool> selected;
-    // На телефоне ячейка шире иконки: четверть панели и все 64 dp (#324).
+    // Для касания доступна вся ячейка панели, включая подпись.
     in property <length> cell-width: 48px;
     in property <length> cell-height: 48px;
     callback clicked();
 
     width: root.rail ? 80px : root.cell-width;
-    height: root.rail ? 60px : root.cell-height;
+    height: root.rail ? min(60px, root.cell-height) : root.cell-height;
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
 
     if root.selected || tap.pressed: Rectangle {
         y: 5px;
-        width: 52px;
+        width: min(52px, parent.width - 4px);
         height: 32px;
         border-radius: 16px;
         background: root.selected ? T.accent : root.tint.with-alpha(0.12);
@@ -203,6 +204,7 @@ export component App inherits EdgeSwipeGuard {
     in property <bool> logged-in;
     callback reveal-link();
     reveal-link => {
+        Nav.open = false;
         Prof.screen = 0;
         Pages.viewer-open = false;
         Pages.menu-open = false;
@@ -232,11 +234,12 @@ export component App inherits EdgeSwipeGuard {
     property <bool> wide-wave: root.width >= 540px && root.width > root.height;
     // Лёжа на планшете заголовок волны в левой колонке, и пятно встаёт над ним, а не посреди экрана.
     // Пятно движется только на экране волны: под страницами и плеером его не видно.
-    out property <bool> wave-visible: !Pages.shown && !Prof.about-open && player.y > 0px;
+    property <bool> on-page: Pages.shown || Prof.screen > 0;
+    out property <bool> wave-visible: !root.on-page && !Prof.about-open && player.y > 0px;
     out property <bool> wave-moving: Prof.wave-motion && (!Prof.saving || Prof.allow-motion)
         && root.logged-in && !Pages.shown && !player.open && Prof.screen == 0;
     // Светлый фон под системными панелями только у страниц: волна, плеер и вход тёмные.
-    out property <bool> light-bars: !T.dark && root.logged-in && Pages.shown && !player.open && !Pages.viewer-open;
+    out property <bool> light-bars: !T.dark && root.logged-in && root.on-page && !player.open && !Pages.viewer-open;
     callback light-bars-changed(bool);
     changed light-bars => { root.light-bars-changed(self.light-bars); }
     out property <length> wave-shift: root.wide-wave ? root.rail-width + min(600px, (root.width - root.rail-width) * 0.52) / 2 - root.width / 2 : 0px;
@@ -244,7 +247,7 @@ export component App inherits EdgeSwipeGuard {
     // Вкладки 64 dp и системная навигация под ними: полоска жестов или три кнопки (#96).
     // В коротком окне оставляем место под шапкой хотя бы для одной строки и прокрутки.
     property <length> page-space: root.height - root.safe-top - 56px - root.safe-bottom;
-    property <bool> show-tabs: !Pages.shown || root.rail || root.page-space >= 64px + 16px + 64px;
+    property <bool> show-tabs: !root.on-page || root.rail || root.page-space >= 64px + 16px + 64px;
     property <length> nav-height: (root.rail || !root.show-tabs ? 0px : 64px) + root.safe-bottom;
     property <bool> show-mini: Now.has-track && root.page-space >= (root.rail ? 0px : 64px) + 84px + 80px;
     property <length> page-bottom: root.nav-height + (root.show-mini ? 84px : 16px);
@@ -256,7 +259,7 @@ export component App inherits EdgeSwipeGuard {
     in property <[WheelCard]> wheel;
     in-out property <length> wheel-offset;
 
-    // 0 волна, 1 «Что послушать», 2 концерты, 3 коллекция.
+    // Идентификатор раздела, независимо от его позиции в панели.
     in property <int> tab;
     callback tab-clicked(int);
     callback play-wheel(int);
@@ -289,7 +292,7 @@ export component App inherits EdgeSwipeGuard {
         y: 0;
         width: root.width - self.x;
         height: root.height - root.nav-height;
-        visible: !Pages.shown;
+        visible: !root.on-page;
         // Нижние карточки колеса не заходят на вкладки (#120).
         clip: true;
 
@@ -330,7 +333,10 @@ export component App inherits EdgeSwipeGuard {
                         max-width: clamp(wave.width * (root.wide-wave ? 0.52 : 1) - 148px, 72px, 240px);
                     }
                     Rectangle {
-                        width: 32px;
+                        width: 40px;
+                        accessible-role: button;
+                        accessible-label: "Включить Мою волну";
+                        accessible-action-default => { Now.back-to-wave(); }
                         Path {
                             width: 14px;
                             height: 14px;
@@ -570,6 +576,27 @@ export component App inherits EdgeSwipeGuard {
 
         }
 
+        // Даже без кнопки «Коллекция» остаётся вход в профиль и настройки.
+        if !Nav.enabled[3]: Rectangle {
+            x: 4px; y: wave.header-y - 1.5px;
+            width: 48px; height: 48px;
+            accessible-role: button;
+            accessible-label: "Профиль";
+            accessible-action-default => { Prof.screen = 1; }
+            Image {
+                width: 24px; height: 24px;
+                source: root.icons.profile;
+                colorize: #ffffffe6;
+            }
+            if Prof.apk-size != "" || Prof.update-ready: Rectangle {
+                x: 30px; y: 8px;
+                width: 10px; height: 10px;
+                border-radius: 5px;
+                background: T.accent;
+            }
+            TouchArea { clicked => { Prof.screen = 1; } }
+        }
+
         Rectangle {
             x: parent.width - 52px;
             y: wave.header-y - 1.5px;
@@ -704,7 +731,8 @@ export component App inherits EdgeSwipeGuard {
         bottom: root.page-bottom;
     }
 
-    if root.logged-in && Pages.shown && Prof.screen > 0: ProfileScreens {
+    if root.logged-in && Prof.screen > 0: ProfileScreens {
+        animate-updates: !player.open && !Nav.open && !Prof.about-open && !Prof.save-dialog;
         x: root.rail-width;
         width: root.width - self.x;
         height: root.height;
@@ -712,7 +740,7 @@ export component App inherits EdgeSwipeGuard {
         bottom: root.page-bottom;
     }
 
-    if root.logged-in && Pages.shown && root.show-mini && !Pages.viewer-open: MiniPlayer {
+    if root.logged-in && root.on-page && root.show-mini && !Pages.viewer-open: MiniPlayer {
         x: root.rail-width + (root.width - root.rail-width - self.width) / 2;
         y: root.height - root.nav-height - self.height - 6px;
         width: min(root.width - root.rail-width - 24px, 680px);
@@ -724,11 +752,11 @@ export component App inherits EdgeSwipeGuard {
         y: root.height - self.height;
         width: root.rail ? root.rail-width : root.width;
         height: root.rail ? root.height : root.nav-height;
-        background: Pages.shown ? (root.rail ? T.card : T.bg) : (root.rail ? #00000052 : transparent);
+        background: root.on-page ? (root.rail ? T.card : T.bg) : (root.rail ? #00000052 : transparent);
         if root.rail: Rectangle {
             x: parent.width - 1px;
             width: 1px;
-            background: Pages.shown ? T.line : #ffffff1a;
+            background: root.on-page ? T.line : #ffffff1a;
         }
         // Полоса жестов под вкладками только забирает касание, вкладку не переключает.
         if !root.rail: TouchArea {
@@ -736,25 +764,35 @@ export component App inherits EdgeSwipeGuard {
             width: parent.width;
             height: max(0px, parent.height - 64px);
         }
-        for item[i] in [
-            { icon: root.icons.tab-wave, label: "Моя волна" },
-            { icon: root.icons.tab-home, label: "Обзор" },
-            { icon: root.icons.tab-concerts, label: "Концерты" },
-            { icon: root.icons.tab-collection, label: "Коллекция" }
-        ]: TabIcon {
-            x: root.rail ? (nav.width - self.width) / 2 : (nav.width / 4) * i;
-            y: root.rail ? (nav.height - 4 * self.height) / 2 + i * self.height : 0px;
-            cell-width: nav.width / 4;
-            cell-height: 64px;
-            icon: item.icon;
-            label: item.label;
+        property <length> item-height: root.rail
+            ? min(60px, (nav.height - T.top - T.bottom) / max(1, Nav.bar.length)) : 64px;
+        for id[i] in Nav.bar: TabIcon {
+            x: root.rail ? (nav.width - self.width) / 2 : self.width * i;
+            y: root.rail ? T.top + (nav.height - T.top - T.bottom - Nav.bar.length * self.height) / 2 + i * self.height : 0px;
+            cell-width: nav.width / max(1, Nav.bar.length);
+            cell-height: nav.item-height;
+            icon: Nav.icon(id);
+            label: Nav.label(id);
             rail: root.rail;
-            selected: root.tab == i;
-            tint: Pages.shown ? (self.selected ? T.fg : T.secondary) : (self.selected ? #fff : #ffffffbf);
+            selected: id < 0 ? Nav.overflow-selected(root.tab) : root.tab == id;
+            tint: root.on-page ? (self.selected ? T.fg : T.secondary) : (self.selected ? #fff : #ffffffbf);
             clicked => {
-                Prof.screen = 0;
-                root.tab-clicked(i);
+                if id < 0 {
+                    Nav.open = true;
+                } else {
+                    Prof.screen = 0;
+                    root.tab-clicked(id);
+                }
             }
+        }
+    }
+
+    MoreTabs {
+        active: root.tab;
+        choose(id) => {
+            Nav.open = false;
+            Prof.screen = 0;
+            root.tab-clicked(id);
         }
     }
 
@@ -860,7 +898,9 @@ export component App inherits EdgeSwipeGuard {
             if e.text != Key.Back {
                 return reject;
             }
-            if Prof.save-dialog {
+            if Nav.open {
+                Nav.open = false;
+            } else if Prof.save-dialog {
                 Prof.save-dialog = false;
             } else if Prof.logout-open {
                 Prof.logout-open = false;

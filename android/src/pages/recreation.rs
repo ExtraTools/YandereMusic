@@ -27,12 +27,16 @@ pub(crate) fn retain() {
     let saved = with(|s| {
         let ui = s.ui.upgrade()?;
         let uid = now::uid();
-        if uid.is_empty() || !ui.get_logged_in() || s.stack.is_empty() {
+        if uid.is_empty() || !ui.get_logged_in() {
             return None;
         }
         let pages = ui.global::<Pages>();
         let profile = ui.global::<Prof>();
-        s.stack.last_mut()?.scroll = pages.invoke_remember_scroll();
+        if let Some(top) = s.stack.last_mut() {
+            top.scroll = pages.invoke_remember_scroll();
+        } else if profile.get_screen() == 0 {
+            return None;
+        }
         let query = if s.stack.iter().any(|e| e.key == Key::Search) {
             pages.get_query().to_string()
         } else {
@@ -104,7 +108,9 @@ impl Navigation {
                     loaded: Vec::new(),
                 });
             }
-            s.show();
+            if !s.stack.is_empty() {
+                s.show();
+            }
             let profile = ui.global::<Prof>();
             profile.set_settings_y(self.settings_y);
             profile.set_screen(self.profile);

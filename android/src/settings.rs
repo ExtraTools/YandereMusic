@@ -77,6 +77,7 @@ fn store() -> &'static Store {
                     Write::AudioLimit(mb) => cache::set_limit(mb),
                     Write::InspectCache => inspect_cache(),
                     Write::ClearAudio(notify) => {
+                        yamusic_core::diagnostics::event("Кэш", "Очистка музыки");
                         let cleared = cache::clear();
                         if notify {
                             crate::toast(if cleared { "Кэш музыки очищен" } else { "Не удалось очистить весь кэш музыки" });
@@ -84,6 +85,7 @@ fn store() -> &'static Store {
                         }
                     }
                     Write::ClearCovers => {
+                        yamusic_core::diagnostics::event("Кэш", "Очистка обложек");
                         if images::clear_cache() {
                             crate::toast("Кэш обложек очищен");
                         } else {

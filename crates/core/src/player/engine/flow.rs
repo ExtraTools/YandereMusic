@@ -8,6 +8,26 @@ use super::{Engine, End, Repeat};
 use super::output::NO_OUTPUT;
 
 impl Engine {
+    /// Крестик закрывает источник немедленно. Ждать ответа ротора со старым
+    /// треком в current нельзя: команда Resume снова запустила бы его с паузы.
+    pub(super) fn back_to_wave(&mut self) {
+        self.poll_ynison(true);
+        self.publish_end(false);
+        self.end_current(Some("skip"), true, "other_track");
+        self.ynison.remote_load = None;
+        self.ynison.last_playback = None;
+        self.paused = self.api.is_none();
+        self.reset_playback();
+        self.q.set_source(Source::Wave);
+        self.wave.wave_restored = true;
+        if self.api.is_none() {
+            self.error("Для запуска волны войди в аккаунт");
+            return;
+        }
+        self.feedback("radioStarted", None, None);
+        self.fetch_batch_with(true);
+    }
+
     pub(super) fn start_wave(&mut self, src: Source, fetch: bool) {
         self.end_current(Some("skip"), true, "other_track");
         self.clear_queue();
@@ -31,6 +51,9 @@ impl Engine {
         let Some(api) = self.api.clone() else { return };
         self.wave.fetching = true;
         self.wave.retry_at = None;
+        if self.q.current.is_none() {
+            self.sh().loading = true;
+        }
         let (session, queue, feedbacks) =
             self.wave.next_batch_request(&station, &self.uid, replace, &self.q.history, self.q.current.as_ref());
         let tx = self.tx.clone();

@@ -1,9 +1,11 @@
+import { Nav } from "navigation.slint";
+import { UpdateArt } from "update-art.slint";
 // Профиль, настройки и «О приложении», сняты с мобильного клиента.
 
 import { Icons, Now, Sheet, Toggle, QualityOption, AudioQualityList, T } from "common.slint";
 
 export global Prof {
-    // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления, 6 память.
+    // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления, 6 память, 7 панель, 8 журнал.
     in-out property <int> screen;
     in-out property <bool> about-open;
     in-out property <bool> logout-open;
@@ -44,6 +46,14 @@ export global Prof {
     callback clear-music();
     callback cache-usage();
     callback clear-covers();
+    in-out property <bool> diagnostics;
+    in property <string> log-text;
+    in property <bool> log-busy;
+    callback set-diagnostics(bool);
+    callback read-log(bool);
+    callback export-log();
+    callback screen-changed(int);
+    changed screen => { root.screen-changed(root.screen); }
     callback pick-update(bool);
     callback check-update();
     in property <bool> checking-update;
@@ -56,6 +66,8 @@ export global Prof {
     in-out property <bool> full-update;
     in property <int> update-progress;
     in property <bool> update-ready;
+    in property <bool> update-error;
+    in property <bool> update-current;
     in property <bool> update-cancellable;
     callback install-ready();
     callback cancel-update();
@@ -142,6 +154,7 @@ component SetRow inherits Rectangle {
     in property <string> title;
     in property <string> text;
     in property <int> kind;
+    in property <int> tab-id: -1;
     in property <bool> on;
     callback clicked();
     height: max(56px, lay.preferred-height + 24px);
@@ -150,11 +163,16 @@ component SetRow inherits Rectangle {
         + (root.kind != 1 ? "" : root.on ? ". Включено" : ". Выключено");
     accessible-action-default => { if root.kind != 4 { root.clicked(); } }
     background: tap.pressed ? T.pressed : transparent;
+    if root.tab-id >= 0: Image {
+        x: T.gutter; width: 24px; height: 24px;
+        source: Nav.icon(root.tab-id);
+        colorize: root.on ? T.mark : T.secondary;
+    }
     lay := VerticalLayout {
-        x: T.gutter;
+        x: T.gutter + (root.tab-id >= 0 ? 36px : 0px);
         spacing: 3px;
         y: (root.height - self.preferred-height) / 2;
-        width: root.width - (root.kind == 1 ? 100px : 72px);
+        width: root.width - (root.kind == 1 ? 100px : 72px) - (root.tab-id >= 0 ? 36px : 0px);
         height: self.preferred-height;
         Text {
             text: root.title;
@@ -773,6 +791,12 @@ component SettingsPage inherits Screen {
         Group {
             SetRow {
                 icons: root.icons;
+                title: "Нижняя панель";
+                text: "Разделы и быстрый доступ к лайкам";
+                clicked => { Prof.screen = 7; }
+            }
+            SetRow {
+                icons: root.icons;
                 title: "Движение волны";
                 text: "Фон «Моей волны» плавно переливается. Расходует больше заряда";
                 kind: 1;
@@ -790,6 +814,12 @@ component SettingsPage inherits Screen {
                 title: "Обновления";
                 text: Prof.update-status == "" ? "Музыка " + Prof.version : Prof.update-status;
                 clicked => { Prof.screen = 5; }
+            }
+            SetRow {
+                icons: root.icons;
+                title: "Журнал событий";
+                text: Prof.diagnostics ? "Запись включена" : "Запись выключена";
+                clicked => { Prof.screen = 8; }
             }
             SetRow {
                 icons: root.icons;
@@ -940,152 +970,297 @@ component CachePage inherits Screen {
     }
 }
 
-component UpdatePage inherits Screen {
-    title: "Обновления";
+component LogPage inherits Screen {
+    title: "Журнал событий";
     back => { Prof.back(); }
-    property <bool> patch: Prof.patch-size != "" && !Prof.full-update;
-    property <bool> idle: !Prof.checking-update && !Prof.downloading;
-    property <bool> choose: root.idle && !Prof.update-ready && Prof.apk-size != "";
+    content-height: col.preferred-height;
+    property <bool> confirm;
+    init => { Prof.read-log(false); }
+    col := VerticalLayout {
+        padding-left: T.gutter;
+        padding-right: T.gutter;
+        padding-top: 12px;
+        padding-bottom: T.gutter;
+        spacing: 12px;
+        alignment: start;
+        Group {
+            SetRow {
+                kind: 1;
+                on: Prof.diagnostics;
+                title: "Записывать события";
+                text: "Запуск, экраны, плеер, сеть, загрузки, кэш, обновления и ошибки";
+                clicked => {
+                    Prof.diagnostics = !Prof.diagnostics;
+                    Prof.set-diagnostics(Prof.diagnostics);
+                }
+            }
+        }
+        Text {
+            text: "До 256 КиБ на устройстве. Старые записи заменяются новыми. Без токенов, запросов поиска и названий треков. Ничего не отправляется автоматически.";
+            wrap: word-wrap;
+            color: T.secondary;
+            font-size: 14px;
+        }
+        if !root.confirm: HorizontalLayout {
+            spacing: 8px;
+            UpdateButton {
+                title: "Сохранить TXT";
+                primary: true;
+                clicked => { Prof.export-log(); }
+            }
+            UpdateButton {
+                title: "Очистить";
+                clicked => { root.confirm = true; }
+            }
+        }
+        if root.confirm: VerticalLayout {
+            spacing: 8px;
+            Text {
+                text: "Удалить все записи с устройства?";
+                color: T.fg; font-size: 15px; font-weight: 600; wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                UpdateButton {
+                    title: "Отмена";
+                    clicked => { root.confirm = false; }
+                }
+                UpdateButton {
+                    title: "Удалить";
+                    primary: true;
+                    clicked => { root.confirm = false; Prof.read-log(true); }
+                }
+            }
+        }
+        VerticalLayout {
+            Section { text: "Последние события"; }
+            Text {
+                text: "До 100 записей · время UTC · сначала новые";
+                color: T.secondary; font-size: 14px; wrap: word-wrap;
+            }
+        }
+        UpdateButton {
+            title: Prof.log-busy ? "Читаем журнал…" : "Обновить список";
+            clicked => { Prof.read-log(false); }
+        }
+        Text {
+            text: Prof.log-text == "" ? (Prof.log-busy ? "" : "Пока нет записей") : Prof.log-text;
+            color: T.strong;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component TabRow inherits SetRow {
+    kind: 1;
+    title: Nav.title(root.tab-id);
+    on: Nav.enabled[root.tab-id];
+    clicked => { Nav.toggle(root.tab-id); }
+}
+
+component NavigationPage inherits Screen {
+    title: "Нижняя панель";
+    back => { Prof.back(); }
     content-height: col.preferred-height;
     col := VerticalLayout {
         padding-left: T.gutter;
         padding-right: T.gutter;
         padding-bottom: T.gutter;
-        spacing: 10px;
         alignment: start;
-        Rectangle {
-            height: 94px;
-            border-radius: T.radius;
-            background: @linear-gradient(125deg, #19191d 20%, #413916 100%);
-            Image {
-                x: 18px;
-                width: 42px; height: 42px;
-                source: Now.icons.tab-wave;
-                colorize: T.accent;
-            }
-            Text {
-                x: 74px; y: 22px;
-                text: "Установлена версия";
-                color: #d3d3d3;
-                font-size: 14px;
-            }
-            Text {
-                x: 74px; y: 45px;
-                width: parent.width - 86px;
-                text: Prof.version;
-                color: #fff;
-                font-size: min(21px, root.width / 16);
-                font-weight: 700;
-            }
+        Rectangle { height: 10px; }
+        Text {
+            text: "Кнопки добавляются по порядку включения. Если их больше пяти, остальные попадут в «Ещё».";
+            color: T.secondary; font-size: 14px; wrap: word-wrap;
         }
-        if Prof.update-status != "": Text {
-            text: Prof.update-status;
-            horizontal-alignment: center;
-            wrap: word-wrap;
-            font-size: 15px;
-            font-weight: 600;
-            color: T.fg;
+        Section { text: "Основные разделы"; }
+        Group {
+            for id in 4: TabRow { tab-id: id; }
         }
-        if Prof.update-notes != "": Rectangle {
-            border-radius: T.radius;
-            background: T.card;
-            height: changes.preferred-height + 28px;
-            changes := VerticalLayout {
-                x: 16px;
-                y: 14px;
-                width: parent.width - 32px;
-                height: self.preferred-height;
+        if !Nav.enabled[3]: Text {
+            text: "Профиль доступен слева вверху на экране «Моя волна».";
+            color: T.secondary; font-size: 14px; wrap: word-wrap;
+        }
+        Section { text: "Из коллекции"; }
+        Group {
+            for id in 6: TabRow { tab-id: id + 4; }
+        }
+        UpdateButton {
+            title: "Вернуть стандартную панель";
+            flat: true;
+            clicked => { Nav.reset(); }
+        }
+    }
+}
+
+component UpdatePage inherits Rectangle {
+    in property <length> bottom;
+    in property <bool> motion;
+    property <bool> patch: Prof.patch-size != "" && !Prof.full-update;
+    property <bool> idle: !Prof.checking-update && !Prof.downloading;
+    property <bool> choose: root.idle && !Prof.update-ready && Prof.apk-size != "";
+    property <int> phase: Prof.checking-update ? 1 : Prof.downloading ? 4 : Prof.update-error ? 6
+        : Prof.update-ready ? 5 : root.choose ? 3 : Prof.update-current ? 2 : 0;
+    background: T.bg;
+    TouchArea { }
+
+    Flickable {
+        y: T.top + 56px;
+        height: max(0px, root.height - self.y - root.bottom);
+        x: (root.width - self.width) / 2;
+        width: min(root.width, 580px);
+        content-width: self.width;
+        content-height: col.preferred-height;
+        col := VerticalLayout {
+            y: 0;
+            width: parent.width;
+            height: self.preferred-height;
+            padding-left: T.gutter;
+            padding-right: T.gutter;
+            padding-bottom: 20px;
+            padding-top: 6px;
+            spacing: 12px;
+            alignment: start;
+
+            UpdateArt {
+                height: clamp(root.height * 0.21, 130px, 176px);
+                state: root.phase;
+                motion: root.motion;
+                progress: Prof.update-progress;
+            }
+            VerticalLayout {
+                spacing: 5px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                Text {
+                    text: root.phase == 2 ? "У тебя последняя версия"
+                        : root.phase == 0 && Prof.update-status == "" ? "Проверить обновления?"
+                        : Prof.update-status;
+                    font-family: T.display-font;
+                    font-weight: 800;
+                    font-size: root.phase == 3 ? min(root.width / 20, 20px) : min(root.width / 17, 22px);
+                    color: T.fg;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Музыка " + Prof.version;
+                    color: T.secondary;
+                    font-size: 14px;
+                    font-weight: 500;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+            if Prof.update-cancellable: UpdateButton {
+                title: "Отменить загрузку";
+                clicked => { Prof.cancel-update(); }
+            }
+            if root.idle && Prof.update-ready: UpdateButton {
+                title: "Установить обновление";
+                primary: true;
+                clicked => { Prof.install-ready(); }
+            }
+            if root.choose: Group {
+                if Prof.patch-size != "": QualityOption {
+                    title: "Патч";
+                    size: Prof.patch-size;
+                    text: "Только изменения";
+                    checked: root.patch;
+                    clicked => { Prof.full-update = false; }
+                }
+                QualityOption {
+                    title: "Полный APK";
+                    size: Prof.apk-size;
+                    text: "Всё приложение";
+                    checked: !root.patch;
+                    clicked => { Prof.full-update = true; }
+                }
+            }
+            if root.choose: UpdateButton {
+                title: (root.patch ? "Скачать патч · " : "Скачать APK · ") + (root.patch ? Prof.patch-size : Prof.apk-size);
+                primary: true;
+                clicked => { Prof.download-update(root.patch); }
+            }
+            if root.idle: UpdateButton {
+                title: Prof.update-error ? "Повторить проверку" : root.phase == 0 ? "Проверить обновления" : "Проверить ещё раз";
+                primary: !root.choose && !Prof.update-ready;
+                flat: !self.primary;
+                clicked => { Prof.check-update(); }
+            }
+            if Prof.update-notes != "": VerticalLayout {
                 spacing: 6px;
+                padding-left: 4px; padding-right: 4px;
                 Text {
                     text: "Что нового";
                     color: T.fg;
-                    font-size: 16px;
+                    font-family: T.display-font;
+                    font-size: 19px;
                     font-weight: 700;
                 }
                 Text {
                     text: Prof.update-notes;
-                    color: T.secondary;
-                    font-size: 14px;
+                    color: T.strong;
+                    font-size: 15px;
                     wrap: word-wrap;
                 }
             }
-        }
-        if Prof.downloading: Rectangle {
-            height: 6px;
-            border-radius: 3px;
-            background: T.pressed;
-            Rectangle {
-                x: 0;
-                width: parent.width * Prof.update-progress / 100;
-                border-radius: 3px;
-                background: T.mark;
+            VerticalLayout {
+                Section { text: "Автообновление"; }
+                Group {
+                    SetRow {
+                        title: "Искать новые версии";
+                        text: "При входе раз в 6 часов";
+                        kind: 1;
+                        on: Prof.auto-check;
+                        clicked => { Prof.auto-check = !Prof.auto-check; Prof.changed(); }
+                    }
+                    if Prof.auto-check: SetRow {
+                        title: "Загружать по Wi-Fi";
+                        text: "Только без лимита трафика. Установку нужно подтвердить";
+                        kind: 1;
+                        on: Prof.auto-wifi;
+                        clicked => { Prof.auto-wifi = !Prof.auto-wifi; Prof.changed(); }
+                    }
+                }
             }
-        }
-        if Prof.update-cancellable: UpdateButton {
-            title: "Отменить загрузку";
-            clicked => { Prof.cancel-update(); }
-        }
-        if root.idle && Prof.update-ready: UpdateButton {
-            title: "Установить обновление";
-            primary: true;
-            clicked => { Prof.install-ready(); }
-        }
-        if root.choose && Prof.patch-size != "": QualityOption {
-            title: "Патч";
-            size: Prof.patch-size;
-            text: "Для установленной сборки";
-            checked: root.patch;
-            clicked => { Prof.full-update = false; }
-        }
-        if root.choose: QualityOption {
-            title: "Полный APK";
-            size: Prof.apk-size;
-            text: "Установится поверх текущей версии";
-            checked: !root.patch;
-            clicked => { Prof.full-update = true; }
-        }
-        if root.choose: UpdateButton {
-            title: root.patch ? "Скачать патч" : "Скачать APK";
-            primary: true;
-            clicked => { Prof.download-update(root.patch); }
-        }
-        if root.idle: UpdateButton {
-            title: "Проверить обновления";
-            primary: !root.choose && !Prof.update-ready;
-            clicked => { Prof.check-update(); }
-        }
-        Group {
-            SetRow {
-                title: "Автопроверка";
-                text: "При открытии приложения, раз в 6 часов";
-                kind: 1;
-                on: Prof.auto-check;
-                clicked => { Prof.auto-check = !Prof.auto-check; Prof.changed(); }
-            }
-            if Prof.auto-check: SetRow {
-                title: "Загружать по Wi-Fi";
-                text: "Только в безлимитной сети. Установку нужно подтвердить";
-                kind: 1;
-                on: Prof.auto-wifi;
-                clicked => { Prof.auto-wifi = !Prof.auto-wifi; Prof.changed(); }
-            }
-        }
-        if root.idle: HorizontalLayout {
-            spacing: 8px;
-            UpdateButton {
-                title: "Открыть патч";
-                clicked => { Prof.pick-update(true); }
+            if root.idle: VerticalLayout {
+                Section { text: "Установка из файла"; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    UpdateButton {
+                        title: "Открыть патч";
+                        clicked => { Prof.pick-update(true); }
+                    }
+                    UpdateButton {
+                        title: "Открыть APK";
+                        clicked => { Prof.pick-update(false); }
+                    }
+                }
             }
             UpdateButton {
-                title: "Открыть APK";
-                clicked => { Prof.pick-update(false); }
+                flat: true;
+                title: "Все выпуски на GitHub";
+                clicked => { Prof.link("update"); }
             }
         }
-        UpdateButton {
-            flat: true;
-            title: "Выпуски на GitHub";
-            clicked => { Prof.link("update"); }
-        }
+    }
+    BackArrow {
+        x: 4px; y: T.top + 4px;
+        clicked => { Prof.back(); }
+    }
+    Text {
+        y: T.top;
+        height: 56px;
+        width: root.width - 112px;
+        text: "Обновления";
+        color: T.fg;
+        font-family: T.display-font;
+        font-weight: 800;
+        font-size: 22px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
     }
 }
 
@@ -1164,6 +1339,7 @@ component EqPage inherits Screen {
 }
 
 export component ProfileScreens inherits Rectangle {
+    in property <bool> animate-updates;
     in property <Icons> icons;
     in property <length> bottom;
     if Prof.screen == 1: ProfilePage {
@@ -1180,7 +1356,14 @@ export component ProfileScreens inherits Rectangle {
     if Prof.screen == 6: CachePage {
         bottom: root.bottom;
     }
+    if Prof.screen == 8: LogPage {
+        bottom: root.bottom;
+    }
+    if Prof.screen == 7: NavigationPage {
+        bottom: root.bottom;
+    }
     if Prof.screen == 5: UpdatePage {
+        motion: root.animate-updates && (!Prof.saving || Prof.allow-motion);
         bottom: root.bottom;
     }
     if Prof.screen == 4: EqPage {

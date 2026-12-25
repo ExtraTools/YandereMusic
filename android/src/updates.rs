@@ -6,6 +6,7 @@ use slint::{ComponentHandle, SharedString};
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+use yamusic_core::diagnostics::event;
 use yamusic_core::update::{check_android, AndroidAsset, AndroidRelease, AppInfo};
 
 #[derive(Default)]
@@ -90,7 +91,10 @@ fn check(manual: bool) {
         return;
     }
     STATE.with_borrow_mut(|state| state.checked = Some(Instant::now()));
+    event("Обновления", if manual { "Проверка вручную" } else { "Автопроверка" });
     p.set_checking_update(true);
+    p.set_update_error(false);
+    p.set_update_current(false);
     p.set_update_status("Проверяем обновления…".into());
     let weak = ui.as_weak();
     std::thread::spawn(move || {
@@ -104,6 +108,12 @@ fn check(manual: bool) {
             let p = ui.global::<Prof>();
             p.set_checking_update(false);
             let prepared = STATE.with_borrow(|state| state.prepared);
+            event("Обновления", match &result {
+                Ok(Some(_)) => "Есть новая версия",
+                Ok(None) => "Последняя версия",
+                Err(_) => "Ошибка проверки",
+            });
+            p.set_update_error(result.is_err());
             match result {
                 Ok(Some(release)) if prepared > release.build => {
                     p.set_update_status(format!("Сборка {prepared} готова к установке").into());
@@ -161,6 +171,7 @@ fn check(manual: bool) {
                         p.set_update_status(format!("Сборка {prepared} готова к установке").into());
                     } else {
                         p.set_update_ready(false);
+                        p.set_update_current(true);
                         p.set_update_status("Установлена актуальная версия".into());
                     }
                 }
@@ -198,6 +209,12 @@ fn download(patch: bool, automatic: bool) {
         state.automatic = started && automatic;
         started
     });
+    event("Обновления", match (started, patch) {
+        (false, _) => "Не удалось начать загрузку",
+        (true, true) => "Загрузка патча",
+        (true, false) => "Загрузка APK",
+    });
+    p.set_update_error(!started);
     p.set_downloading(started);
     p.set_update_cancellable(started);
     p.set_update_progress(0);
@@ -246,6 +263,19 @@ pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_reportUpdate
                     }
                 });
             }
+            if code != 1 {
+                event("Обновления", match code {
+                    2 => "Готово к установке",
+                    3 => "Патч не подошёл",
+                    4 => "Проверка файла",
+                    5 => "Ждём Wi-Fi",
+                    6 => "Нет сохранённого файла",
+                    7 => "Отменено",
+                    _ => "Ошибка обновления",
+                });
+            }
+            p.set_update_error(matches!(code, 0 | 3));
+            p.set_update_current(false);
             p.set_downloading(busy);
             p.set_update_ready(code == 2);
             p.set_update_cancellable(code == 1);

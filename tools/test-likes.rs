@@ -23,6 +23,9 @@ static SCAN_STARTED: AtomicBool = AtomicBool::new(false);
 static HOLD: AtomicBool = AtomicBool::new(false);
 static RELEASE: AtomicBool = AtomicBool::new(false);
 
+mod diagnostics {
+    pub fn event(_: &'static str, _: &'static str) {}
+}
 fn toast(_: impl Into<String>) {}
 fn progress_changed(_: bool) {}
 mod pages {

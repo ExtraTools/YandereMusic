@@ -9,6 +9,7 @@ use std::sync::Arc;
 use yamusic_core::api::{self, Api};
 use yamusic_core::audio::eq;
 use yamusic_core::config::log;
+use yamusic_core::diagnostics::{self, event};
 use yamusic_core::player::{Cmd, Player};
 
 const SUPPORT_CHAT: &str =
@@ -56,10 +57,70 @@ fn apply_saving(ui: &App, config: &yamusic_core::config::Config) {
     }
 }
 
+fn bind_diagnostics(ui: &App, enabled: bool) {
+    let p = ui.global::<Prof>();
+    p.set_diagnostics(enabled);
+    p.on_set_diagnostics(|enabled| {
+        let mut c = settings::load();
+        c.diagnostics = enabled;
+        diagnostics::set_enabled(enabled);
+        event("Журнал", "Запись включена");
+        settings::save(c);
+    });
+    let weak = ui.as_weak();
+    p.on_screen_changed(move |screen| {
+        if let Some(ui) = weak.upgrade() {
+            if screen != 8 {
+                ui.global::<Prof>().set_log_text("".into());
+            }
+        }
+        event("Экран", match screen {
+            1 => "Профиль",
+            2 => "Настройки",
+            3 => "Качество звука",
+            4 => "Эквалайзер",
+            5 => "Обновления",
+            6 => "Память",
+            7 => "Нижняя панель",
+            8 => "Журнал",
+            _ => "Профиль закрыт",
+        });
+    });
+    p.on_export_log(sys::export_log);
+    let weak = ui.as_weak();
+    p.on_read_log(move |clear| {
+        let Some(ui) = weak.upgrade() else { return };
+        let p = ui.global::<Prof>();
+        if p.get_log_busy() { return; }
+        p.set_log_busy(true);
+        let weak = ui.as_weak();
+        let task = std::thread::Builder::new().name("log-view".into()).spawn(move || {
+            let result = diagnostics::read(clear);
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                let p = ui.global::<Prof>();
+                p.set_log_busy(false);
+                if p.get_screen() != 8 { return; }
+                match result {
+                    Ok(text) => {
+                        p.set_log_text(text.into());
+                        if clear { crate::toast("Журнал очищен"); }
+                    }
+                    Err(_) => p.set_log_text("Не удалось открыть журнал".into()),
+                }
+            });
+        });
+        if task.is_err() {
+            p.set_log_busy(false);
+            crate::toast("Не удалось открыть журнал");
+        }
+    });
+}
+
 /// Настройки из config.json в интерфейс и плеер, кнопки экранов настроек.
 pub fn bind(ui: &App, player: &Player) {
     let c = settings::load();
     let p = ui.global::<Prof>();
+    bind_diagnostics(ui, c.diagnostics);
     p.set_theme(match c.theme.as_str() {
         "light" => 1,
         "dark" => 2,
@@ -106,6 +167,7 @@ pub fn bind(ui: &App, player: &Player) {
         let Some(ui) = weak.upgrade() else { return };
         let p = ui.global::<Prof>();
         let mut c = settings::load();
+        event("Настройки", "Изменены");
         let theme = ["system", "light", "dark"][p.get_theme().clamp(0, 2) as usize];
         if c.theme != theme {
             c.theme = theme.into();

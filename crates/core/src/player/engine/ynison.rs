@@ -154,6 +154,7 @@ impl Engine {
             return;
         };
         let session = self.session;
+        let request = self.ynison.remote_request;
         if let Some(target_id) = target {
             let now = if self.ynison.session.is_some() {
                 self.publish_status();
@@ -168,7 +169,7 @@ impl Engine {
             std::thread::spawn(move || {
                 let res = crate::api::ynison::transfer(api.token(), &crate::api::ynison::device_id(), &target_id, now);
                 if res.is_ok() {
-                    let _ = tx.send(Msg::TransferOut(session));
+                    let _ = tx.send(Msg::TransferOut { session, request });
                 }
                 done(res);
             });
@@ -182,12 +183,12 @@ impl Engine {
         std::thread::spawn(move || {
             let ctl = format!("{}-ctl", crate::api::ynison::device_id());
             let res = crate::api::ynison::playing(api.token(), &ctl).and_then(|p| resolve_playing(&api, p));
-            let _ = tx.send(Msg::Claimed { session, res, done });
+            let _ = tx.send(Msg::Claimed { session, request, res, done });
         });
     }
 
     pub(super) fn tick_ynison(&mut self) {
-        self.poll_ynison();
+        self.poll_ynison(false);
         let now = Instant::now();
         let due = self.ynison.published.is_some_and(|at| at.elapsed() >= YNISON_EVERY);
         if self.ynison.seek_due.is_some_and(|at| now >= at) || (self.loaded && !self.paused && due) {
@@ -201,9 +202,12 @@ impl Engine {
         }
     }
 
-    fn poll_ynison(&mut self) {
+    pub(super) fn poll_ynison(&mut self, replacing: bool) {
         while let Some(event) = self.ynison.session.as_mut().and_then(Session::poll) {
             match event {
+                // Через poll отмечаем ревизию, но не восстанавливаем очередь,
+                // пришедшую до локальной команды закрытия источника.
+                Event::Player(..) if replacing => continue,
                 Event::Lost => self.lose_ynison(),
                 Event::Volume(volume) => {
                     self.ynison.volume_due = None;
@@ -212,8 +216,10 @@ impl Engine {
                 }
                 Event::Player(p, change) => self.remote_player(p, change),
             }
-            self.sync();
-            (self.notify)();
+            if !replacing {
+                self.sync();
+                (self.notify)();
+            }
         }
     }
 

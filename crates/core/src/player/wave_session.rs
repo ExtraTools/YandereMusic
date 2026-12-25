@@ -438,22 +438,20 @@ impl WaveTracker {
 
     pub fn reset(&mut self, api: Option<Api>, bg: &Sender<Job>) {
         self.clear_queue(api, bg);
-        self.listen = None;
-        self.played_station.clear();
-        self.wave_restored = false;
-        self.clone_pending = false;
-        self.restore_last = None;
+        *self = Self { batch_gen: self.batch_gen, ..Self::default() };
     }
 
     /// «Моя волна» после перезапуска продолжается клонированием прошлой сессии.
     pub fn restore_wave(&mut self, uid: &str) {
-        let first = !std::mem::replace(&mut self.wave_restored, true);
+        if std::mem::replace(&mut self.wave_restored, true) {
+            return;
+        }
         let Some(w) = load_wave_state() else { return };
         if w.uid != uid {
             return;
         }
         let fresh = crate::config::now_secs().saturating_sub(w.at) < WAVE_SESSION_TTL;
-        if first && fresh && self.session.is_empty() && !w.session.is_empty() {
+        if fresh && self.session.is_empty() && !w.session.is_empty() {
             self.session = w.session;
             self.clone_pending = true;
             self.restore_last = Some(w.last).filter(|l| !l.is_empty());

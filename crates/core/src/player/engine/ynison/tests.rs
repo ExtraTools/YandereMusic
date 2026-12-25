@@ -313,7 +313,7 @@ fn remote_repeat_does_not_reload_or_seek_to_old_status() {
         ..Playing::default()
     };
     events.send(Event::Player(playing, Change::Queue)).unwrap();
-    e.poll_ynison();
+    e.tick_ynison();
     assert_eq!(e.q.repeat, Repeat::One);
     assert_eq!(e.pos(), 22.0);
     assert!(e.loaded && !e.paused);
@@ -332,13 +332,13 @@ fn remote_pause_and_handoff_do_not_echo_or_write_on_leave() {
     let state = Playing { track_ids: vec!["1".into()], paused: true, progress_ms: 36_500, ..Playing::default() };
     events.send(Event::Player(state, Change::Status)).unwrap();
     events.send(Event::Volume(0.25)).unwrap();
-    e.poll_ynison();
+    e.tick_ynison();
     assert!(e.paused);
     assert_eq!(e.pos(), 36.5);
     assert_eq!(e.volume, 0.25);
     e.paused = false;
     events.send(Event::Lost).unwrap();
-    e.poll_ynison();
+    e.tick_ynison();
     assert!(e.paused && e.ynison.session.is_none());
     e.leave(mpsc::channel().0);
     assert!(updates.try_recv().is_err());

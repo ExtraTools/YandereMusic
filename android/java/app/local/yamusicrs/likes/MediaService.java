@@ -65,10 +65,10 @@ public class MediaService extends Service {
     private static final class State {
         final String title, artist;
         final long generation, duration, position, at;
-        final boolean playing, buffering, liked;
+        final boolean playing, buffering, liked, hasTrack;
 
         State(String title, String artist, long generation, long duration, long position,
-                boolean playing, boolean buffering, boolean liked) {
+                boolean playing, boolean buffering, boolean liked, boolean hasTrack) {
             this.title = title;
             this.artist = artist;
             this.generation = generation;
@@ -77,10 +77,15 @@ public class MediaService extends Service {
             this.playing = playing;
             this.buffering = buffering;
             this.liked = liked;
+            this.hasTrack = hasTrack;
             at = SystemClock.elapsedRealtime();
         }
 
         boolean active() { return playing || buffering; }
+
+        String likeLabel() { return liked ? "Убрать из «Мне нравится»" : "Нравится"; }
+
+        int likeIcon() { return liked ? R.drawable.ic_liked : R.drawable.ic_like; }
 
         boolean sameTrack(State previous) {
             return previous != null && previous.generation == generation && previous.duration == duration
@@ -116,9 +121,9 @@ public class MediaService extends Service {
 
     /** Вызов с нативного рабочего потока. Всё состояние сессии изменяет главный поток. */
     public static synchronized void update(Context ctx, String title, String artist, long generation, long duration,
-            long position, boolean isPlaying, boolean buffering, boolean liked) {
+            long position, boolean isPlaying, boolean buffering, boolean liked, boolean hasTrack) {
         // При перегрузке Binder главный поток получит последний снимок, без очереди старых переходов.
-        pending = new State(title, artist, generation, duration, position, isPlaying, buffering, liked);
+        pending = new State(title, artist, generation, duration, position, isPlaying, buffering, liked, hasTrack);
         if (delivery != null) return;
         Context context = ctx.getApplicationContext();
         long ticket = epoch;
@@ -230,7 +235,8 @@ public class MediaService extends Service {
                     writePlaybackState(target, next);
                 } catch (IllegalStateException | SecurityException e) {
                     main.post(() -> {
-                        if (publisher == this) unavailable();
+                        // Запоздалый отказ Binder от старого трека не должен прерывать новый.
+                        if (publisher == this && state != null && state.generation == next.generation) unavailable();
                     });
                 }
             });
@@ -251,12 +257,14 @@ public class MediaService extends Service {
                 public void onPlay() { command(PLAY); }
                 public void onPause() { command(PAUSE); }
                 public void onStop() { command(PAUSE); }
-                public void onSkipToNext() { action(NEXT); }
-                public void onSkipToPrevious() { action(PREV); }
-                public void onSeekTo(long pos) { seek(pos); }
+                public void onSkipToNext() { command(NEXT); }
+                public void onSkipToPrevious() { command(PREV); }
+                public void onSeekTo(long pos) {
+                    if (state != null && state.hasTrack) seek(pos);
+                }
                 public void onCustomAction(String a, Bundle extras) {
-                    if ("like".equals(a)) action(LIKE);
-                    if ("dislike".equals(a)) action(DISLIKE);
+                    if ("like".equals(a)) command(LIKE);
+                    if ("dislike".equals(a)) command(DISLIKE);
                 }
             });
             Intent open = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
@@ -268,8 +276,8 @@ public class MediaService extends Service {
         if (!current.sameTrack(previous)) {
             MediaMetadata.Builder meta = new MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_TITLE, current.title)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, current.artist)
-                    .putLong(MediaMetadata.METADATA_KEY_DURATION, current.duration);
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, current.artist);
+            if (current.hasTrack) meta.putLong(MediaMetadata.METADATA_KEY_DURATION, current.duration);
             if (artwork != null) meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artwork);
             session.setMetadata(meta.build());
         }
@@ -278,7 +286,13 @@ public class MediaService extends Service {
     }
 
     private static void writePlaybackState(MediaSession target, State current) {
-        boolean liked = current.liked;
+        if (!current.hasTrack) {
+            target.setPlaybackState(new PlaybackState.Builder()
+                    .setActions(PlaybackState.ACTION_PAUSE)
+                    .setState(PlaybackState.STATE_BUFFERING, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 0f, current.at)
+                    .build());
+            return;
+        }
         target.setPlaybackState(new PlaybackState.Builder()
                 .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
                         | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
@@ -288,17 +302,17 @@ public class MediaService extends Service {
                         current.position, current.playing ? 1f : 0f, current.at)
                 .addCustomAction(new PlaybackState.CustomAction.Builder("dislike", "Не нравится",
                         R.drawable.ic_dislike).build())
-                .addCustomAction(new PlaybackState.CustomAction.Builder("like", liked ? "Убрать из «Мне нравится»" : "Нравится",
-                        liked ? R.drawable.ic_liked : R.drawable.ic_like).build())
+                .addCustomAction(new PlaybackState.CustomAction.Builder("like", current.likeLabel(),
+                        current.likeIcon()).build())
                 .build());
     }
 
     private static void showNotification(Context ctx, State current, State previous) {
         String title = current.title, artist = current.artist;
-        boolean isPlaying = current.active(), liked = current.liked;
+        boolean isPlaying = current.active();
         // При изменении позиции или буферизации достаточно обновить MediaSession.
         // Повторный startForeground на каждом таком переходе блокирует главный поток в Binder.
-        if (current.sameTrack(previous) && previous.active() == isPlaying && previous.liked == liked) {
+        if (current.sameTrack(previous) && previous.active() == isPlaying && previous.liked == current.liked) {
             if (isPlaying && interruption == Interruption.RESUMING) endInterruption();
             return;
         }
@@ -317,16 +331,21 @@ public class MediaService extends Service {
                 .setContentIntent(session.getController().getSessionActivity())
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setShowWhen(false)
-                .setOngoing(isPlaying)
-                .addAction(button(ctx, R.drawable.ic_prev, "Предыдущий", PREV))
-                .addAction(isPlaying ? button(ctx, R.drawable.ic_pause, "Пауза", PAUSE)
-                        : button(ctx, R.drawable.ic_play, "Слушать", PLAY))
-                .addAction(button(ctx, R.drawable.ic_next, "Следующий", NEXT))
-                .addAction(button(ctx, liked ? R.drawable.ic_liked : R.drawable.ic_like, "Нравится", LIKE))
-                .setStyle(new Notification.MediaStyle()
-                        .setMediaSession(session.getSessionToken())
-                        .setShowActionsInCompactView(0, 1, 2));
-        notification = b.build();
+                .setOngoing(isPlaying);
+        Notification.MediaStyle style = new Notification.MediaStyle().setMediaSession(session.getSessionToken());
+        if (current.hasTrack) {
+            b.addAction(button(ctx, R.drawable.ic_dislike, "Не нравится", DISLIKE))
+                    .addAction(button(ctx, R.drawable.ic_prev, "Предыдущий", PREV))
+                    .addAction(isPlaying ? button(ctx, R.drawable.ic_pause, "Пауза", PAUSE)
+                            : button(ctx, R.drawable.ic_play, "Слушать", PLAY))
+                    .addAction(button(ctx, R.drawable.ic_next, "Следующий", NEXT))
+                    .addAction(button(ctx, current.likeIcon(), current.likeLabel(), LIKE));
+            style.setShowActionsInCompactView(1, 2, 3);
+        } else {
+            b.addAction(button(ctx, R.drawable.ic_pause, "Пауза", PAUSE));
+            style.setShowActionsInCompactView(0);
+        }
+        notification = b.setStyle(style).build();
 
         if (isPlaying) {
             if (running != null) {
@@ -352,7 +371,8 @@ public class MediaService extends Service {
     }
 
     private static void command(int code) {
-        if (state == null) return;
+        // Гарнитура и уже отправленные PendingIntent могут ссылаться на старую карточку.
+        if (state == null || (!state.hasTrack && code != PAUSE)) return;
         if (code == PAUSE) {
             endInterruption();
             setPlaying(false);

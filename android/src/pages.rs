@@ -428,6 +428,7 @@ fn tab(t: i32) {
     with(|s| {
         let Some(ui) = s.ui.upgrade() else { return };
         if t == 0 {
+            yamusic_core::diagnostics::event("Экран", "Моя волна");
             s.stack.clear();
             s.tab = 0;
             ui.set_tab(0);
@@ -445,6 +446,12 @@ fn tab(t: i32) {
         let key = match t {
             1 => Key::Home,
             2 => Key::Concerts,
+            4 => Key::Likes,
+            5 => Key::Playlists,
+            6 => Key::Albums,
+            7 => Key::History,
+            8 => Key::LikedArtists,
+            9 => Key::Dislikes,
             _ => Key::Collection,
         };
         s.open(key);
@@ -477,6 +484,19 @@ fn back() {
 
 impl St {
     fn open(&mut self, key: Key) {
+        yamusic_core::diagnostics::event("Экран", match &key {
+            Key::Home => "Обзор",
+            Key::Search | Key::Results(_) => "Поиск",
+            Key::Concerts => "Концерты",
+            Key::Collection => "Коллекция",
+            Key::Likes => "Мне нравится",
+            Key::Dislikes => "Дизлайки",
+            Key::History => "История",
+            Key::Albums | Key::Album(_) => "Альбомы",
+            Key::Playlists | Key::Playlist(..) => "Плейлисты",
+            Key::LikedArtists | Key::Artist(_) | Key::ArtistTracks(_) => "Исполнители",
+            _ => "Подборка",
+        });
         let Some(ui) = self.ui.upgrade() else { return };
         if let Some(top) = self.stack.last_mut() {
             top.scroll = ui.global::<Pages>().invoke_remember_scroll();
@@ -562,6 +582,7 @@ impl St {
             Err(err) => {
                 log(format!("страница {key:?}: {err}"));
                 if refreshing { return; }
+                yamusic_core::diagnostics::event("Экран", "Ошибка загрузки");
                 e.error = "Не удалось загрузить страницу".into();
             }
         }

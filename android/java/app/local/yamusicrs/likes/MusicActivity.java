@@ -1,19 +1,27 @@
 package app.local.yamusicrs.likes;
 
 import android.app.NativeActivity;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import java.io.IOException;
+import java.io.OutputStream;
 
 public final class MusicActivity extends NativeActivity {
     static { System.loadLibrary("yamusic"); }
     private static native void route(String target);
     private static native void rescan();
+    private static native byte[] readLog();
 
     private static final int PICK_APK = 10;
     private static final int PICK_PATCH = 11;
 
     private static final int INSTALL_ACCESS = 12;
+    private static final int EXPORT_LOG = 13;
+    private boolean pickingLog;
     private boolean resumed;
     private boolean installAfterPermission;
 
@@ -79,9 +87,53 @@ public final class MusicActivity extends NativeActivity {
         });
     }
 
+    public void exportLog() {
+        runOnUiThread(() -> {
+            if (pickingLog || !resumed || isFinishing() || isDestroyed()) return;
+            Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TITLE, "Music-log.txt");
+            try {
+                startActivityForResult(picker, EXPORT_LOG);
+                pickingLog = true;
+            } catch (android.content.ActivityNotFoundException | SecurityException e) {
+                UpdateProvider.message(this, "Не удалось открыть окно сохранения");
+            }
+        });
+    }
+
+    // У потока только контекст приложения. Ни окно, ни временную копию журнала не сохраняем.
+    private static void writeLog(Context context, Uri uri) {
+        boolean saved = false;
+        try (OutputStream out = context.getContentResolver().openOutputStream(uri, "wt")) {
+            if (out != null) {
+                byte[] data = readLog();
+                if (data != null) {
+                    out.write(data);
+                    saved = true;
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            saved = false;
+        }
+        String text = saved ? "Журнал сохранён" : "Не удалось сохранить журнал";
+        new Handler(Looper.getMainLooper()).post(() -> UpdateProvider.message(context, text));
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == INSTALL_ACCESS) {
+        if (request == EXPORT_LOG) {
+            pickingLog = false;
+            if (result != RESULT_OK) return;
+            Uri uri = data == null ? null : data.getData();
+            if (uri == null || !"content".equals(uri.getScheme())) {
+                UpdateProvider.message(this, "Не удалось сохранить журнал");
+                return;
+            }
+            Context app = getApplicationContext();
+            new Thread(() -> writeLog(app, uri), "music-log-export").start();
+        } else if (request == INSTALL_ACCESS) {
             if (getPackageManager().canRequestPackageInstalls()) {
                 // Android вызывает onActivityResult до onResume.
                 if (resumed) installReady();

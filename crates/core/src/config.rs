@@ -1,6 +1,7 @@
 //! Настройки (config.json), папка данных приложения и лог.
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "android"))]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -74,11 +75,16 @@ pub struct Config {
     pub add_to_end: bool,
     /// Пятно «Моей волны» движется. Выключено: анимация всё время тратит процессор.
     pub wave_motion: bool,
+    /// Кнопки навигации Android в порядке добавления. Идентификаторы не зависят от позиции.
+    pub android_tabs: Vec<u8>,
     pub cover_cache_mb: u32,
     /// Кэширование прослушанного отдельно от сохранённых пользователем файлов.
     pub audio_cache_mb: u32,
     pub cache_audio: bool,
     pub update_on_wifi: bool,
+    /// Локальный журнал Android. Не отправляется по сети.
+    #[cfg_attr(not(any(target_os = "android", test)), serde(skip))]
+    pub diagnostics: bool,
     pub power_saving: bool,
     pub save_allow_art: bool,
     pub save_allow_prefetch: bool,
@@ -143,10 +149,12 @@ impl Default for Config {
             allow_explicit: true,
             add_to_end: false,
             wave_motion: false,
+            android_tabs: vec![0, 1, 2, 3],
             cover_cache_mb: 128,
             audio_cache_mb: 256,
             cache_audio: cfg!(target_os = "android"),
             update_on_wifi: false,
+            diagnostics: true,
             power_saving: false,
             save_allow_art: false,
             save_allow_prefetch: false,
@@ -399,7 +407,16 @@ pub fn chain(e: &dyn std::error::Error) -> String {
     s
 }
 
+/// Старые вызовы могут содержать адрес, идентификатор или текст ответа сервера.
+/// На Android оставляем только место, где обнаружена ошибка.
+#[cfg(target_os = "android")]
+#[track_caller]
+pub fn log(_: impl AsRef<str>) {
+    crate::diagnostics::fault(std::panic::Location::caller());
+}
+
 /// Лог в log.txt папки настроек.
+#[cfg(not(target_os = "android"))]
 pub fn log(msg: impl AsRef<str>) {
     let msg = msg.as_ref();
     #[cfg(debug_assertions)]

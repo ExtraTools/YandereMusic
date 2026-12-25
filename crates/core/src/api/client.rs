@@ -142,7 +142,11 @@ pub(super) fn sign(msg: &str) -> Res<String> {
 
 /// Ошибки reqwest могут включать URL с параметрами запроса. Для журнала и UI оставляем тип ошибки.
 pub(super) fn network_error(error: reqwest::Error) -> String {
-    let kind = if error.is_timeout() {
+    format!("сеть: {}", error_kind(&error))
+}
+
+fn error_kind(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
         "сервер не ответил вовремя"
     } else if error.is_connect() {
         "не удалось установить соединение"
@@ -150,8 +154,21 @@ pub(super) fn network_error(error: reqwest::Error) -> String {
         "не удалось прочитать ответ сервера"
     } else {
         "ошибка запроса"
-    };
-    format!("сеть: {kind}")
+    }
+}
+
+/// Время до заголовков. В журнал не попадают ни сам запрос, ни тело ответа.
+fn request(rb: RequestBuilder, _class: &'static str) -> Res<reqwest::blocking::Response> {
+    #[cfg(any(target_os = "android", test))]
+    let start = std::time::Instant::now();
+    let result = rb.send();
+    #[cfg(any(target_os = "android", test))]
+    crate::diagnostics::http(
+        _class,
+        result.as_ref().map(|r| r.status().as_u16()).map_err(error_kind),
+        start.elapsed(),
+    );
+    result.map_err(network_error)
 }
 
 pub(crate) fn read_text(response: reqwest::blocking::Response, limit: u64) -> Res<String> {
@@ -360,7 +377,7 @@ impl Api {
     }
 
     pub(super) fn send_text(&self, rb: RequestBuilder) -> Res<(reqwest::StatusCode, String)> {
-        let resp = rb.send().map_err(network_error)?;
+        let resp = request(rb, "API")?;
         let status = resp.status();
         let text = read_text(resp, 32 << 20)?;
         Ok((status, text))
@@ -585,7 +602,7 @@ impl Api {
     pub fn download_to(&self, url: &str, path: &std::path::Path, stop: &std::sync::atomic::AtomicBool) -> Res<u64> {
         use std::io::{Read as _, Write as _};
         if stop.load(std::sync::atomic::Ordering::Acquire) { return Err(STOPPED.into()); }
-        let mut resp = self.http.get(url).send().map_err(network_error)?;
+        let mut resp = request(self.http.get(url), "Файл")?;
         if resp.status() != reqwest::StatusCode::OK {
             return Err(format!("HTTP {}", resp.status()));
         }
@@ -619,7 +636,7 @@ impl Api {
         if from > 0 {
             req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
         }
-        let resp = req.send().map_err(network_error)?;
+        let resp = request(req, "Аудио")?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
@@ -634,7 +651,7 @@ impl Api {
     }
 
     pub fn fetch_bytes(&self, url: &str) -> Res<Vec<u8>> {
-        let resp = self.http.get(url).send().map_err(network_error)?;
+        let resp = request(self.http.get(url), "Ресурс")?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }

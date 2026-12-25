@@ -67,6 +67,7 @@ fn scan(force: bool) {
     }
     let worker = std::thread::Builder::new().name("music-index".into()).spawn(|| loop {
         let (count, complete) = catalog::refresh();
+        yamusic_core::diagnostics::event("Индекс", if complete { "Обновлён" } else { "Обновлён частично" });
         let mut state = SCAN.lock().unwrap();
         if std::mem::take(&mut state.repeat) { continue; }
         state.running = false;

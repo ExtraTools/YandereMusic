@@ -1,0 +1,88 @@
+// Статичные пятна света и две половины звуковой волны.
+export component UpdateArt inherits Rectangle {
+    // 0 — ожидание, 1 — проверка, 2 — актуально, 3 — доступно,
+    // 4 — загрузка, 5 — установка, 6 — ошибка.
+    in property <int> state;
+    in property <int> progress;
+    in property <bool> motion;
+
+    // В покое не читаем часы Slint и не запрашиваем следующий кадр.
+    private property <angle> phase: root.motion && (root.state == 1 || root.state == 4)
+        ? mod(animation-tick(), 1800ms) / 1800ms * 360deg : 0deg;
+    private property <length> diameter: clamp(root.height * 0.46, 60px, 80px);
+    private property <length> radius: root.diameter / 2 + 7px;
+    private property <length> span: max(0px, root.width / 2 - root.radius - 22px);
+    private property <int> bars: max(1, round(root.span / 7px));
+
+    border-radius: 24px;
+    clip: true;
+    background: @radial-gradient(ellipse at root.width * 0.29 root.height * 0.6, #ed286e 0%, #881437 23%, #160912 58%, #0c0810 100%);
+    Rectangle {
+        background: @radial-gradient(ellipse at root.width * 0.72 root.height * 0.73, #b05dfb 0%, #6623e9bc 23%, #5012da00 57%);
+    }
+    Rectangle {
+        background: @radial-gradient(ellipse at root.width * 0.48 root.height * 0.23, #ffbc26 0%, #fb6623bd 26%, #ff451100 54%);
+    }
+
+    for side in 2: Rectangle {
+        x: side == 0 ? 11px : root.width / 2 + root.radius + 11px;
+        width: root.span;
+        for i in root.bars: Rectangle {
+            private property <float> distance: (i + 0.5) / root.bars;
+            private property <angle> beat: i * 57deg + side * 115deg - root.phase * 2;
+            x: parent.width * (side == 0 ? 1 - self.distance : self.distance) - self.width / 2;
+            width: 3px;
+            height: 3px + root.height * 0.3 * (1 - self.distance)
+                * (0.55 + 0.3 * Math.sin(self.beat) + 0.15 * Math.cos(i * 84deg + root.phase));
+            border-radius: 1.5px;
+            background: #fff.with-alpha(0.73 - 0.62 * self.distance);
+        }
+    }
+
+    Rectangle {
+        width: 2 * root.radius;
+        height: self.width;
+        border-radius: root.radius;
+        border-width: root.state == 4 ? 3px : 1px;
+        border-color: #ffffff55;
+        if root.state == 4 && root.progress > 0: Path {
+            // Дуга меняется только при поступлении нового процента загрузки.
+            private property <length> r: root.radius - 1.5px;
+            private property <angle> sweep: min(root.progress, 99.99) * 3.6deg;
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: self.width / 1px;
+            viewbox-height: self.height / 1px;
+            stroke: #ffeb00;
+            stroke-line-cap: round;
+            stroke-width: 3px;
+            commands: "M " + root.radius / 1px + " 1.5 A " + self.r / 1px + " " + self.r / 1px
+                + " 0 " + (root.progress > 50 ? 1 : 0) + " 1 "
+                + (root.radius + self.r * Math.sin(self.sweep)) / 1px + " "
+                + (root.radius - self.r * Math.cos(self.sweep)) / 1px;
+        }
+    }
+
+    Rectangle {
+        width: root.diameter;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: #ffeb00;
+        Path {
+            width: parent.width * 0.54;
+            height: self.width;
+            viewbox-width: 32;
+            viewbox-height: 32;
+            stroke: #141414;
+            stroke-width: self.width / 9;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            transform-rotation: root.state == 1 ? root.phase : 0deg;
+            commands: root.state == 2 ? "M4 16 L12 24 L28 8"
+                : root.state == 3 || root.state == 4 ? "M16 4 V20 M7 12 L16 21 L25 12 M6 28 H26"
+                : root.state == 5 ? "M16 21 V4 M7 13 L16 4 L25 13 M6 28 H26"
+                : root.state == 6 ? "M16 5 V18 M16 26 V26.5"
+                : "M4 12 A12.5 12.5 0 0 1 27 10 L28 12 M28 4 V12 H20 M28 20 A12.5 12.5 0 0 1 5 22 L4 20 M4 28 V20 H12";
+        }
+    }
+}

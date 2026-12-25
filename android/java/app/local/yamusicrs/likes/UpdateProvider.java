@@ -36,7 +36,7 @@ import javax.net.ssl.HttpsURLConnection;
 public final class UpdateProvider extends ContentProvider {
     private static final String MIME = "application/vnd.android.package-archive";
     // Состояния JNI в android/src/updates.rs.
-    private static final int IDLE = 0, BUSY = 1, FULL = 3, VERIFY = 4, WAIT_WIFI = 5, EMPTY = 6;
+    private static final int IDLE = 0, BUSY = 1, FULL = 3, VERIFY = 4, WAIT_WIFI = 5, EMPTY = 6, CANCELLED = 7;
     static final int READY = 2;
     private static final AtomicReference<Job> ACTIVE = new AtomicReference<>();
     private static volatile Prepared prepared;
@@ -115,7 +115,7 @@ public final class UpdateProvider extends ContentProvider {
             if (cancelled) {
                 result.file.delete();
                 prepared = null;
-                finish("Загрузка отменена", IDLE);
+                finish("Загрузка отменена", CANCELLED);
                 return;
             }
             finish("Сборка " + result.build + " проверена и готова к установке", READY);
@@ -188,7 +188,7 @@ public final class UpdateProvider extends ContentProvider {
                 }
                 job.ready(result, !automatic);
             } catch (IOException | RuntimeException | PackageManager.NameNotFoundException e) {
-                if (job.cancelled) job.finish("Загрузка отменена", IDLE);
+                if (job.cancelled) job.finish("Загрузка отменена", CANCELLED);
                 else if (patch && applying) job.finish("Патч не подошёл. Выбран полный APK", FULL);
                 else if (patch) job.finish("Не удалось получить патч. Повтори или скачай APK", IDLE);
                 else job.finish(applying ? "APK не прошёл проверку" : "Не удалось скачать APK. Повтори позже", IDLE);

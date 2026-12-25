@@ -226,17 +226,29 @@ impl Engine {
     }
 
     fn reset(&mut self) {
-        self.retry_audio = None;
         self.session = self.session.wrapping_add(1);
         self.progress.clear();
         self.uid.clear();
-        self.failed_prefetch = None;
-        self.errors_in_row = 0;
         self.ynison.reset();
         self.paused = true;
+        self.reset_playback();
+        let mut s = self.sh();
+        s.sleep_timer = None;
+        s.uid.clear();
+        s.login.clear();
+        s.has_plus = false;
+    }
+
+    /// Остановить оба потока, сбросить очередь и не принимать запоздалые
+    /// результаты загрузки трека (gen), перемотки и запросов волны (batch_gen).
+    fn reset_playback(&mut self) {
+        self.retry_audio = None;
+        self.failed_prefetch = None;
+        self.errors_in_row = 0;
         self.resume_at = None;
         self.stop_audio();
         self.release_output();
+        self.fade_in = Duration::ZERO;
         self.gen += 1;
         self.wave.reset(self.api.clone(), &self.bg);
         self.q.reset();
@@ -244,17 +256,23 @@ impl Engine {
         self.prefetching = None;
         self.current_buf = None;
         let mut s = self.sh();
+        s.track_generation = self.gen;
         s.track = None;
-        s.sleep_timer = None;
-        s.uid.clear();
-        s.login.clear();
-        s.has_plus = false;
+        s.upcoming = Arc::default();
+        s.playing = false;
+        s.buffering = false;
+        s.paused = self.paused;
+        s.disliked = false;
         s.error = None;
+        s.position = 0.0;
         s.duration = 0.0;
         s.format.clear();
         s.resumed = false;
         s.source = Source::Wave;
-        s.loading = false;
+        s.loading = !self.paused;
+        if matches!(s.sleep_timer, Some(SleepTimer::AfterTrack(_))) {
+            s.sleep_timer = None;
+        }
     }
 
     pub(super) fn set_source(&mut self, src: Source) {
@@ -463,9 +481,10 @@ impl Engine {
                     self.lose_ynison();
                 }
             }
-            Msg::TransferOut(session) if session != self.session => {}
-            Msg::TransferOut(_) => self.lose_ynison(),
+            Msg::TransferOut { session, request } if session != self.session || request != self.ynison.remote_request => {}
+            Msg::TransferOut { .. } => self.lose_ynison(),
             Msg::Claimed { session, done, .. } if session != self.session => done(Err("Аккаунт изменился".into())),
+            Msg::Claimed { request, done, .. } if request != self.ynison.remote_request => done(Err("Воспроизведение изменилось".into())),
             Msg::Claimed { res, done, .. } => {
                 match res {
                     Ok(Some(r)) => {
@@ -562,7 +581,9 @@ impl Engine {
                         self.error(format!("Не удалось получить треки волны: {e}"));
                         // Автоподготовка на паузе не должна каждые пять секунд включать сеть.
                         self.wave.retry_at = None;
-                        if !self.paused {
+                        if self.paused && self.q.current.is_none() {
+                            self.sh().loading = false;
+                        } else if !self.paused {
                             self.wave.attempts = self.wave.attempts.saturating_add(1);
                             if self.wave.attempts < 5 {
                                 let delay = 5 << (self.wave.attempts - 1);
@@ -616,7 +637,7 @@ impl Engine {
     }
 
     fn pause(&mut self) {
-        if self.retry_audio.take().is_some() {
+        if self.retry_audio.take().is_some() || (self.wave.retry_at.is_some() && self.q.current.is_none()) {
             self.sh().loading = false;
         }
         self.wave.retry_at = None;
@@ -662,7 +683,7 @@ impl Engine {
     }
 
     pub(super) fn cmd(&mut self, c: Cmd) {
-        if matches!(c, Cmd::PlayList { .. } | Cmd::Next | Cmd::Prev | Cmd::Jump(_) | Cmd::Wave(_) | Cmd::TuneWave(_)
+        if matches!(c, Cmd::PlayList { .. } | Cmd::Next | Cmd::Prev | Cmd::Jump(_) | Cmd::Wave(_) | Cmd::TuneWave(_) | Cmd::BackToWave
             | Cmd::Seek(_) | Cmd::Resume | Cmd::Pause | Cmd::PlayPause | Cmd::Shuffle(_) | Cmd::Enqueue { .. } | Cmd::Repeat(_)) {
             self.ynison.cancel_remote();
         }
@@ -763,6 +784,7 @@ impl Engine {
                 self.write_reaction(&track, Reaction::Dislike, remove, done);
             }
             Cmd::Wave(src) => self.start_wave(src, true),
+            Cmd::BackToWave => self.back_to_wave(),
             Cmd::TuneWave(settings) => {
                 self.start_wave(Source::Wave, false);
                 self.wave.session.clear();

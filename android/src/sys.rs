@@ -237,6 +237,34 @@ pub fn pick_update(patch: bool) {
     });
 }
 
+/// На потоке Slint только просим Activity показать системный выбор документа.
+pub fn export_log() {
+    if with_env(|env, activity| {
+        env.call_method(activity, jni_str!("exportLog"), jni_sig!("()V"), &[])?;
+        Ok(())
+    }).is_none() {
+        yamusic_core::config::log("не удалось открыть окно экспорта журнала");
+    }
+}
+
+/// Вызывается рабочим потоком Activity только после подтверждения места сохранения.
+#[no_mangle]
+pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_readLog<'a>(
+    mut env: jni::EnvUnowned<'a>, _: JClass<'a>,
+) -> jni::objects::JByteArray<'a> {
+    use jni::objects::JByteArray;
+    let result = env.with_env(|env| {
+        match yamusic_core::diagnostics::export() {
+            Ok(data) => env.byte_array_from_slice(data.as_bytes()),
+            Err(_) => Ok(JByteArray::null()),
+        }
+    });
+    match result.into_outcome() {
+        jni::Outcome::Ok(bytes) => bytes,
+        _ => JByteArray::null(),
+    }
+}
+
 pub fn find_music() {
     with_env(|env, activity| {
         env.call_method(activity, jni_str!("findMusic"), jni_sig!("()V"), &[])?;

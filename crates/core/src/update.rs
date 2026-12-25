@@ -186,8 +186,10 @@ fn android_release(app: AppInfo<'_>, installed: u32, data: &serde_json::Value) -
     let (version, number) = tag.strip_prefix('v').and_then(|s| s.split_once("-build"))
         .ok_or("Неизвестный формат выпуска")?;
     let build = number.parse::<u32>().map_err(|_| "Неизвестный номер сборки")?;
+    // У обычных выпусков два компонента (1.7), у исправлений три (1.7.1).
+    // Порядок обновления и совместимость патча определяет versionCode.
     if !(1..=2_100_000_000).contains(&build) || number != build.to_string()
-        || version.split('.').count() != 2
+        || !matches!(version.split('.').count(), 2 | 3)
         || !version.split('.').all(|n| n.parse::<u32>().is_ok_and(|v| n == v.to_string())) {
         return Err("Неизвестная версия".into());
     }
@@ -291,6 +293,39 @@ mod tests {
         data["prerelease"] = false.into();
         app.version = "1.2";
         assert!(android_release(app, 4, &data).unwrap().unwrap().patch.is_none());
+    }
+
+    #[test]
+    fn android_accepts_patch_versions_and_uses_the_installed_version_verbatim() {
+        let app = AppInfo { name: "Music", version: "1.7.1", repository: "https://github.com/ExtraTools/YandereMusic" };
+        let mut data = serde_json::json!({
+            "tag_name": "v1.7.2-build10",
+            "assets": [
+                {"name": "Music-1.7.2-build10-arm64.apk", "size": 512, "digest": format!("sha256:{}", "a".repeat(64))},
+                {"name": "Music-1.7.1-to-1.7.2-arm64.ympatch", "size": 256, "digest": format!("sha256:{}", "b".repeat(64))}
+            ]
+        });
+        let release = android_release(app, 9, &data).unwrap().unwrap();
+        assert_eq!(release.version, "1.7.2");
+        assert_eq!(release.build, 10);
+        assert!(release.apk.url.ends_with("/v1.7.2-build10/Music-1.7.2-build10-arm64.apk"));
+        assert!(release.patch.unwrap().url.ends_with("/v1.7.2-build10/Music-1.7.1-to-1.7.2-arm64.ympatch"));
+        assert!(android_release(app, 10, &data).unwrap().is_none());
+        assert!(android_release(app, 8, &data).unwrap().unwrap().patch.is_none());
+        data["assets"][1]["name"] = "Music-1.7-to-1.7.2-arm64.ympatch".into();
+        assert!(android_release(app, 9, &data).unwrap().unwrap().patch.is_none());
+        // Сборка 8 читает только теги из двух компонентов. Сборка 9 уже установлена.
+        data["tag_name"] = "v1.7-build9".into();
+        assert!(android_release(app, 9, &data).unwrap().is_none());
+    }
+
+    #[test]
+    fn android_rejects_malformed_patch_versions_even_for_old_builds() {
+        let app = AppInfo { name: "Music", version: "1.7.1", repository: "https://github.com/ExtraTools/YandereMusic" };
+        for version in ["1", "1.7.", "1..2", "1.7.01", "1.7.+1", "1.7.1.1", "1.7.1-beta", "1.7.1/other", "1.7.4294967296"] {
+            let data = serde_json::json!({"tag_name": format!("v{version}-build9")});
+            assert!(android_release(app, 9, &data).is_err(), "{version}");
+        }
     }
 
     #[test]

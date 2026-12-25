@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use yamusic_core::api::{Api, Track, STOPPED};
 use yamusic_core::config::log;
+use yamusic_core::diagnostics::event;
 use yamusic_core::data::save::{is_saved_in, save_track_at_quality, saved_already, saved_stems, track_file_stem, Naming};
 use yamusic_core::player::{LikeCompleted, Player, Status};
 
@@ -104,6 +105,7 @@ pub fn cancel() {
         state.backlog.clear();
         if let Some(stop) = &state.active { stop.store(true, Ordering::Release); }
         drop(state);
+        event("Загрузки", "Отмена");
         toast("Останавливаем скачивание…");
     }
 }
@@ -142,6 +144,7 @@ fn begin(mut state: std::sync::MutexGuard<'_, State>, req: Request, quality: usi
     state.active = Some(stop.clone());
 
     drop(state);
+    event("Загрузки", PROFILES[quality]);
     report(generation, true, 0, total, format!("Проверяем файлы · {total}"));
     toast(format!("Скачиваем {}", crate::pages::tracks_word(total as u64)));
     let worker = std::thread::Builder::new().name("music-download".into()).spawn(move || {
@@ -164,6 +167,7 @@ fn report(generation: u64, active: bool, done: usize, total: usize, text: String
 }
 
 fn finish(generation: u64, total: usize, (done, text): (usize, String)) {
+    event("Загрузки", "Очередь завершена");
     report(generation, false, done, total, text);
     pump();
 }
@@ -304,6 +308,7 @@ fn run(req: &Request, quality: usize, generation: u64, stop: &AtomicBool) -> (us
                 Ok(path) => {
                     library.record(dir, t, req.naming);
                     super::catalog::saved(t, path);
+                    event("Загрузки", "Трек сохранён");
                     saved += 1;
                     failed_in_row = 0;
                 }
@@ -314,12 +319,14 @@ fn run(req: &Request, quality: usize, generation: u64, stop: &AtomicBool) -> (us
                 Err(e) => {
                     failed += 1;
                     failed_in_row += 1;
-                    log(format!("скачивание {}: {e}", t.id));
+                    event("Загрузки", "Не удалось сохранить трек");
                     if e.contains("os error 28") {
+                        event("Загрузки", "Недостаточно места");
                         reason = "Не хватает места";
                         break;
                     }
                     if failed_in_row >= 5 {
+                        event("Загрузки", "Пять ошибок подряд");
                         reason = "Проверь сеть и память";
                         break;
                     }

@@ -150,6 +150,8 @@ pub enum Cmd {
     /// Дизлайк трека из меню или снять его, если уже стоит; трек не пропускается.
     DislikeTrack(Track, Option<LikeCompleted>),
     Wave(Source),
+    /// Закрыть текущий источник и сразу начать «Мою волну», даже с паузы.
+    BackToWave,
     /// Заново начать «Мою волну» с настройками (seeds `setting…`).
     TuneWave(Vec<String>),
     PlayList { source: Source, tracks: Vec<Track>, start: usize, after: After },
@@ -212,8 +214,8 @@ enum Msg {
     Prefetch { request: u64, key: PrefetchKey, res: Res<Audio> },
     Resume(u64, Res<Option<Resume>>),
     Remote { request: u64, paused: bool, res: Res<Option<Resume>> },
-    TransferOut(u64),
-    Claimed { session: u64, res: Res<Option<Resume>>, done: Box<dyn FnOnce(Res<()>) + Send> },
+    TransferOut { session: u64, request: u64 },
+    Claimed { session: u64, request: u64, res: Res<Option<Resume>>, done: Box<dyn FnOnce(Res<()>) + Send> },
     PlaySent,
 }
 
@@ -251,6 +253,33 @@ impl Player {
     }
 
     pub fn send(&self, c: Cmd) {
+        // Логируем вид команды до передачи движку. Содержимое команд приватно.
+        #[cfg(target_os = "android")]
+        crate::diagnostics::event("Плеер", match &c {
+            Cmd::Login(_) => "Подключение",
+            Cmd::Logout => "Выход",
+            Cmd::Pause => "Пауза",
+            Cmd::Resume => "Продолжить",
+            Cmd::PlayPause => "Воспроизведение или пауза",
+            Cmd::SetSleepTimer(_) => "Таймер",
+            Cmd::Visible(_) => "Изменилась видимость",
+            Cmd::Next => "Следующий трек",
+            Cmd::Prev => "Предыдущий трек",
+            Cmd::Jump(_) | Cmd::Enqueue { .. } => "Очередь",
+            Cmd::Seek(_) => "Перемотка",
+            Cmd::Volume(_) | Cmd::SystemVolume(..) | Cmd::Loudness(_) => "Громкость",
+            Cmd::LikeTrack(..) => "Отметка нравится",
+            Cmd::Dislike(_) | Cmd::DislikeTrack(..) => "Отметка не нравится",
+            Cmd::Wave(_) | Cmd::TuneWave(_) => "Запуск волны",
+            Cmd::BackToWave => "Возврат к Моей волне",
+            Cmd::PlayList { .. } => "Запуск списка",
+            Cmd::Repeat(_) => "Повтор",
+            Cmd::Shuffle(_) => "Перемешивание",
+            Cmd::AllowExplicit(_) => "Фильтр контента",
+            Cmd::Crossfade(_) => "Плавный переход",
+            Cmd::Leave(_) => "Завершение",
+            Cmd::TransferDevice(..) => "Выбор устройства",
+        });
         let _ = self.tx.send(Msg::Cmd(c));
     }
 

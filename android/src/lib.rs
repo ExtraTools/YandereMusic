@@ -7,6 +7,7 @@ mod home;
 mod icons;
 mod media;
 mod mood;
+mod navigation;
 mod now;
 mod original;
 mod pages;
@@ -27,6 +28,7 @@ use std::time::{Duration, Instant};
 use yamusic_core::api::{self, auth, Api, Track};
 use yamusic_core::config::{self, log};
 use yamusic_core::data::assets;
+use yamusic_core::diagnostics;
 use yamusic_core::player::{After, Cmd, ListKind, Player, Repeat, Shared, SleepTimer, Source, Status};
 
 slint::include_modules!();
@@ -166,6 +168,7 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     match event {
         PollEvent::Main(MainEvent::Start | MainEvent::Resume { .. }) => {
             if !VISIBLE.swap(true, Ordering::AcqRel) {
+                diagnostics::event("Окно", "На экране");
                 if let Some(p) = PLAYER.get() { p.send(Cmd::Visible(true)); }
                 updates::resume();
                 // При возврате из файлового менеджера музыка могла измениться.
@@ -177,11 +180,14 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
         }
         PollEvent::Main(MainEvent::Stop | MainEvent::Destroy) => {
             if matches!(event, PollEvent::Main(MainEvent::Destroy)) && sys::changing_configuration() {
+                diagnostics::event("Окно", "Пересоздание");
                 pages::recreation::retain();
             }
             if VISIBLE.swap(false, Ordering::AcqRel) {
                 if let Some(p) = PLAYER.get() { p.send(Cmd::Visible(false)); }
             }
+            diagnostics::event("Окно", "В фоне или закрыто");
+            diagnostics::flush();
             settings::flush();
         }
         _ => {}
@@ -190,6 +196,7 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
         pages::trim();
     }
     if let PollEvent::Main(MainEvent::LowMemory) = event {
+        diagnostics::event("Память", "Система запросила очистку");
         IMAGES.with(|i| i.clear());
         // Полную очистку аллокатора запрашиваем только при нехватке памяти.
         // M_PURGE_ALL у scudo, Android 12+. На старых версиях вызов просто ничего не делает.
@@ -236,11 +243,14 @@ fn run() -> Result<(), slint::PlatformError> {
     let navigation = pages::recreation::take();
     std::thread::spawn(move || {
         let cfg = settings::load();
+        diagnostics::init(cfg.diagnostics);
+        diagnostics::event("Запуск", concat!("Музыка ", env!("ANDROID_VERSION_NAME"), " · сборка ", env!("ANDROID_VERSION_CODE")));
         let staged = sys::cache_base().join("updates").read_dir()
             .is_ok_and(|mut entries| entries.next().is_some());
         session.post(move || {
             let Some(ui) = weak.upgrade() else { return };
             profile::bind(&ui, player);
+            navigation::bind(&ui, &cfg.android_tabs);
             updates::bind(&ui, staged);
             download::bind(&ui);
             api::QUALITY.store(cfg.quality, Ordering::Relaxed);
@@ -491,10 +501,7 @@ fn bind_player(ui: &App, player: &Player) {
         }
     });
     let p = player.clone();
-    now.on_back_to_wave(move || {
-        p.send(Cmd::Wave(Source::Wave));
-        p.send(Cmd::Resume);
-    });
+    now.on_back_to_wave(move || p.send(Cmd::BackToWave));
     let p = player.clone();
     now.on_jump(move |i| p.send(Cmd::Jump(i as usize)));
     let weak = ui.as_weak();
