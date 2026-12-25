@@ -128,16 +128,24 @@ impl Buf {
                     let _ = b.cv.wait_timeout(st, Duration::from_millis(500)).unwrap();
                     continue;
                 }
+                let can_continue = st.ranges.is_empty() && have == st.have;
                 drop(st);
                 if let Some(pos) = wanted {
-                    let range = reopen(pos).and_then(|next| {
-                        let part = Segment::from_response(&next, pos, segment.total)?;
+                    let mut open_range = |from| {
+                        let next = reopen(from)?;
+                        let part = Segment::from_response(&next, from, segment.total)?;
                         if part.total != segment.total
                             || etag.as_ref().is_some_and(|tag| next.headers().get(reqwest::header::ETAG) != Some(tag)) {
                             return Err("версия файла изменилась".into());
                         }
                         Ok((next, part))
-                    });
+                    };
+                    // После скачка за пределы префикса исходный поток уже не закроет пробел.
+                    let range = if can_continue {
+                        open_range(pos).map_err(|_| ())
+                    } else {
+                        reconnect(&b, &mut open_range, pos, &mut failures, true)
+                    };
                     match range {
                         Ok((next, part)) => {
                             resp = next;
@@ -148,7 +156,7 @@ impl Buf {
                         Err(_) => {
                             // Сервер без поддержки Range: продолжаем целую исходную загрузку.
                             let mut st = b.state.lock().unwrap();
-                            if st.ranges.is_empty() && have == st.have {
+                            if can_continue {
                                 st.sequential = true;
                             } else {
                                 st.err = Some("сеть: не удалось открыть участок трека".into());
@@ -494,7 +502,14 @@ mod tests {
                 }
             }
         });
-        let buf = Buf::download(api.open_from(&url, 0).unwrap(), move |from| api.open_from(&url, from)).unwrap();
+        let mut interrupted = false;
+        let buf = Buf::download(api.open_from(&url, 0).unwrap(), move |from| {
+            if from == 50_000 && !interrupted {
+                interrupted = true;
+                return Err("сеть: обрыв при перемотке назад".into());
+            }
+            api.open_from(&url, from)
+        }).unwrap();
         let mut reader = buf.reader();
         let mut bytes = [0; 5];
         reader.read_exact(&mut bytes[..2]).unwrap();
