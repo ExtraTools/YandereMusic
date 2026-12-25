@@ -242,8 +242,12 @@ export component App inherits EdgeSwipeGuard {
     out property <length> wave-shift: root.wide-wave ? root.rail-width + min(600px, (root.width - root.rail-width) * 0.52) / 2 - root.width / 2 : 0px;
     property <length> rail-width: root.rail ? 88px : 0px;
     // Вкладки 64 dp и системная навигация под ними: полоска жестов или три кнопки (#96).
-    property <length> nav-height: (root.rail ? 0px : 64px) + root.safe-area-insets.bottom;
-    property <length> page-bottom: root.nav-height + (Now.has-track ? 84px : 16px);
+    // В коротком окне оставляем место под шапкой хотя бы для одной строки и прокрутки.
+    property <length> page-space: root.height - root.safe-top - 56px - root.safe-bottom;
+    property <bool> show-tabs: !Pages.shown || root.rail || root.page-space >= 64px + 16px + 64px;
+    property <length> nav-height: (root.rail || !root.show-tabs ? 0px : 64px) + root.safe-bottom;
+    property <bool> show-mini: Now.has-track && root.page-space >= (root.rail ? 0px : 64px) + 84px + 80px;
+    property <length> page-bottom: root.nav-height + (root.show-mini ? 84px : 16px);
     in property <bool> login-retry;
     in property <string> login-code;
     in property <string> login-hint;
@@ -697,14 +701,14 @@ export component App inherits EdgeSwipeGuard {
         bottom: root.page-bottom;
     }
 
-    if root.logged-in && Pages.shown && Now.has-track && !Pages.viewer-open: MiniPlayer {
+    if root.logged-in && Pages.shown && root.show-mini && !Pages.viewer-open: MiniPlayer {
         x: root.rail-width + (root.width - root.rail-width - self.width) / 2;
         y: root.height - root.nav-height - self.height - 6px;
         width: min(root.width - root.rail-width - 24px, 680px);
         open => { player.open = true; }
     }
 
-    if root.logged-in && !Pages.viewer-open: nav := Rectangle {
+    if root.logged-in && root.show-tabs && !Pages.viewer-open: nav := Rectangle {
         x: 0;
         y: root.height - self.height;
         width: root.rail ? root.rail-width : root.width;
