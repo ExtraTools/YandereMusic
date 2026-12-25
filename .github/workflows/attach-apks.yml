@@ -1,0 +1,27 @@
+name: Прикрепить проверенные APK 1.0–1.2
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  attach:
+    if: github.ref == 'refs/heads/main' && github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Проверить SHA-256 и прикрепить APK без замены существующих файлов
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          attach() {
+            local tag="$1" rev="$2" name="$3" sha="$4"
+            gh api "repos/$GITHUB_REPOSITORY/contents/releases/$name?ref=$rev" -H 'Accept: application/vnd.github.raw+json' > "$name"
+            echo "$sha  $name" | sha256sum --check
+            if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$name"; then
+              gh release upload "$tag" "$name" -R "$GITHUB_REPOSITORY"
+            fi
+          }
+          attach v1.0-build1 fcb711c6cda32c47f7d37f56326dcc1a8d280949 YandexMusic-1.0-build1-arm64.apk 1df94c215a4936677241669cf0e845b7749d994b46f3b7c120489ae917c2ba45
+          attach v1.1-build2 f6072328cc7856ab88581f9dd661d75991aab251 Music-1.1-build2-arm64-DEBUG.apk b175a10aae1e28b341358227f07152a16ab4bbb84f4979c7776ab468527e1335
+          attach v1.2-build3 92b4bbfaa06842488c582314c54bb61b8e94dd46 Music-1.2-build3-arm64.apk eb3b1b5d10e07f5b00208b99b3cb932692730cd90f815fabd48265fe4f6d4a57
