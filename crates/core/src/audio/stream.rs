@@ -488,9 +488,12 @@ mod tests {
                 }
                 if start == 0 {
                     write!(client, "HTTP/1.1 200 OK\r\nContent-Length: 200000\r\n\r\nab").unwrap();
-                    rx.recv_timeout(Duration::from_secs(5)).unwrap();
-                    // Ждём запроса читателя, прежде чем прислать следующий кусок.
-                    client.write_all(b"cd").unwrap();
+                    // Медленный ответ продолжается до фактического запроса диапазона.
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    while rx.recv_timeout(Duration::from_millis(20)).is_err() {
+                        assert!(std::time::Instant::now() < deadline, "нет запроса Range");
+                        client.write_all(b"cd").unwrap();
+                    }
                     continue;
                 }
                 assert!(request.to_ascii_lowercase().contains(&format!("range: bytes={start}-")));
@@ -504,6 +507,9 @@ mod tests {
         });
         let mut interrupted = false;
         let buf = Buf::download(api.open_from(&url, 0).unwrap(), move |from| {
+            if from == 150_000 {
+                tx.send(()).unwrap();
+            }
             if from == 50_000 && !interrupted {
                 interrupted = true;
                 return Err("сеть: обрыв при перемотке назад".into());
@@ -515,14 +521,6 @@ mod tests {
         reader.read_exact(&mut bytes[..2]).unwrap();
         assert_eq!(&bytes[..2], b"ab");
         reader.seek(SeekFrom::Start(150_000)).unwrap();
-        let guard = buf.clone();
-        std::thread::spawn(move || {
-            let mut st = guard.state.lock().unwrap();
-            while st.wanted != Some(150_000) {
-                st = guard.cv.wait_timeout(st, Duration::from_secs(1)).unwrap().0;
-            }
-            tx.send(()).unwrap();
-        });
         reader.read_exact(&mut bytes).unwrap();
         assert_eq!(&bytes, b"seekx");
         reader.seek(SeekFrom::Start(50_000)).unwrap();
