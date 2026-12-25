@@ -213,6 +213,10 @@ fn run() -> Result<(), slint::PlatformError> {
             if let Some(ui) = weak.upgrade() {
                 sync(&ui, &player, &wave, &queue);
                 tick_sleep(&ui, &player, &sleep);
+                if ui.get_logged_in() {
+                    let target = LINK_TARGET.lock().ok().and_then(|mut slot| slot.take());
+                    if let Some(target) = target { ui.invoke_reveal_link(); pages::open(&target); }
+                }
             }
         }
     };
@@ -799,4 +803,17 @@ fn install_wave(ui: &App, fragment: String, wave: Rc<RefCell<Option<wave_gl::Wav
     if let Err(e) = res {
         log(format!("волна: {e:?}"));
     }
+}
+
+static LINK_TARGET: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_spolzermod_yamusicrs_MusicActivity_route(
+    mut env: jni::JNIEnv, _: jni::objects::JClass, value: jni::objects::JString,
+) {
+    if let Ok(s) = env.get_string(&value) {
+        if let Ok(mut pending) = LINK_TARGET.lock() {
+            *pending = Some(s.into());
+        }
+    };
 }

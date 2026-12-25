@@ -62,7 +62,7 @@ pub fn bind(ui: &App, player: &Player) {
     p.set_eq_gains(gains_model(&c.eq_gains));
     let names: Vec<SharedString> = eq::PRESETS.iter().map(|(n, _)| (*n).into()).collect();
     p.set_eq_presets(ModelRc::from(Rc::new(VecModel::from(names))));
-    p.set_version("1.2.2 Лайки · 2".into());
+    p.set_version("1.0 · сборка 1".into());
     api::ALLOW_EXPLICIT.store(c.allow_explicit, Relaxed);
     api::ADD_TO_END.store(c.add_to_end, Relaxed);
     player.send(Cmd::AllowExplicit(c.allow_explicit));

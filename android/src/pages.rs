@@ -66,6 +66,7 @@ enum Key {
     Similar(String),
     About(String),
     Album(String),
+    SharedTrack(String),
     Playlist(String, String),
     Likes,
     LikedArtists,
@@ -663,6 +664,7 @@ pub fn open(target: &str) {
 fn open_target(target: &str, title: &str) {
     let (kind, arg) = target.split_once(':').unwrap_or((target, ""));
     let key = match kind {
+        "shared-track" => Key::SharedTrack(arg.into()),
         "album" => Key::Album(arg.into()),
         "playlist" => match arg.split_once(':') {
             Some((u, k)) => Key::Playlist(u.into(), k.into()),
@@ -1449,6 +1451,11 @@ fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
             let liked = api.liked_playlist_keys(uid).is_ok_and(|keys| keys.contains(&format!("playlist:{u}:{k}")));
             let head = Block { subtitle: sub, image: p.covers.first().cloned(), text: likes_text(p.likes), liked, ..Block::new(LIST_HEAD, &p.title) };
             PageData { entity: Entity::Playlist(p.uid.clone(), p.kind.clone()), ..PageData::new(&p.title, vec![head, Block { best: true, ..Block::tracks("", tracks) }]) }
+        }
+        Key::SharedTrack(id) => {
+            let tracks = api.tracks(std::slice::from_ref(id))?;
+            let title = tracks.first().map(|t| t.title.clone()).unwrap_or_else(|| "Трек недоступен".into());
+            PageData::new(&title, vec![Block::tracks("", tracks)])
         }
         Key::Likes => {
             let tracks = api.liked_tracks(uid)?;

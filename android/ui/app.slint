@@ -184,6 +184,15 @@ export component App inherits EdgeSwipeGuard {
 
     in property <Icons> icons;
     in property <bool> logged-in;
+    callback reveal-link();
+    reveal-link => {
+        Prof.screen = 0;
+        Pages.viewer-open = false;
+        Pages.menu-open = false;
+        player.lyrics-full = false;
+        player.queue-open = false;
+        player.open = false;
+    }
 
     property <bool> rail: root.width >= 600px && root.height >= 300px;
     property <bool> wide-wave: root.width >= 540px && root.width > root.height;

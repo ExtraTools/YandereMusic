@@ -1,6 +1,6 @@
 [package]
 name = "yamusic-core"
-version = "1.2.2"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.95"
 license = "GPL-3.0-only"

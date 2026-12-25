@@ -1,11 +1,11 @@
 [package]
 name = "yamusic-rs"
-version = "1.2.2"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.95"
 license = "GPL-3.0-only"
 description = "Яндекс Музыка RS — неофициальный клиент Яндекс Музыки на Rust"
-repository = "https://github.com/SpolzerMod/yamusic-rs"
+repository = "https://github.com/ExtraTools/YandereMusic"
 
 [workspace]
 members = [".", "crates/core"]
