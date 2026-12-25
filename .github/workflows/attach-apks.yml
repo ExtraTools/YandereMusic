@@ -1,86 +1,69 @@
-name: Прикрепить проверенные файлы выпуска
-on: workflow_dispatch
+name: Прикрепить APK и патчи к черновикам
+on:
+  workflow_dispatch:
+    inputs:
+      archive:
+        description: Полный SHA коммита ветки releases
+        type: string
+        required: true
+      drafts:
+        description: Номера черновиков GitHub Releases через пробел
+        type: string
+        required: true
+
 permissions:
   contents: write
+
 jobs:
   attach:
     if: github.ref == 'refs/heads/main' && github.repository == 'ExtraTools/YandereMusic'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - name: Проверить SHA-256 и прикрепить APK без замены существующих файлов
-        if: github.event.repository.private
+      - name: Проверить архив и контрольные суммы
         env:
-          GH_TOKEN: ${{ github.token }}
+          ARCHIVE: ${{ inputs.archive }}
         shell: bash
         run: |
           set -euo pipefail
-          attach() {
-            local tag="$1" rev="$2" name="$3" sha="$4"
-            curl --fail --silent --show-error --retry 2 -H "Authorization: Bearer $GH_TOKEN" \
-              -H 'Accept: application/vnd.github.raw+json' -o "$name" \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/releases/$name?ref=$rev"
-            echo "$sha  $name" | sha256sum --check
-            if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$name"; then
-              gh release upload "$tag" "$name" -R "$GITHUB_REPOSITORY"
-            fi
-          }
-          attach v1.0-build1 fcb711c6cda32c47f7d37f56326dcc1a8d280949 YandexMusic-1.0-build1-arm64.apk 1df94c215a4936677241669cf0e845b7749d994b46f3b7c120489ae917c2ba45
-          attach v1.1-build2 f6072328cc7856ab88581f9dd661d75991aab251 Music-1.1-build2-arm64-DEBUG.apk b175a10aae1e28b341358227f07152a16ab4bbb84f4979c7776ab468527e1335
-          attach v1.2-build3 92b4bbfaa06842488c582314c54bb61b8e94dd46 Music-1.2-build3-arm64.apk eb3b1b5d10e07f5b00208b99b3cb932692730cd90f815fabd48265fe4f6d4a57
-      - name: Подготовить файлы 1.7.1 из проверенного тега
-        if: github.event.repository.private == false
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag=v1.7-build9
-          rev=1fe296e46593241659eda5459574c752e0e5977d
           git init -q
-          git fetch --quiet --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$tag:refs/tags/$tag"
-          test "$(git rev-parse "$tag^{commit}")" = "$rev"
-          git checkout -q --detach "$rev"
-          mkdir files classes
-          # Клиент 1.7 распознаёт только два числа в версии тега и имён загрузки.
-          cp releases/Music-1.7.1-build9-arm64.apk files/Music-1.7-build9-arm64.apk
-          cp releases/Music-1.7-to-1.7.1-arm64.ympatch files/Music-1.7-to-1.7-arm64.ympatch
-          cp CHANGELOG-1.7.1.md files/CHANGELOG-1.7.1.md
-          cp releases/README.md files/YandereMusic-1.7.1-versions.md
-          (cd files && sha256sum --check <<'SUMS'
-          30a8366faa3a27323892335a73b58e19d2d5ea82374f1e3b99d92816f272aa77  Music-1.7-build9-arm64.apk
-          639f1852c009ab7541c3eedd4c5080905125e2e3b306ded70b027363f54a7556  Music-1.7-to-1.7-arm64.ympatch
-          6d7cbeb054998abbef34d5e7600ba219074abbbf3488ddf94364be9723c486d6  CHANGELOG-1.7.1.md
-          239394110c368bde5a703ded1c7eb2a683a24a247a51655d9cb5fcaec3734dc2  YandereMusic-1.7.1-versions.md
-          SUMS
-          )
-          git archive --format=zip --prefix=YandereMusic-1.7.1-build9/ -o files/YandereMusic-1.7.1-build9-source.zip \
-            "$tag" -- . ':!releases/*.apk' ':!releases/*.ympatch'
-          "$JAVA_HOME_21_X64/bin/javac" --release 17 -encoding UTF-8 -d classes \
-            android/java/app/local/yamusicrs/likes/UpdatePatch.java tools/ApplyPatch.java
-          "$JAVA_HOME_21_X64/bin/jar" --create --date=2026-12-25T00:00:00Z --file files/Music-1.7-to-1.7.1.jar \
-            --main-class app.local.yamusicrs.likes.ApplyPatch -C classes .
-          "$JAVA_HOME_21_X64/bin/java" -jar files/Music-1.7-to-1.7.1.jar releases/Music-1.7-build8-arm64.apk \
-            files/Music-1.7-to-1.7-arm64.ympatch 30a8366faa3a27323892335a73b58e19d2d5ea82374f1e3b99d92816f272aa77 result.apk
-          cmp result.apk files/Music-1.7-build9-arm64.apk
-          (cd files && sha256sum Music-* CHANGELOG-1.7.1.md YandereMusic-* > SHA256SUMS)
-      - name: Прикрепить проверенные файлы к черновику 1.7.1 без перезаписи
-        if: github.event.repository.private == false
+          git fetch -q --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" refs/heads/releases
+          test "$(git rev-parse FETCH_HEAD)" = "$ARCHIVE"
+          git checkout -q --detach FETCH_HEAD
+          sha256sum --check SHA256SUMS
+
+      - name: Загрузить проверенные файлы без замены и публикации
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
+          DRAFTS: ${{ inputs.drafts }}
         run: |
           set -euo pipefail
-          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/497706042")
-          jq -e '.draft and .tag_name == "v1.7-build9"' <<< "$release" >/dev/null
-          missing=()
-          for file in files/*; do
-            name=$(basename "$file")
-            if jq -e --arg name "$name" '.assets[] | select(.name == $name)' <<< "$release" >/dev/null; then
-              digest=$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .digest' <<< "$release")
-              test "$digest" = "sha256:$(sha256sum "$file" | cut -d' ' -f1)"
-            else
-              missing+=("$file")
-            fi
+          read -r -a ids <<< "$DRAFTS"
+          (( ${#ids[@]} > 0 ))
+          for id in "${ids[@]}"; do
+            [[ $id =~ ^[0-9]+$ ]]
+            endpoint="repos/$GITHUB_REPOSITORY/releases/$id"
+            draft=$(gh api "$endpoint")
+            tag=$(jq -er 'select(.draft and (.prerelease | not)) | .tag_name' <<< "$draft")
+            [[ $tag =~ ^(stage-)?v([0-9]+\.[0-9]+(\.[0-9]+)?)-build([0-9]+)$ ]]
+            version=${BASH_REMATCH[2]}
+            build=${BASH_REMATCH[4]}
+            apk="apk/Music-$version-build$build-arm64.apk"
+            shopt -s nullglob
+            patches=(patches/Music-*-to-"$version"-arm64.ympatch)
+            (( ${#patches[@]} <= 1 ))
+            for file in "$apk" "${patches[@]}"; do
+              sha=$(sha256sum "$file" | cut -d' ' -f1)
+              grep -Fxq "$sha  $file" SHA256SUMS
+              name=${file##*/}
+              if ! jq -e --arg n "$name" 'any(.assets[]; .name == $n)' <<< "$draft" >/dev/null; then
+                gh api "$endpoint" | jq -e --arg tag "$tag" '.draft and .tag_name == $tag' >/dev/null
+                curl --fail --silent --show-error -H "Authorization: Bearer $GH_TOKEN" \
+                  -H 'Content-Type: application/octet-stream' --data-binary "@$file" \
+                  "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$id/assets?name=$name" >/dev/null
+              fi
+              gh api "$endpoint" | jq -e --arg n "$name" --arg digest "sha256:$sha" \
+                '.draft and any(.assets[]; .name == $n and .digest == $digest)' >/dev/null
+            done
           done
-          if (( ${#missing[@]} )); then
-            gh release upload v1.7-build9 "${missing[@]}" -R "$GITHUB_REPOSITORY"
-          fi
