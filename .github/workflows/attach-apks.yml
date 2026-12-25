@@ -1,14 +1,15 @@
-name: Прикрепить проверенные APK 1.0–1.2
+name: Прикрепить проверенные файлы выпуска
 on: workflow_dispatch
 permissions:
   contents: write
 jobs:
   attach:
-    if: github.ref == 'refs/heads/main' && github.event.repository.private
+    if: github.ref == 'refs/heads/main' && github.repository == 'ExtraTools/YandereMusic'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Проверить SHA-256 и прикрепить APK без замены существующих файлов
+        if: github.event.repository.private
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -27,3 +28,56 @@ jobs:
           attach v1.0-build1 fcb711c6cda32c47f7d37f56326dcc1a8d280949 YandexMusic-1.0-build1-arm64.apk 1df94c215a4936677241669cf0e845b7749d994b46f3b7c120489ae917c2ba45
           attach v1.1-build2 f6072328cc7856ab88581f9dd661d75991aab251 Music-1.1-build2-arm64-DEBUG.apk b175a10aae1e28b341358227f07152a16ab4bbb84f4979c7776ab468527e1335
           attach v1.2-build3 92b4bbfaa06842488c582314c54bb61b8e94dd46 Music-1.2-build3-arm64.apk eb3b1b5d10e07f5b00208b99b3cb932692730cd90f815fabd48265fe4f6d4a57
+      - name: Подготовить файлы 1.7 из проверенного тега
+        if: github.event.repository.private == false
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v1.7-build8
+          rev=17d461f61d1ff78ca5ba4fe7654680f1244306c4
+          git init -q
+          git fetch --quiet --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$tag:refs/tags/$tag"
+          test "$(git rev-parse "$tag^{commit}")" = "$rev"
+          git checkout -q --detach "$rev"
+          mkdir files classes
+          cp releases/{Music-1.6-to-1.7-arm64.ympatch,Music-1.7-build8-arm64.apk} CHANGELOG-1.7.md files/
+          cp releases/README.md files/YandereMusic-1.7-versions.md
+          (cd files && sha256sum --check <<'SUMS'
+          f5b18d6f20cd6d97ced290c6a59ec687e5adeffa11ed82746bf67fb7f3165ebb  Music-1.6-to-1.7-arm64.ympatch
+          2fac9e2343fe1c061b6e432427aa26bebf3ecdacdde11ccf857b91ba409e8966  Music-1.7-build8-arm64.apk
+          730c367f5b094825c2d8f7e36eaefaaf50c2b2f989f17889edc1beb558ed07b0  CHANGELOG-1.7.md
+          07f56c8c7287dd64dfce8c02840c35535182f6a199aa825477bf7f3c2063cd78  YandereMusic-1.7-versions.md
+          SUMS
+          )
+          git archive --format=zip --prefix=YandereMusic-1.7-build8/ -o files/YandereMusic-1.7-build8-source.zip \
+            "$tag" -- . ':!releases/*.apk' ':!releases/*.ympatch'
+          "$JAVA_HOME_21_X64/bin/javac" --release 17 -encoding UTF-8 -d classes \
+            android/java/app/local/yamusicrs/likes/UpdatePatch.java tools/ApplyPatch.java
+          "$JAVA_HOME_21_X64/bin/jar" --create --date=2026-12-25T00:00:00Z --file files/Music-1.6-to-1.7.jar \
+            --main-class app.local.yamusicrs.likes.ApplyPatch -C classes .
+          "$JAVA_HOME_21_X64/bin/java" -jar files/Music-1.6-to-1.7.jar releases/Music-1.6-build7-arm64.apk \
+            files/Music-1.6-to-1.7-arm64.ympatch 2fac9e2343fe1c061b6e432427aa26bebf3ecdacdde11ccf857b91ba409e8966 result.apk
+          cmp result.apk files/Music-1.7-build8-arm64.apk
+          (cd files && sha256sum Music-* CHANGELOG-1.7.md YandereMusic-* > SHA256SUMS)
+      - name: Прикрепить проверенные файлы к черновику 1.7 без перезаписи
+        if: github.event.repository.private == false
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/497620143")
+          jq -e '.draft and .tag_name == "v1.7-build8"' <<< "$release" >/dev/null
+          missing=()
+          for file in files/*; do
+            name=$(basename "$file")
+            if jq -e --arg name "$name" '.assets[] | select(.name == $name)' <<< "$release" >/dev/null; then
+              digest=$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .digest' <<< "$release")
+              test "$digest" = "sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            else
+              missing+=("$file")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            gh release upload v1.7-build8 "${missing[@]}" -R "$GITHUB_REPOSITORY"
+          fi
