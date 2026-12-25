@@ -22,6 +22,7 @@ import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -93,6 +94,7 @@ public class MediaService extends Service {
 
     private static Context app;
     private static MediaSession session;
+    private static SessionPublisher publisher;
     private static Notification notification;
     private static MediaService running;
     private static boolean playing;
@@ -177,7 +179,11 @@ public class MediaService extends Service {
         endInterruption();
         setPlaying(false);
         if (app != null) app.getSystemService(NotificationManager.class).cancel(ID);
-        if (session != null) session.release();
+        if (session != null) {
+            session.setCallback(null);
+            publisher.close();
+            publisher = null;
+        }
         session = null;
         state = null;
         notification = null;
@@ -204,11 +210,47 @@ public class MediaService extends Service {
         if (active) action(PAUSE);
     }
 
+    // Вызовы MediaSession через Binder могут ждать системный процесс несколько секунд.
+    // Публикуем только последний ожидающий снимок, освобождаем сессию в том же порядке.
+    private static final class SessionPublisher {
+        private final MediaSession target;
+        private final Handler worker;
+        private State sent;
+        private Bitmap sentArt;
+
+        SessionPublisher(MediaSession target) {
+            this.target = target;
+            HandlerThread thread = new HandlerThread("MusicSession");
+            thread.start();
+            worker = new Handler(thread.getLooper());
+        }
+
+        void submit(State next, Bitmap art) {
+            worker.removeCallbacksAndMessages(null);
+            worker.post(() -> {
+                try {
+                    writeSession(target, next, art, !next.sameTrack(sent) || art != sentArt);
+                    sent = next;
+                    sentArt = art;
+                } catch (IllegalStateException | SecurityException e) {
+                    main.post(() -> {
+                        if (publisher == this) unavailable();
+                    });
+                }
+            });
+        }
+
+        void close() {
+            worker.removeCallbacksAndMessages(null);
+            worker.post(target::release);
+            worker.getLooper().quitSafely();
+        }
+    }
+
     private static void show(Context ctx, State current, State previous) {
-        String title = current.title, artist = current.artist;
-        boolean isPlaying = current.active(), liked = current.liked;
         if (session == null) {
             session = new MediaSession(ctx, "YandereMusic");
+            publisher = new SessionPublisher(session);
             session.setCallback(new MediaSession.Callback() {
                 public void onPlay() { command(PLAY); }
                 public void onPause() { command(PAUSE); }
@@ -225,17 +267,21 @@ public class MediaService extends Service {
             if (open != null) session.setSessionActivity(PendingIntent.getActivity(ctx, 0, open, PendingIntent.FLAG_IMMUTABLE));
             session.setActive(true);
         }
-        Bitmap art = artwork;
-        boolean same = current.sameTrack(previous);
-        if (!same) {
+        publisher.submit(current, artwork);
+        showNotification(ctx, current, previous);
+    }
+
+    private static void writeSession(MediaSession target, State current, Bitmap art, boolean metadataChanged) {
+        boolean liked = current.liked;
+        if (metadataChanged) {
             MediaMetadata.Builder meta = new MediaMetadata.Builder()
-                    .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, current.title)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, current.artist)
                     .putLong(MediaMetadata.METADATA_KEY_DURATION, current.duration);
             if (art != null) meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
-            session.setMetadata(meta.build());
+            target.setMetadata(meta.build());
         }
-        session.setPlaybackState(new PlaybackState.Builder()
+        target.setPlaybackState(new PlaybackState.Builder()
                 .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
                         | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                         | PlaybackState.ACTION_SEEK_TO | PlaybackState.ACTION_STOP)
@@ -247,10 +293,14 @@ public class MediaService extends Service {
                 .addCustomAction(new PlaybackState.CustomAction.Builder("like", liked ? "Убрать из «Мне нравится»" : "Нравится",
                         liked ? R.drawable.ic_liked : R.drawable.ic_like).build())
                 .build());
+    }
 
-        // Если меняется только позиция или буферизация, MediaSession уже обновлена.
+    private static void showNotification(Context ctx, State current, State previous) {
+        String title = current.title, artist = current.artist;
+        boolean isPlaying = current.active(), liked = current.liked;
+        // При изменении позиции или буферизации достаточно обновить MediaSession.
         // Повторный startForeground на каждом таком переходе блокирует главный поток в Binder.
-        if (same && previous.active() == isPlaying && previous.liked == liked) {
+        if (current.sameTrack(previous) && previous.active() == isPlaying && previous.liked == liked) {
             if (isPlaying && interruption == Interruption.RESUMING) endInterruption();
             return;
         }
@@ -265,7 +315,7 @@ public class MediaService extends Service {
                 .setSmallIcon(R.drawable.ic_star)
                 .setContentTitle(title)
                 .setContentText(artist)
-                .setLargeIcon(art)
+                .setLargeIcon(artwork)
                 .setContentIntent(session.getController().getSessionActivity())
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setShowWhen(false)
