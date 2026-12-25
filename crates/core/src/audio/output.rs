@@ -207,6 +207,10 @@ fn build<T: SizedSample + FromSample<f32>>(
         move |data, _| fill(data, &mut mixer, channels),
         // ALSA на POLLERR зовёт сюда без паузы, пока поток жив (#82): пишем только первую ошибку.
         move |e| {
+            // AAudio продолжает работать после опустошения буфера.
+            if e.kind() == cpal::ErrorKind::Xrun {
+                return;
+            }
             if !broken.swap(true, Ordering::Relaxed) {
                 log(format!("аудиовыход: {e}"));
             }
