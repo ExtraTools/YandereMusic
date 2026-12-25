@@ -34,6 +34,7 @@ pub mod api {
         pub id: String,
         pub artists: String,
         pub title: String,
+        pub version: String,
         pub position: Option<usize>,
     }
 }
@@ -126,7 +127,7 @@ fn track(s: &str) -> Track {
         Some('x') => "Ещё одно",
         _ => s,
     };
-    Track { id: s.into(), artists: "Артист".into(), title: title.into(), position: None }
+    Track { id: s.into(), artists: "Артист".into(), title: title.into(), version: String::new(), position: None }
 }
 
 fn enqueue(ids: &[&str]) {
@@ -169,6 +170,13 @@ fn playback_uses_id_then_legacy_and_checks_deleted_files() {
     assert!(catalog::open(&track("Ночь")).is_some());
     assert!(catalog::open(&track("Пусто")).is_none());
     assert!(run(&["Ночь"]).is_empty());
+    let live = Track { id: "live42".into(), version: "Live".into(), ..track("Ночь") };
+    assert!(catalog::open(&live).is_none());
+    let request = queue::Request::new(Arc::new(Api), "Likes".into(), Naming::Plain, vec![live.clone()], true);
+    queue::enqueue(request, 0);
+    assert_eq!(finish(), ["live42"]);
+    catalog::refresh();
+    assert!(catalog::open(&live).is_some());
     std::fs::remove_file(file).unwrap();
     assert!(catalog::open(&track("Ночь")).is_none());
 }

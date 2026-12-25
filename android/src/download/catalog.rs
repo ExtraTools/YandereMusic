@@ -79,7 +79,8 @@ impl Catalog {
 
     fn candidates(&self, t: &Track) -> Vec<PathBuf> {
         let mut paths = self.by_id.get(&safe_id(&t.id)).cloned().unwrap_or_default();
-        if paths.is_empty() {
+        // В старых именах отсутствует версия. Для ремиксов и live нужен точный ID.
+        if paths.is_empty() && t.version.is_empty() {
             for stem in [track_file_stem(t, Naming::Plain), track_file_stem(t, Naming::Numbered),
                          file_name_max(&format!("{} — {}", t.artists, t.title), 120)] {
                 if let Some(matches) = self.legacy.get(&stem.to_lowercase()) {

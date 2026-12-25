@@ -241,15 +241,16 @@ impl Library {
         let sub = self.root.join(&id);
         if self.subfolders.get(&id).is_some_and(|files| is_saved_in(files, t, naming))
             || (sub.is_dir() && saved_already(&sub, t, naming)) { return None; }
+        let needs_id = !t.version.is_empty() || self.collisions.contains(&stem);
         if is_saved_in(&self.existing, t, naming) {
             return match self.owners.get(&stem) {
                 Some(id) if *id == safe_id(&t.id) => None,
                 Some(_) => Some(sub),
-                None if self.collisions.contains(&stem) => Some(sub),
+                None if needs_id => Some(sub),
                 None => None, // Непустой файл прежней версии без индекса.
             };
         }
-        Some(if self.collisions.contains(&stem) { sub } else { self.root.clone() })
+        Some(if needs_id { sub } else { self.root.clone() })
     }
 
     fn record(&mut self, dir: &Path, t: &Track, naming: Naming) {
