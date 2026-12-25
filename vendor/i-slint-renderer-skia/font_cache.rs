@@ -21,7 +21,12 @@ pub struct FontCache {
 
 impl Default for FontCache {
     fn default() -> Self {
-        Self { font_mgr: skia_safe::FontMgr::new(), fonts: CLruCache::new(FONT_CACHE_CAPACITY) }
+        // На Android Parley уже выбрал шрифт и передаёт его байты. Не сканируем системные шрифты повторно.
+        #[cfg(target_os = "android")]
+        let font_mgr = skia_safe::FontMgr::custom_empty().unwrap_or_default();
+        #[cfg(not(target_os = "android"))]
+        let font_mgr = skia_safe::FontMgr::new();
+        Self { font_mgr, fonts: CLruCache::new(FONT_CACHE_CAPACITY) }
     }
 }
 

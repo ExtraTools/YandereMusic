@@ -1042,6 +1042,17 @@ diff -ruN a/i-slint-renderer-skia/Cargo.toml b/i-slint-renderer-skia/Cargo.toml
 @@ -306 +306 @@
 -version = "0.157.0"
 +version = "0.159.0"
+diff -ruN a/i-slint-renderer-skia/font_cache.rs b/i-slint-renderer-skia/font_cache.rs
+--- i-slint-renderer-skia/font_cache.rs
++++ i-slint-renderer-skia/font_cache.rs
+@@ -24 +24,6 @@
+-        Self { font_mgr: skia_safe::FontMgr::new(), fonts: CLruCache::new(FONT_CACHE_CAPACITY) }
++        // На Android Parley уже выбрал шрифт и передаёт его байты. Не сканируем системные шрифты повторно.
++        #[cfg(target_os = "android")]
++        let font_mgr = skia_safe::FontMgr::custom_empty().unwrap_or_default();
++        #[cfg(not(target_os = "android"))]
++        let font_mgr = skia_safe::FontMgr::new();
++        Self { font_mgr, fonts: CLruCache::new(FONT_CACHE_CAPACITY) }
 diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/software_surface.rs
 --- i-slint-renderer-skia/software_surface.rs
 +++ i-slint-renderer-skia/software_surface.rs
