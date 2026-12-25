@@ -210,13 +210,11 @@ public class MediaService extends Service {
         if (active) action(PAUSE);
     }
 
-    // Вызовы MediaSession через Binder могут ждать системный процесс несколько секунд.
-    // Публикуем только последний ожидающий снимок, освобождаем сессию в том же порядке.
+    // setPlaybackState может ждать Binder несколько секунд. В очереди нужна только
+    // последняя позиция с актуальными действиями. Освобождаем сессию на том же потоке.
     private static final class SessionPublisher {
         private final MediaSession target;
         private final Handler worker;
-        private State sent;
-        private Bitmap sentArt;
 
         SessionPublisher(MediaSession target) {
             this.target = target;
@@ -225,13 +223,11 @@ public class MediaService extends Service {
             worker = new Handler(thread.getLooper());
         }
 
-        void submit(State next, Bitmap art) {
+        void submit(State next) {
             worker.removeCallbacksAndMessages(null);
             worker.post(() -> {
                 try {
-                    writeSession(target, next, art, !next.sameTrack(sent) || art != sentArt);
-                    sent = next;
-                    sentArt = art;
+                    writePlaybackState(target, next);
                 } catch (IllegalStateException | SecurityException e) {
                     main.post(() -> {
                         if (publisher == this) unavailable();
@@ -267,20 +263,22 @@ public class MediaService extends Service {
             if (open != null) session.setSessionActivity(PendingIntent.getActivity(ctx, 0, open, PendingIntent.FLAG_IMMUTABLE));
             session.setActive(true);
         }
-        publisher.submit(current, artwork);
-        showNotification(ctx, current, previous);
-    }
-
-    private static void writeSession(MediaSession target, State current, Bitmap art, boolean metadataChanged) {
-        boolean liked = current.liked;
-        if (metadataChanged) {
+        // Android 13 читает название из сессии при получении уведомления.
+        // Меняем метаданные до публикации карточки, в том числе при приходе обложки.
+        if (!current.sameTrack(previous)) {
             MediaMetadata.Builder meta = new MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_TITLE, current.title)
                     .putString(MediaMetadata.METADATA_KEY_ARTIST, current.artist)
                     .putLong(MediaMetadata.METADATA_KEY_DURATION, current.duration);
-            if (art != null) meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
-            target.setMetadata(meta.build());
+            if (artwork != null) meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artwork);
+            session.setMetadata(meta.build());
         }
+        publisher.submit(current);
+        showNotification(ctx, current, previous);
+    }
+
+    private static void writePlaybackState(MediaSession target, State current) {
+        boolean liked = current.liked;
         target.setPlaybackState(new PlaybackState.Builder()
                 .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
                         | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
