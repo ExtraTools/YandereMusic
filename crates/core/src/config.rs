@@ -72,6 +72,10 @@ pub struct Config {
     pub add_to_end: bool,
     /// Пятно «Моей волны» движется. Выключено: анимация всё время тратит процессор.
     pub wave_motion: bool,
+    pub power_saving: bool,
+    pub save_allow_art: bool,
+    pub save_allow_prefetch: bool,
+    pub save_allow_motion: bool,
     /// Сколько секунд треки перетекают друг в друга; ноль — без кроссфейда.
     pub crossfade_secs: u32,
     /// Длина кроссфейда с ползунка, запоминается и при выключенном.
@@ -132,6 +136,10 @@ impl Default for Config {
             allow_explicit: true,
             add_to_end: false,
             wave_motion: false,
+            power_saving: false,
+            save_allow_art: false,
+            save_allow_prefetch: false,
+            save_allow_motion: false,
             crossfade_secs: 0,
             crossfade_len: CROSSFADE_SECS,
             window_pos: None,

@@ -29,6 +29,7 @@ const MAX_DECODE_RETRIES: usize = 3;
 /// так же, как у rodio. После открытия перемотка нужна для seek.
 struct Input<R> {
     inner: R,
+    length: Option<u64>,
     seekable: Arc<AtomicBool>,
 }
 
@@ -50,7 +51,7 @@ impl<R: Read + Seek + Send + Sync> MediaSource for Input<R> {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        None
+        self.length
     }
 }
 
@@ -62,6 +63,7 @@ pub struct Decoded {
     buffer: SampleBuffer<f32>,
     at: usize,
     total: Option<Duration>,
+    seek_mode: SeekMode,
 }
 
 impl Decoded {
@@ -71,8 +73,18 @@ impl Decoded {
     }
 
     pub(crate) fn open_stream<R: Read + Seek + Send + Sync + 'static>(inner: R, expect_flac: bool) -> Result<Decoded, String> {
-        let seekable = Arc::new(AtomicBool::new(false));
-        let input = Input { inner, seekable: seekable.clone() };
+        Self::open_sized(inner, expect_flac, None, false)
+    }
+
+    pub(crate) fn open_buffer(buf: &Arc<super::stream::Buf>, expect_flac: bool, mp3: bool) -> Result<Self, String> {
+        Self::open_sized(buf.reader(), expect_flac, buf.length(), mp3 && !buf.done())
+    }
+
+    fn open_sized<R: Read + Seek + Send + Sync + 'static>(
+        inner: R, expect_flac: bool, length: Option<u64>, fast_mp3: bool,
+    ) -> Result<Self, String> {
+        let seekable = Arc::new(AtomicBool::new(fast_mp3 && length.is_some()));
+        let input = Input { inner, length, seekable: seekable.clone() };
         let mss = MediaSourceStream::new(Box::new(input), Default::default());
         let opts = FormatOptions { enable_gapless: true, ..Default::default() };
         let probed = symphonia::default::get_probe()
@@ -91,10 +103,17 @@ impl Decoded {
         let decoder = symphonia::default::get_codecs()
             .make(&track.codec_params, &DecoderOptions::default())
             .map_err(|e| format!("кодек: {e}"))?;
+        // Для сетевого MP3 Accurate линейно перебирает пакеты с начала файла.
+        let seek_mode = if fast_mp3 && length.is_some() && total.is_some()
+            && track.codec_params.codec == symphonia::core::codecs::CODEC_TYPE_MP3 {
+            SeekMode::Coarse
+        } else {
+            SeekMode::Accurate
+        };
         let track = track.id;
         // Заготовка до первого пакета: у SampleBuffer каналов не может быть ноль.
         let spec = SignalSpec::new(44100, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
-        let mut d = Decoded { format, decoder, track, spec, buffer: SampleBuffer::new(0, spec), at: 0, total };
+        let mut d = Decoded { format, decoder, track, spec, buffer: SampleBuffer::new(0, spec), at: 0, total, seek_mode };
         if !d.decode_next() {
             return Err("в треке нет звука".into());
         }
@@ -164,7 +183,7 @@ impl Source for Decoded {
         let time = pos.as_secs_f64().into();
         let seeked = self
             .format
-            .seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) })
+            .seek(self.seek_mode, SeekTo::Time { time, track_id: Some(self.track) })
             .map_err(|_| SeekError::NotSupported { underlying_source: "decode::Decoded" })?;
         self.decoder.reset();
         // Точно на место, как у rodio: после перехода к ближайшему пакету лишние кадры

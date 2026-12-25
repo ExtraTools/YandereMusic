@@ -36,6 +36,23 @@ pub fn load_pictures(weak: slint::Weak<App>) {
     });
 }
 
+fn apply_saving(ui: &App, config: &yamusic_core::config::Config) {
+    let art = !config.power_saving || config.save_allow_art;
+    let preload = !config.power_saving || config.save_allow_prefetch;
+    yamusic_core::player::PREFETCH.store(preload, std::sync::atomic::Ordering::Release);
+    let changed = yamusic_core::data::images::artwork() != art;
+    yamusic_core::data::images::set_artwork(art);
+    ui.global::<crate::Now>().set_artwork(art);
+    if changed {
+        crate::media::changed();
+        if art {
+            crate::now::refresh_art();
+        } else {
+            crate::IMAGES.with(|images| images.reset());
+        }
+    }
+}
+
 /// Настройки из config.json в интерфейс и плеер, кнопки экранов настроек.
 pub fn bind(ui: &App, player: &Player) {
     let c = settings::load();
@@ -49,6 +66,11 @@ pub fn bind(ui: &App, player: &Player) {
     p.set_kids(!c.allow_explicit);
     p.set_to_end(c.add_to_end);
     p.set_wave_motion(c.wave_motion);
+    p.set_saving(c.power_saving);
+    p.set_allow_art(c.save_allow_art);
+    p.set_allow_preload(c.save_allow_prefetch);
+    p.set_allow_motion(c.save_allow_motion);
+    apply_saving(ui, &c);
     p.set_crossfade(c.crossfade_secs > 0);
     p.set_eq_on(c.eq_on);
     p.set_eq_preset(c.eq_preset.min(eq::PRESETS.len() - 1) as i32);
@@ -79,6 +101,13 @@ pub fn bind(ui: &App, player: &Player) {
         c.allow_explicit = allow;
         c.add_to_end = p.get_to_end();
         c.wave_motion = p.get_wave_motion();
+        let saving_changed = c.power_saving != p.get_saving();
+        c.power_saving = p.get_saving();
+        c.save_allow_art = p.get_allow_art();
+        c.save_allow_prefetch = p.get_allow_preload();
+        c.save_allow_motion = p.get_allow_motion();
+        apply_saving(&ui, &c);
+        if saving_changed { ui.invoke_refresh(); }
         let crossfade = if p.get_crossfade() { c.crossfade_len() } else { 0 };
         if crossfade != c.crossfade_secs {
             c.crossfade_secs = crossfade;

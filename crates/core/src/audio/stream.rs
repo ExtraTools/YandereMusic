@@ -46,11 +46,37 @@ impl Segment {
 
 #[derive(Default)]
 struct State {
-    /// Сколько байтов уже в файле.
+    /// Длина непрерывного префикса.
     have: u64,
+    // После перемотки префикс и догруженные интервалы могут быть разделены дырками.
+    ranges: Vec<std::ops::Range<u64>>,
+    wanted: Option<u64>,
+    sequential: bool,
     len: Option<u64>,
     done: bool,
     err: Option<String>,
+}
+
+impl State {
+    fn available_end(&self, pos: u64) -> u64 {
+        if pos < self.have { return self.have; }
+        self.ranges.iter().find(|r| r.contains(&pos)).map_or(pos, |r| r.end)
+    }
+
+    fn written(&mut self, start: u64, end: u64) {
+        let mut span = start..end;
+        self.ranges.retain(|r| {
+            if r.end < span.start || span.end < r.start { return true; }
+            span.start = span.start.min(r.start);
+            span.end = span.end.max(r.end);
+            false
+        });
+        if span.start <= self.have {
+            self.have = self.have.max(span.end);
+        } else {
+            self.ranges.push(span);
+        }
+    }
 }
 
 pub struct Buf {
@@ -60,6 +86,13 @@ pub struct Buf {
 }
 
 impl Buf {
+    /// Для готовой записи MediaStore читаем исходный файл без копии в кэш.
+    pub(crate) fn local(file: File) -> io::Result<Arc<Self>> {
+        let have = file.metadata()?.len();
+        let state = State { have, len: Some(have), done: true, ..Default::default() };
+        Ok(Arc::new(Self { file, state: Mutex::new(state), cv: Condvar::new() }))
+    }
+
     fn new() -> io::Result<Buf> {
         Ok(Buf { file: temp_file()?, state: Mutex::default(), cv: Condvar::new() })
     }
@@ -79,11 +112,53 @@ impl Buf {
         std::thread::spawn(move || {
             let mut chunk = vec![0u8; 64 * 1024];
             let mut failures = 0;
+            let mut have = 0;
             loop {
                 if Arc::strong_count(&b) == 1 {
                     return;
                 }
-                let have = b.state.lock().unwrap().have;
+                let mut st = b.state.lock().unwrap();
+
+                let wanted = st.wanted.take().filter(|&pos| {
+                    pos >= st.have && st.available_end(pos) == pos
+                        && (pos < have || pos.saturating_sub(have) > 64 * 1024)
+                });
+                // Полный хвост не означает, что все предыдущие байты уже есть.
+                if st.len == Some(have) && !st.ranges.is_empty() && wanted.is_none() {
+                    let _ = b.cv.wait_timeout(st, Duration::from_millis(500)).unwrap();
+                    continue;
+                }
+                drop(st);
+                if let Some(pos) = wanted {
+                    let range = reopen(pos).and_then(|next| {
+                        let part = Segment::from_response(&next, pos, segment.total)?;
+                        if part.total != segment.total
+                            || etag.as_ref().is_some_and(|tag| next.headers().get(reqwest::header::ETAG) != Some(tag)) {
+                            return Err("версия файла изменилась".into());
+                        }
+                        Ok((next, part))
+                    });
+                    match range {
+                        Ok((next, part)) => {
+                            resp = next;
+                            segment = part;
+                            have = pos;
+                            failures = 0;
+                        }
+                        Err(_) => {
+                            // Сервер без поддержки Range: продолжаем целую исходную загрузку.
+                            let mut st = b.state.lock().unwrap();
+                            if st.ranges.is_empty() && have == st.have {
+                                st.sequential = true;
+                            } else {
+                                st.err = Some("сеть: не удалось открыть участок трека".into());
+                                st.done = true;
+                                b.cv.notify_all();
+                                return;
+                            }
+                        }
+                    }
+                }
                 let mut next_segment = false;
                 let read = resp.read(&mut chunk).and_then(|n| {
                     if n == 0 && segment.total.is_some_and(|len| have < len) {
@@ -129,7 +204,9 @@ impl Buf {
                 match res {
                     Ok(0) => st.done = true,
                     Ok(n) => {
-                        st.have += n as u64;
+                        st.written(have, have + n as u64);
+                        have += n as u64;
+                        st.done = st.len == Some(st.have);
                         failures = 0;
                     }
                     Err(e) => {
@@ -172,6 +249,10 @@ impl Buf {
         buf
     }
 
+    pub(crate) fn length(&self) -> Option<u64> {
+        self.state.lock().unwrap().len
+    }
+
     pub fn reader(self: &Arc<Self>) -> Reader {
         Reader { buf: self.clone(), pos: 0 }
     }
@@ -188,10 +269,17 @@ impl Buf {
     /// Ждёт, пока придёт больше `pos` байтов или загрузка закончится.
     fn wait_past(&self, pos: u64) -> io::Result<MutexGuard<'_, State>> {
         let mut st = self.state.lock().unwrap();
-        while st.have <= pos && !st.done {
+        while st.available_end(pos) == pos && !st.done {
+            if let Some(len) = st.len {
+                if pos >= len { break; }
+                if !st.sequential {
+                    st.wanted = Some(pos);
+                    self.cv.notify_all();
+                }
+            }
             let (next, t) = self.cv.wait_timeout(st, STALL).unwrap();
             st = next;
-            if t.timed_out() && st.have <= pos && !st.done {
+            if t.timed_out() && st.available_end(pos) == pos && !st.done {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "трек перестал загружаться"));
             }
         }
@@ -279,10 +367,11 @@ pub struct Reader {
 
 impl Read for Reader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() { return Ok(0); }
         let st = self.buf.wait_past(self.pos).inspect_err(|e| {
             self.buf.state.lock().unwrap().err.get_or_insert_with(|| e.to_string());
         })?;
-        let have = st.have;
+        let have = st.available_end(self.pos);
         if self.pos >= have {
             return match &st.err {
                 Some(e) => Err(io::Error::other(e.clone())),
@@ -371,6 +460,61 @@ mod tests {
         let mut all = Vec::new();
         buf.reader().read_to_end(&mut all).unwrap();
         assert_eq!(all, b"abcdef");
+    }
+
+    #[test]
+    fn slow_stream_seeks_past_a_gap_then_back_after_disconnect() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/track", server.local_addr().unwrap());
+        let api = crate::api::Api::local_server(url.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            for start in [0, 150_000, 150_004, 50_000] {
+                let (mut client, _) = server.accept().unwrap();
+                let mut request = String::new();
+                let mut headers = BufReader::new(&client);
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(headers.read_line(&mut request).unwrap(), 0);
+                }
+                if start == 0 {
+                    write!(client, "HTTP/1.1 200 OK\r\nContent-Length: 200000\r\n\r\nab").unwrap();
+                    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    // Ждём запроса читателя, прежде чем прислать следующий кусок.
+                    client.write_all(b"cd").unwrap();
+                    continue;
+                }
+                assert!(request.to_ascii_lowercase().contains(&format!("range: bytes={start}-")));
+                write!(client, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-199999/200000\r\nContent-Length: {}\r\n\r\n", 200000 - start).unwrap();
+                match start {
+                    150_000 => client.write_all(b"seek").unwrap(), // разрыв до конца ответа
+                    150_004 => client.write_all(&vec![b'x'; 49996]).unwrap(),
+                    _ => client.write_all(&vec![b'y'; 150000]).unwrap(),
+                }
+            }
+        });
+        let buf = Buf::download(api.open_from(&url, 0).unwrap(), move |from| api.open_from(&url, from)).unwrap();
+        let mut reader = buf.reader();
+        let mut bytes = [0; 5];
+        reader.read_exact(&mut bytes[..2]).unwrap();
+        assert_eq!(&bytes[..2], b"ab");
+        reader.seek(SeekFrom::Start(150_000)).unwrap();
+        let guard = buf.clone();
+        std::thread::spawn(move || {
+            let mut st = guard.state.lock().unwrap();
+            while st.wanted != Some(150_000) {
+                st = guard.cv.wait_timeout(st, Duration::from_secs(1)).unwrap().0;
+            }
+            tx.send(()).unwrap();
+        });
+        reader.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"seekx");
+        reader.seek(SeekFrom::Start(50_000)).unwrap();
+        reader.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"yyyyy");
+        worker.join().unwrap();
+        assert!(buf.error().is_none());
     }
 
     #[test]

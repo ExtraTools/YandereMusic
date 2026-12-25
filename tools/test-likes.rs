@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 pub mod names;
 #[path = "../android/src/download/queue.rs"]
 mod queue;
+#[path = "../android/src/download/catalog.rs"]
+mod catalog;
 
 use api::{Api, Track};
 use names::Naming;
@@ -20,7 +22,7 @@ static HOLD: AtomicBool = AtomicBool::new(false);
 static RELEASE: AtomicBool = AtomicBool::new(false);
 
 fn toast(_: impl Into<String>) {}
-fn progress_changed() {}
+fn progress_changed(_: bool) {}
 mod pages {
     pub fn tracks_word(n: u64) -> String { n.to_string() }
 }
@@ -54,6 +56,7 @@ pub mod config {
 mod sys {
     use super::*;
     pub fn music_dir() -> Option<PathBuf> { Some("Music".into()) }
+    pub fn open_audio(_: &Path) -> Option<std::fs::File> { None }
     pub fn storage_permission() -> bool { true }
     pub fn saved_audio(_: &str) -> Option<String> {
         (STORE.load(Ordering::Acquire) == 4).then(|| "Артист - Только в медиатеке.flac\nz3/Артист - Одно имя.mp3\nАртист — Старый путь.aac\n".into())
@@ -150,6 +153,24 @@ fn reset() {
     HOLD.store(false, Ordering::Release);
     RELEASE.store(false, Ordering::Release);
     REQUESTS.lock().unwrap().clear();
+}
+
+#[test]
+fn playback_uses_id_then_legacy_and_checks_deleted_files() {
+    reset();
+    assert_eq!(run(&["z41", "z42"]), ["z41", "z42"]);
+    let legacy = Path::new("Music/Яндекс Музыка");
+    std::fs::create_dir_all(legacy).unwrap();
+    let file = legacy.join("Артист — Ночь.mp3");
+    std::fs::write(&file, b"song").unwrap();
+    std::fs::write(legacy.join("Артист - Пусто.mp3"), []).unwrap();
+    assert!(catalog::refresh() >= 3);
+    assert!(catalog::open(&track("z41")).is_some());
+    assert!(catalog::open(&track("Ночь")).is_some());
+    assert!(catalog::open(&track("Пусто")).is_none());
+    assert!(run(&["Ночь"]).is_empty());
+    std::fs::remove_file(file).unwrap();
+    assert!(catalog::open(&track("Ночь")).is_none());
 }
 
 #[test]

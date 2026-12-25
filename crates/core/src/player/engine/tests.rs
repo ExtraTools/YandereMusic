@@ -481,6 +481,26 @@ fn retry_timers_stop_when_inactive() {
 }
 
 #[test]
+fn seek_while_loading_survives_network_failure_and_pause_cancels_retry() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    e.api = Some(Api::local_server("http://127.0.0.1".into()));
+    e.q.current = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"}));
+    e.sh().track = e.q.current.clone();
+    e.paused = false;
+    e.sh().loading = true;
+    e.cmd(Cmd::Seek(42.5));
+    e.on_load_error("сеть: нет подключения".into());
+    e.sync();
+    assert_eq!(e.sh().position, 42.5);
+    assert!(e.retry_audio.is_some() && !e.paused);
+    e.cmd(Cmd::Pause);
+    assert!(e.retry_audio.is_none() && e.paused);
+    assert!(!e.sh().loading);
+    e.sync();
+    assert_eq!(e.sh().position, 42.5);
+}
+
+#[test]
 fn repeated_load_failure_can_be_retried_manually() {
     let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     e.q.current = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "a"}));

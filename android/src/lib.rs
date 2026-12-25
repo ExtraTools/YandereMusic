@@ -286,7 +286,7 @@ fn run() -> Result<(), slint::PlatformError> {
         }
         if state.playing || state.sleep_timer.is_some() {
             let weak = ui.as_weak();
-            let interval = if state.playing { 200 } else { 1000 };
+            let interval = if !state.playing { 1000 } else if ui.global::<Prof>().get_saving() { 500 } else { 200 };
             let handle = Rc::downgrade(&timer);
             timer.start(slint::TimerMode::Repeated, Duration::from_millis(interval), move || {
                 let Some(ui) = weak.upgrade() else { return };
@@ -374,6 +374,8 @@ fn bind_player(ui: &App, player: &Player) {
     let p = player.clone();
     now.on_dislike(move || p.send(Cmd::Dislike(None)));
     let p = player.clone();
+    let preview = player.clone();
+    now.on_preview_time(move |f| now::time(preview.progress().1 * f).into());
     now.on_seek(move |f| {
         let s = p.state();
         if s.duration > 0.0 {
@@ -547,7 +549,7 @@ pub(crate) fn track_link(t: &Track) -> String {
 /// Изменение позиции не требует копирования трека или следующих 30 записей.
 fn update_position(ui: &App, position: f32, duration: f32, sleep: Option<&SleepTimer>) {
     let now = ui.global::<Now>();
-    now.set_progress(if duration > 0.0 { position / duration } else { 0.0 });
+    now.set_progress(if duration > 0.0 { (position / duration).clamp(0.0, 1.0) } else { 0.0 });
     now.set_position_text(now::time(position).into());
     now.set_lyric(now::lyric_at(position));
     now.set_timer_on(sleep.is_some());
@@ -575,16 +577,14 @@ fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wa
     pages::source_changed(s);
     let now = ui.global::<Now>();
     now.set_track_id(s.track.as_ref().map(|t| t.id.as_str()).unwrap_or("").into());
-    now.set_playing(s.playing);
+    now.set_playing(s.playing || (s.loading && !s.paused));
     now.set_loading(s.loading || s.buffering);
-    if s.playing {
+    if s.playing || (s.loading && !s.paused && s.track.is_some()) {
         ui.set_started(true);
         warn_no_plus(s);
     }
     now.set_liked(s.track.as_ref().is_some_and(|t| player.is_liked(&t.id)));
-    if s.duration > 0.0 {
-        now.set_duration_text(now::time(s.duration).into());
-    }
+    now.set_duration_text(now::time(s.duration.max(0.0)).into());
     now.set_shuffle(s.shuffle);
     now.set_repeat(match s.repeat {
         Repeat::Off => 0,

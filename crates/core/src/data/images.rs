@@ -56,7 +56,19 @@ pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
 }
 
 /// Лимит применяется и к ответам без Content-Length.
+/// Общий выключатель для интерфейса, медиасессии и тегов загрузок.
+static ARTWORK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_artwork(enabled: bool) {
+    ARTWORK.store(enabled, std::sync::atomic::Ordering::Release);
+}
+
+pub fn artwork() -> bool {
+    ARTWORK.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub fn fetch(http: &Client, url: &str) -> Option<Vec<u8>> {
+    if !artwork() { return None; }
     let resp = http.get(url).send().and_then(|r| r.error_for_status())
         .map_err(|e| log(format!("обложка: {}", e.without_url()))).ok()?;
     if resp.content_length().is_some_and(|n| n > MAX_BYTES as u64) { return None; }

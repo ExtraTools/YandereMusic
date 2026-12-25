@@ -151,6 +151,33 @@ fn load_playlists(s: &State) {
     });
 }
 
+pub fn refresh_art() {
+    with(|s| {
+        if let (Some(ui), Some(t)) = (s.ui.upgrade(), s.track.as_ref()) {
+            load_art(s, &ui, t);
+        }
+    });
+}
+
+fn load_art(s: &State, ui: &App, t: &Track) {
+    let px = |dp: f32| (dp * ui.window().scale_factor()).round() as u32;
+    let image = |s: &State, uri: Option<&String>, size: u32, pic: Pic| {
+        let Some(uri) = uri else { return };
+        let (weak, id) = (s.ui.clone(), t.id.clone());
+        s.images.get(&api::pic(uri, size), size, move |img| {
+            let Some(ui) = weak.upgrade() else { return };
+            if PLAYING.with(|p| *p.borrow() == id) {
+                set_pic(&ui.global::<Now>(), pic, img.clone());
+            }
+        });
+    };
+    let first = t.artist_list.first();
+    image(s, t.cover.as_ref(), px(96.0), Pic::Cover);
+    image(s, t.cover.as_ref(), px(355.0), Pic::CoverBig);
+    image(s, first.and_then(|a| a.cover.as_ref()), px(52.0), Pic::Avatar);
+    image(s, first.and_then(|a| a.cutout.as_ref()), px(355.0), Pic::Cutout);
+}
+
 /// Заиграл другой трек: всё про старый убрать, про новый — запросить.
 pub fn track_changed(track: Option<&Track>) {
     with(|s| {
@@ -185,22 +212,7 @@ pub fn track_changed(track: Option<&Track>) {
             set_pic(&now, pic, Image::default());
         }
 
-        let px = |dp: f32| (dp * ui.window().scale_factor()).round() as u32;
-        let image = |s: &State, uri: Option<&String>, size: u32, pic: Pic| {
-            let Some(uri) = uri else { return };
-            let (weak, id) = (s.ui.clone(), t.id.clone());
-            s.images.get(&api::pic(uri, size), size, move |img| {
-                let Some(ui) = weak.upgrade() else { return };
-                if PLAYING.with(|p| *p.borrow() == id) {
-                    set_pic(&ui.global::<Now>(), pic, img.clone());
-                }
-            });
-        };
-        let first = t.artist_list.first();
-        image(s, t.cover.as_ref(), px(96.0), Pic::Cover);
-        image(s, t.cover.as_ref(), px(355.0), Pic::CoverBig);
-        image(s, first.and_then(|a| a.cover.as_ref()), px(52.0), Pic::Avatar);
-        image(s, first.and_then(|a| a.cutout.as_ref()), px(355.0), Pic::Cutout);
+        load_art(s, &ui, t);
 
         if t.lyrics {
             let (api, id) = (s.api.clone(), t.id.clone());

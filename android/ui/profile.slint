@@ -24,6 +24,19 @@ export global Prof {
     in-out property <bool> save-dialog;
     in-out property <bool> save-prefs;
     in property <string> save-caption;
+    in property <string> size-flac;
+    in property <string> size-high;
+    in property <string> size-normal;
+    in property <string> size-low;
+    in property <string> local-status;
+    in property <string> queue-status;
+    in property <bool> queue-active;
+    callback find-music();
+    callback cancel-download();
+    in-out property <bool> saving;
+    in-out property <bool> allow-art;
+    in-out property <bool> allow-preload;
+    in-out property <bool> allow-motion;
     in property <int> save-quality;
     callback set-auto-save(bool);
     callback choose-save(int);
@@ -145,6 +158,15 @@ component SetRow inherits Rectangle {
     }
     if root.kind == 0: Chevron {
         x: root.width - 34px;
+    }
+    if root.kind == 3: Rectangle {
+        x: root.width - 54px;
+        width: 38px; height: 38px; border-radius: 19px;
+        background: #ff0;
+        Image {
+            width: 21px; height: 21px;
+            source: root.icons.download; colorize: #111;
+        }
     }
     if root.kind == 2: Image {
         x: root.width - 41px;
@@ -406,6 +428,7 @@ component ProfilePage inherits Rectangle {
                     Image {
                         width: parent.width;
                         height: parent.height;
+                        visible: Now.artwork;
                         source: Prof.avatar;
                         image-fit: cover;
                     }
@@ -476,6 +499,7 @@ component SettingsPage inherits Screen {
         SetRow {
             icons: root.icons;
             title: "Качество загрузок";
+            kind: 3;
             text: ["FLAC · максимум", "MP3 · до 320 кбит/с", "MP3 · до 192 кбит/с", "Экономичное"][Prof.save-quality];
             clicked => { Prof.save-prefs = true; Prof.save-dialog = true; }
         }
@@ -486,6 +510,51 @@ component SettingsPage inherits Screen {
             kind: 1;
             on: Prof.auto-save;
             clicked => { Prof.set-auto-save(!Prof.auto-save); }
+        }
+        SetRow {
+            icons: root.icons;
+            title: "Найти скачанную музыку";
+            text: Prof.local-status == "" ? "Проверить папки в Music" : Prof.local-status;
+            clicked => { Prof.find-music(); }
+        }
+        if Prof.queue-status != "": SetRow {
+            icons: root.icons;
+            title: Prof.queue-active ? "Остановить скачивание" : "Последняя загрузка";
+            text: Prof.queue-status;
+            clicked => { if Prof.queue-active { Prof.cancel-download(); } }
+        }
+        Section { text: "Батарея и сеть"; }
+        SetRow {
+            icons: root.icons;
+            title: "Режим экономии";
+            text: "Отключает обложки, предзагрузку и движение волны";
+            kind: 1;
+            on: Prof.saving;
+            clicked => { Prof.saving = !Prof.saving; Prof.changed(); }
+        }
+        if Prof.saving: SetRow {
+            icons: root.icons;
+            title: "Разрешить обложки";
+            text: "В приложении, шторке и на экране блокировки";
+            kind: 1;
+            on: Prof.allow-art;
+            clicked => { Prof.allow-art = !Prof.allow-art; Prof.changed(); }
+        }
+        if Prof.saving: SetRow {
+            icons: root.icons;
+            title: "Разрешить предзагрузку";
+            text: "Заранее загружать следующий трек";
+            kind: 1;
+            on: Prof.allow-preload;
+            clicked => { Prof.allow-preload = !Prof.allow-preload; Prof.changed(); }
+        }
+        if Prof.saving: SetRow {
+            icons: root.icons;
+            title: "Разрешить анимацию";
+            text: "Если движение волны включено";
+            kind: 1;
+            on: Prof.allow-motion;
+            clicked => { Prof.allow-motion = !Prof.allow-motion; Prof.changed(); }
         }
         Section { text: "Звук и управление"; }
         SetRow {
@@ -802,7 +871,7 @@ export component AboutPage inherits Rectangle {
                 font-weight: 700;
             }
             Text {
-                text: "• Музыка продолжает играть после короткого прерывания.\n• Загрузки лучше различают треки с одинаковыми названиями.\n• Данные входа защищены Android Keystore.";
+                text: "• Плеер сначала ищет скачанный трек.\n• Перед скачиванием виден примерный размер.\n• Экономия отключает обложки, предзагрузку и анимацию.";
                 color: T.fg;
                 font-size: 15px;
                 wrap: word-wrap;
@@ -898,9 +967,11 @@ export component LogoutSheet inherits Sheet {
 
 export component SaveSheet inherits Sheet {
     open <=> Prof.save-dialog;
-    panel-height: 466px;
+    property <int> selected;
+    panel-height: 472px;
     changed open => {
-        if !self.open { Prof.dismiss-save(); }
+        if self.open { self.selected = Prof.save-quality; }
+        else { Prof.dismiss-save(); }
     }
     Text {
         y: 29px; width: parent.width; height: 34px;
@@ -914,32 +985,47 @@ export component SaveSheet inherits Sheet {
         wrap: word-wrap; font-size: 14px; color: T.fg.with-alpha(0.65);
         text: Prof.save-prefs ? "Для новых лайков и по умолчанию при ручной загрузке" : Prof.save-caption;
     }
-    QualityOption {
-        y: 119px; height: 82px; width: parent.width;
-        title: "FLAC · максимум";
-        text: "Без потерь, если доступно. Иначе лучший MP3.";
-        checked: Prof.save-quality == 0;
-        clicked => { Prof.choose-save(0); }
+    for option[index] in [
+        { title: "Без потерь", detail: "FLAC или лучший MP3", size: Prof.size-flac },
+        { title: "Высокое", detail: "MP3 до 320 кбит/с", size: Prof.size-high },
+        { title: "Оптимальное", detail: "MP3 до 192 кбит/с", size: Prof.size-normal },
+        { title: "Экономичное", detail: "Минимальный битрейт", size: Prof.size-low }
+    ]: Rectangle {
+        x: 12px; y: 110px + index * 70px;
+        width: parent.width - 24px; height: 66px;
+        border-radius: 16px;
+        background: choice.pressed ? T.line : root.selected == index ? #ffd00021 : transparent;
+        Rectangle {
+            x: 12px; width: 20px; height: 20px; border-radius: 10px;
+            border-width: 2px;
+            border-color: root.selected == index ? #ffcc00 : T.fg.with-alpha(0.35);
+            if root.selected == index: Rectangle {
+                width: 10px; height: 10px; border-radius: 5px; background: #ffcc00;
+            }
+        }
+        Text {
+            x: 46px; y: 10px; height: 24px;
+            text: option.title; color: T.fg; font-size: 16px; font-weight: 600;
+        }
+        Text {
+            x: 46px; y: 34px; height: 22px;
+            text: option.detail; color: T.fg.with-alpha(0.64); font-size: 13px;
+        }
+        if !Prof.save-prefs: Text {
+            x: parent.width - self.width - 12px; y: 10px; height: 24px;
+            text: option.size; font-size: 14px; font-weight: 600; color: T.fg;
+        }
+        choice := TouchArea { clicked => { root.selected = index; } }
     }
-    QualityOption {
-        y: 203px; height: 80px; width: parent.width;
-        title: "MP3 · до 320 кбит/с";
-        text: "Максимальное качество MP3.";
-        checked: Prof.save-quality == 1;
-        clicked => { Prof.choose-save(1); }
-    }
-    QualityOption {
-        y: 283px; height: 80px; width: parent.width;
-        title: "MP3 · до 192 кбит/с";
-        text: "Меньше места и трафика.";
-        checked: Prof.save-quality == 2;
-        clicked => { Prof.choose-save(2); }
-    }
-    QualityOption {
-        y: 363px; height: 80px; width: parent.width;
-        title: "Экономичное";
-        text: "Самый низкий доступный битрейт.";
-        checked: Prof.save-quality == 3;
-        clicked => { Prof.choose-save(3); }
+    Rectangle {
+        x: 16px; y: 400px; height: 54px; width: parent.width - 32px;
+        border-radius: 27px;
+        background: confirm.pressed ? #e4d500 : #ff0;
+        Text {
+            text: Prof.save-prefs ? "Сохранить" : "Скачать";
+            font-weight: 700; font-size: 17px; color: #111;
+            horizontal-alignment: center;
+        }
+        confirm := TouchArea { clicked => { Prof.choose-save(root.selected); } }
     }
 }

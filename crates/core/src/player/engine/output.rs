@@ -276,7 +276,8 @@ impl Engine {
         if !self.ensure_audio() {
             return false;
         }
-        let Ok(src) = Decoded::open(buf.reader()) else { return false };
+        let mp3 = self.sh().format.to_ascii_lowercase().contains("mp3");
+        let Ok(src) = Decoded::open_buffer(&buf, false, mp3) else { return false };
         let src = self.source(src, Duration::ZERO);
         let (vol, paused) = (self.gain(), self.paused);
         let Some(sink) = self.sink() else { return false };

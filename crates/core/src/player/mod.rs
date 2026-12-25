@@ -3,6 +3,10 @@
 mod engine;
 mod queue;
 pub mod trailer;
+
+type LocalAudio = fn(&crate::api::Track) -> Option<(std::fs::File, String)>;
+pub static LOCAL_AUDIO: std::sync::OnceLock<LocalAudio> = std::sync::OnceLock::new();
+pub static PREFETCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 mod wave_session;
 
 use crate::api::{Account, Batch, Res, Track, WAVE};
@@ -98,7 +102,7 @@ pub struct Shared {
     /// Декодер ждёт данные. Позиция трека и MediaSession в это время стоят.
     pub buffering: bool,
     pub position: f32,
-    pub(super) track_generation: u64,
+    pub track_generation: u64,
     pub(super) seek_request: u64,
     pub duration: f32,
     pub volume: f32,
@@ -260,7 +264,7 @@ impl Player {
     /// Сразу запоминаем выбранное время, иначе бегунок на миг вернётся к старой позиции.
     pub fn seek(&self, seconds: f32) -> Option<f32> {
         let mut s = self.shared.lock().unwrap();
-        if !seconds.is_finite() || s.loading || s.track.is_none() || s.duration <= 0.0 {
+        if !seconds.is_finite() || s.track.is_none() || s.duration <= 0.0 {
             return None;
         }
         let seconds = seconds.clamp(0.0, s.duration);

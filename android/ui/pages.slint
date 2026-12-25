@@ -208,6 +208,7 @@ component CardsRow inherits Flickable {
             width: root.size;
             height: root.size;
             radius: c.round || root.round ? root.size / 2 : 8px;
+            visible: Now.artwork;
             source: c.cover;
         }
         Text {
@@ -269,6 +270,7 @@ component TrackLine inherits Rectangle {
         y: 12px;
         width: 52px;
         height: 52px;
+        visible: Now.artwork;
         source: root.item.cover;
     }
     if root.current: Rectangle {
@@ -376,6 +378,7 @@ component ArtistHead inherits Rectangle {
     Image {
         width: root.width;
         height: root.height;
+        visible: Now.artwork;
         source: root.block.image;
         image-fit: cover;
     }
@@ -461,6 +464,7 @@ component AlbumHead inherits Rectangle {
         height: 238px;
         Cover {
             radius: 8px;
+            visible: Now.artwork;
             source: root.block.image;
         }
         clicked => { root.action(4); }
@@ -486,6 +490,7 @@ component AlbumHead inherits Rectangle {
             width: 24px;
             height: 24px;
             radius: 12px;
+            visible: Now.artwork;
             source: root.block.cards[0].cover;
         }
         Text {
@@ -547,6 +552,7 @@ component ListHead inherits Rectangle {
         width: 240px;
         height: 240px;
         radius: 12px;
+        visible: Now.artwork;
         source: root.block.image;
     }
     Text {
@@ -669,6 +675,7 @@ component Grid inherits Rectangle {
             width: root.cell;
             height: root.cell;
             radius: c.round ? root.cell / 2 : 8px;
+            visible: Now.artwork;
             source: c.cover;
         }
         Text {
@@ -713,6 +720,7 @@ component ConcertGrid inherits Rectangle {
             width: root.cell;
             height: root.h;
             radius: 12px;
+            visible: Now.artwork;
             source: c.cover;
         }
         Rectangle {
@@ -863,6 +871,7 @@ component BlockView inherits Rectangle {
                 width: 56px;
                 height: 56px;
                 radius: c.round ? 28px : 6px;
+                visible: Now.artwork;
                 source: c.cover;
             }
             Text {
@@ -908,6 +917,7 @@ component BlockView inherits Rectangle {
                 y: 16px;
                 width: 56px;
                 height: 56px;
+                visible: Now.artwork;
                 source: c.cover;
             }
             Text {
@@ -952,6 +962,7 @@ component BlockView inherits Rectangle {
                 Image {
                     width: promo.width;
                     height: parent.height;
+                    visible: Now.artwork;
                     source: c.cover2;
                     image-fit: cover;
                 }
@@ -960,6 +971,7 @@ component BlockView inherits Rectangle {
                     y: parent.height - 16px - self.height;
                     width: 104px;
                     height: 104px;
+                    visible: Now.artwork;
                     source: c.cover;
                 }
                 Rectangle {
@@ -1069,6 +1081,7 @@ component BlockView inherits Rectangle {
             Image {
                 width: parent.width;
                 height: parent.height;
+                visible: Now.artwork;
                 source: c.cover;
                 image-fit: cover;
             }
@@ -1128,6 +1141,7 @@ component BlockView inherits Rectangle {
                 y: 12px;
                 width: 56px;
                 height: 56px;
+                visible: Now.artwork;
                 source: root.block.cards[0].cover;
             }
             VerticalLayout {
@@ -1186,6 +1200,7 @@ component BlockView inherits Rectangle {
                 Image {
                     width: 32px;
                     height: 32px;
+                    visible: Now.artwork;
                     source: c.cover;
                     colorize: #fff;
                 }
@@ -1266,6 +1281,7 @@ component BlockView inherits Rectangle {
             Image {
                 width: parent.width;
                 height: parent.height;
+                visible: Now.artwork;
                 source: root.block.image;
                 image-fit: cover;
             }
@@ -1313,6 +1329,7 @@ component BlockView inherits Rectangle {
                 Image {
                     width: c.sub2 == "icon" ? 32px : parent.width;
                     height: c.sub2 == "icon" ? 32px : parent.height;
+                    visible: Now.artwork;
                     source: c.cover;
                     image-fit: cover;
                     colorize: c.sub2 == "icon" ? T.fg : transparent;
@@ -1406,6 +1423,7 @@ component BlockView inherits Rectangle {
                 width: rel.d;
                 height: rel.d;
                 radius: rel.d / 2;
+                visible: Now.artwork;
                 source: c.cover2;
             }
             Text {
@@ -1433,6 +1451,7 @@ component BlockView inherits Rectangle {
                     width: 82px;
                     height: 82px;
                     radius: 6px;
+                    visible: Now.artwork;
                     source: c.cover;
                 }
                 Text {
@@ -1590,6 +1609,7 @@ component BlockView inherits Rectangle {
                 width: banners.w;
                 height: banners.h;
                 radius: 12px;
+                visible: Now.artwork;
                 source: c.cover;
             }
             Text {
@@ -1648,6 +1668,7 @@ component BlockView inherits Rectangle {
             y: 12px;
             width: 84px;
             height: 84px;
+            visible: Now.artwork;
             source: root.block.image;
             image-fit: contain;
         }
@@ -1714,6 +1735,7 @@ export component MiniPlayer inherits Rectangle {
                 y: 8px;
                 width: 44px;
                 height: 44px;
+                visible: Now.artwork;
                 source: Now.cover;
             }
             Text {

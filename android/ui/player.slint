@@ -114,6 +114,7 @@ export component MiniPlayer inherits Rectangle {
                 y: 8px;
                 width: 40px;
                 height: 40px;
+                visible: Now.artwork;
                 source: Now.cover;
             }
             Text {
@@ -224,6 +225,7 @@ export component Player inherits Rectangle {
         }
 
         flick := Flickable {
+            interactive: !seek.pressed;
             width: root.width;
             height: root.height;
             content-width: self.width;
@@ -242,6 +244,7 @@ export component Player inherits Rectangle {
                     height: root.art-size;
                     animate x { duration: flip.swiping ? 0ms : 200ms; }
                     opacity: 1 - min(0.6, abs(flip.shift) / root.art-size);
+                    visible: Now.artwork;
                     source: Now.cover-big;
                     radius: 12px;
                     // Быстрый свайп короче задержки EdgeSwipeGuard: TouchArea ловит up сразу после replay.
@@ -296,6 +299,7 @@ export component Player inherits Rectangle {
                     width: 52px;
                     height: 52px;
                     radius: 26px;
+                    visible: Now.artwork;
                     source: Now.avatar;
                 }
                 TouchArea {
@@ -413,7 +417,7 @@ export component Player inherits Rectangle {
                 Text {
                     x: root.side;
                     y: 109.9px;
-                    text: Now.position-text;
+                    text: seek.pressed ? Now.preview-time(seek.drag) : Now.position-text;
                     color: #ffffff80;
                     font-size: 14px;
                 }
@@ -579,6 +583,7 @@ export component Player inherits Rectangle {
                         y: 0;
                         width: parent.width;
                         height: parent.width;
+                        visible: Now.artwork;
                         source: card.photo;
                         image-fit: cover;
                     }
@@ -709,6 +714,7 @@ export component Player inherits Rectangle {
                     x: root.side;
                     width: 80px;
                     height: 80px;
+                    visible: Now.artwork;
                     source: item.cover;
                 }
                 Text {
@@ -837,6 +843,7 @@ export component Player inherits Rectangle {
                     y: 12px;
                     width: 52px;
                     height: 52px;
+                    visible: Now.artwork;
                     source: Now.cover;
                 }
                 Text {
@@ -867,6 +874,7 @@ export component Player inherits Rectangle {
                     y: 12px;
                     width: 52px;
                     height: 52px;
+                    visible: Now.artwork;
                     source: row.cover;
                 }
                 Text {

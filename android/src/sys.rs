@@ -185,6 +185,29 @@ pub fn saved_audio(folder: &str) -> Option<String> {
     }).flatten()
 }
 
+pub fn find_music() {
+    with_env(|env, activity| {
+        env.call_method(activity, "findMusic", "()V", &[])?;
+        Ok(())
+    });
+}
+
+pub fn open_audio(path: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    let folder = path.parent()?.to_str()?;
+    let name = path.file_name()?.to_str()?;
+    let fd = with_env(|env, context| {
+        let class = app_class(env, context, "app.local.yamusicrs.likes.MusicStore")?;
+        let folder = env.new_string(folder)?;
+        let name = env.new_string(name)?;
+        env.call_static_method(class, "openSaved",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)I",
+            &[context.into(), (&folder).into(), (&name).into()])?.i()
+    })?;
+    // SAFETY: openSaved передал владение через detachFd.
+    (fd >= 0).then(|| unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
 /// На API 29+ MediaStore отдаёт дескриптор новой скрытой записи. После успешной
 /// записи и синхронизации публикуем её. На API 26–28 вызывающий использует обычный файл.
 pub fn publish_audio(

@@ -9,7 +9,7 @@ use yamusic_core::config::log;
 use yamusic_core::data::save::{is_saved_in, save_track_at_quality, saved_already, saved_stems, track_file_stem, Naming};
 use yamusic_core::player::{LikeCompleted, Player, Status};
 
-const PROFILES: [&str; 4] = ["Lossless", "MP3-320", "MP3-192", "Economy"];
+pub(super) const PROFILES: [&str; 4] = ["Lossless", "MP3-320", "MP3-192", "Economy"];
 
 #[derive(Clone, Default)]
 pub struct Progress {
@@ -140,33 +140,31 @@ fn begin(mut state: std::sync::MutexGuard<'_, State>, req: Request, quality: usi
     let generation = state.generation;
     let stop = Arc::new(AtomicBool::new(false));
     state.active = Some(stop.clone());
-    let likes = req.likes;
+
     drop(state);
-    if likes { report(generation, true, 0, total, format!("Проверяем файлы · {total}")); }
+    report(generation, true, 0, total, format!("Проверяем файлы · {total}"));
     toast(format!("Скачиваем {}", crate::pages::tracks_word(total as u64)));
     let worker = std::thread::Builder::new().name("music-download".into()).spawn(move || {
         let result = run(&req, quality, generation, &stop);
-        finish(generation, likes, total, result);
+        finish(generation, total, result);
     });
     if worker.is_err() {
-        finish(generation, likes, total, (0, "Не удалось запустить очередь".into()));
+        finish(generation, total, (0, "Не удалось запустить очередь".into()));
     }
 }
 
 fn report(generation: u64, active: bool, done: usize, total: usize, text: String) {
     let mut state = STATE.lock().unwrap();
+    if !active { state.active = None; }
     if state.generation != generation { return; }
+    if !active { toast(text.clone()); }
     state.progress = Some(Progress { active, fraction: done as f32 / total.max(1) as f32, text });
     drop(state);
-    progress_changed();
+    progress_changed(!active);
 }
 
-fn finish(generation: u64, likes: bool, total: usize, (done, text): (usize, String)) {
-    if likes { report(generation, false, done, total, text.clone()); }
-    let mut state = STATE.lock().unwrap();
-    if state.generation == generation { toast(text); }
-    state.active = None;
-    drop(state);
+fn finish(generation: u64, total: usize, (done, text): (usize, String)) {
+    report(generation, false, done, total, text);
     pump();
 }
 
@@ -231,9 +229,9 @@ impl Library {
                     existing.insert(stem.to_lowercase());
                 }
             }
-        } else {
-            existing = saved_stems(&root);
         }
+        existing.extend(saved_stems(&root));
+
         Self { root, index, owners, existing, collisions, subfolders }
     }
 
@@ -274,6 +272,9 @@ fn run(req: &Request, quality: usize, generation: u64, stop: &AtomicBool) -> (us
     let Some(music) = sys::music_dir() else { return (0, "Не нашлась папка «Музыка»".into()) };
     let relative = Path::new("YandexMusic").join(&req.folder).join(PROFILES[quality]);
     let mut library = Library::open(&music, &relative, req);
+    if req.likes {
+        library.existing.extend(super::catalog::old_likes(PROFILES[quality]));
+    }
     // В этой папке только промежуточный файл текущей партии. Удаляем остатки после гибели процесса.
     let tmp = sys::cache_base().join("downloads").join("staging");
     if tmp.exists() && std::fs::remove_dir_all(&tmp).is_err() {
@@ -301,6 +302,7 @@ fn run(req: &Request, quality: usize, generation: u64, stop: &AtomicBool) -> (us
             match result {
                 Ok(()) => {
                     library.record(dir, t, req.naming);
+                    super::catalog::invalidate();
                     saved += 1;
                     failed_in_row = 0;
                 }
@@ -326,7 +328,7 @@ fn run(req: &Request, quality: usize, generation: u64, stop: &AtomicBool) -> (us
             skipped += 1;
             failed_in_row = 0;
         }
-        if req.likes && (destination.is_some() || index % 25 == 0 || index + 1 == total) {
+        if destination.is_some() || index % 25 == 0 || index + 1 == total {
             report(generation, true, index + 1, total, format!("{} из {}  ·  ошибок {failed}", index + 1, total));
         }
     }

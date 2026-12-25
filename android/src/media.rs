@@ -19,6 +19,8 @@ static CLASS: OnceLock<GlobalRef> = OnceLock::new();
 /// Что сейчас показано в шторке.
 struct Shown {
     id: String,
+    artwork: bool,
+    track_generation: u64,
     playing: bool,
     buffering: bool,
     liked: bool,
@@ -63,7 +65,9 @@ pub fn start(player: Player) {
             let job = covers.lock().unwrap().take();
             if let Some((generation, url)) = job {
                 if let Some(bytes) = yamusic_core::data::images::fetch(&http, &url) {
-                    set_art(generation, &bytes);
+                    if yamusic_core::data::images::artwork() {
+                        set_art(generation, &bytes);
+                    }
                 }
             }
         }
@@ -84,7 +88,10 @@ pub fn start(player: Player) {
             let playing = s.playing && !buffering;
             if shown.is_none() && !s.playing && !buffering { continue; }
             let liked = player.is_liked(&t.id);
-            let same_track = shown.as_ref().is_some_and(|w| w.id == t.id);
+            let artwork = yamusic_core::data::images::artwork();
+            let same_track = shown.as_ref().is_some_and(|w| {
+                w.id == t.id && w.artwork == artwork && w.track_generation == s.track_generation
+            });
             if same_track && shown.as_ref().is_some_and(|w| {
                 w.playing == playing && w.buffering == buffering && w.liked == liked
                     && w.duration == s.duration && (w.position_now() - s.position).abs() < 2.0
@@ -95,7 +102,7 @@ pub fn start(player: Player) {
                 generation = generation.wrapping_add(1);
             }
             let state = Shown {
-                id: t.id.clone(), playing, buffering, liked,
+                id: t.id.clone(), artwork, track_generation: s.track_generation, playing, buffering, liked,
                 duration: s.duration, position: s.position, at: Instant::now(),
             };
             // Уведомление и запуск foreground-сервиса не ждут HTTP и декодирования обложки.
@@ -104,7 +111,7 @@ pub fn start(player: Player) {
                 continue;
             }
             if !same_track {
-                *latest.lock().unwrap() = t.cover_url(400).map(|url| (generation, url));
+                *latest.lock().unwrap() = t.cover_url(400).filter(|_| artwork).map(|url| (generation, url));
                 let _ = ask.try_send(());
             }
             shown = Some(state);

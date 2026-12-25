@@ -63,6 +63,24 @@ final class MusicStore {
         return names.toString();
     }
 
+    /** Android 10 может разрешать чтение только по content URI. */
+    static int openSaved(Context context, String folder, String name) throws IOException {
+        String relative = Environment.DIRECTORY_MUSIC + "/" + folder + "/";
+        Uri collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        String where = MediaStore.MediaColumns.RELATIVE_PATH + " = ? AND "
+                + MediaStore.MediaColumns.DISPLAY_NAME + " = ? AND "
+                + MediaStore.MediaColumns.IS_PENDING + " = 0 AND " + MediaStore.MediaColumns.SIZE + " > 0";
+        ContentResolver resolver = context.getContentResolver();
+        try (Cursor cursor = resolver.query(collection, new String[]{MediaStore.MediaColumns._ID},
+                where, new String[]{relative, name}, null)) {
+            if (cursor == null || !cursor.moveToFirst()) return -1;
+            Uri uri = ContentUris.withAppendedId(collection, cursor.getLong(0));
+            try (ParcelFileDescriptor file = resolver.openFileDescriptor(uri, "r")) {
+                return file == null ? -1 : file.detachFd();
+            }
+        }
+    }
+
     /** На Android 10+ путь задаётся относительно корня общего хранилища. */
     static MusicStore create(Context context, String folder, String name) throws IOException {
         if (!folder.startsWith("YandexMusic/") || folder.contains("..") || folder.contains("\\")

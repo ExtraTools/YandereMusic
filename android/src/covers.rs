@@ -65,6 +65,7 @@ impl Images {
     }
 
     fn request(&self, url: &str, px: u32, ask: Ask, f: impl FnOnce(&Image) + 'static) {
+        if !yamusic_core::data::images::artwork() { return; }
         if url.trim_start_matches("https://").is_empty() {
             return;
         }

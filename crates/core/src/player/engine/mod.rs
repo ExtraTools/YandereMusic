@@ -95,6 +95,7 @@ pub(super) struct Engine {
     errors_in_row: u32,
     was_playing: bool,
     handled_seek: u64,
+    retry_audio: Option<Instant>,
 }
 
 impl Engine {
@@ -152,6 +153,7 @@ impl Engine {
             errors_in_row: 0,
             was_playing: false,
             handled_seek: 0,
+            retry_audio: None,
             fade_out: Arc::default(),
             fading: None,
             crossfade: Duration::ZERO,
@@ -224,6 +226,7 @@ impl Engine {
     }
 
     fn reset(&mut self) {
+        self.retry_audio = None;
         self.session = self.session.wrapping_add(1);
         self.progress.clear();
         self.uid.clear();
@@ -262,7 +265,12 @@ impl Engine {
     /// Состояние движка → Shared для UI.
     pub(super) fn sync(&mut self) {
         let playing = self.loaded && !self.paused && self.sink().map(|s| !s.is_paused()).unwrap_or(false);
-        let pos = if self.loaded { self.pos() } else { 0.0 };
+        let pos = if self.loaded {
+            self.pos()
+        } else {
+            self.resume_at.as_ref().filter(|(id, _)| self.q.current.as_ref().is_some_and(|t| t.id == *id))
+                .map_or(0.0, |(_, pos)| *pos)
+        };
         let upcoming = self.q.upcoming(30);
         let mut s = self.shared.lock().unwrap();
         s.playing = playing;
@@ -308,6 +316,12 @@ impl Engine {
 
     fn tick(&mut self) {
         self.check_sleep();
+        if self.retry_audio.is_some_and(|at| Instant::now() >= at) {
+            self.retry_audio = None;
+            if !self.paused && !self.loaded && self.q.current.is_some() {
+                self.start_download();
+            }
+        }
         #[cfg(windows)]
         self.check_output();
         if let Some(clock) = self.clock.as_ref().filter(|c| c.failed()) {
@@ -383,6 +397,9 @@ impl Engine {
 
     pub(super) fn finish_track(&mut self) {
         if let Some(error) = self.current_buf.as_ref().and_then(|buf| buf.error()) {
+            if let Some(track) = &self.q.current {
+                self.resume_at = Some((track.id.clone(), self.pos()));
+            }
             self.stop_audio();
             self.on_load_error(error);
             return;
@@ -567,6 +584,9 @@ impl Engine {
                 self.prefetching = None;
                 let id = &key.id;
                 let waiting = !self.loaded && self.q.current.as_ref().is_some_and(|t| t.id == *id);
+                if !waiting && !crate::player::PREFETCH.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
                 if !key.matches(id) {
                     if waiting {
                         self.start_download();
@@ -590,6 +610,9 @@ impl Engine {
     }
 
     fn pause(&mut self) {
+        if self.retry_audio.take().is_some() {
+            self.sh().loading = false;
+        }
         self.wave.retry_at = None;
         self.wave.attempts = 0;
         self.save_progress(false);
@@ -602,7 +625,13 @@ impl Engine {
     }
 
     fn seek_to(&mut self, sec: f32) -> bool {
-        if !self.loaded || !sec.is_finite() {
+        if !self.loaded && sec.is_finite() {
+            if let Some(t) = &self.q.current {
+                self.resume_at = Some((t.id.clone(), sec.max(0.0)));
+            }
+            return false;
+        }
+        if !sec.is_finite() {
             return false;
         }
         let sec = sec.max(0.0);

@@ -412,7 +412,7 @@ impl Api {
     }
 
     pub fn account(&self) -> Res<Account> {
-        let v = self.get("/account/status", &[])?;
+        let v = self.send(self.req(Method::GET, "/account/status").timeout(Duration::from_secs(12)))?;
         let acc = v.get("account").ok_or("в ответе нет account")?;
         let uid = s(acc.get("uid")).ok_or("Яндекс не узнал токен — нужно войти заново")?;
         Ok(Account {

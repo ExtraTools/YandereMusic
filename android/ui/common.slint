@@ -81,6 +81,7 @@ export struct DeviceRow {
 
 /// Что играет и всё, что показывают плеер, шторки и экран волны.
 export global Now {
+    in property <bool> artwork: true;
     in property <Icons> icons;
     in property <bool> has-track;
     in property <string> track-id;
@@ -125,6 +126,7 @@ export global Now {
     callback like();
     callback dislike();
     callback seek(float);
+    pure callback preview-time(float) -> string;
     callback toggle-repeat();
     callback toggle-shuffle();
     callback track-wave();
@@ -234,6 +236,7 @@ export component TrackRow inherits Rectangle {
         y: 6px;
         width: 52px;
         height: 52px;
+        visible: Now.artwork;
         source: root.item.cover;
     }
     Text {

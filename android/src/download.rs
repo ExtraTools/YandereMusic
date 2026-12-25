@@ -1,5 +1,6 @@
 //! Выбор качества и отображение очереди. Активная задача живёт независимо от окна.
 
+mod catalog;
 mod queue;
 pub use queue::{cancel, login, on_like, safe_id};
 use queue::{busy, enqueue, Request};
@@ -20,13 +21,37 @@ fn show_progress(ui: &App) {
     let pages = ui.global::<Pages>();
     pages.set_saving_likes(progress.active);
     pages.set_likes_fraction(progress.fraction);
+    let prof = ui.global::<Prof>();
+    prof.set_queue_status(progress.text.clone().into());
+    prof.set_queue_active(progress.active);
     pages.set_likes_status(progress.text.into());
 }
 
-fn progress_changed() {
+fn refresh_catalog() {
+    crate::Session::spawn(move |session| {
+        let count = catalog::refresh();
+        session.post(move || {
+            if let Some(ui) = ui_weak().and_then(|weak| weak.upgrade()) {
+                ui.global::<Prof>().set_local_status(format!("Файлов на устройстве · {count}").into());
+            }
+        });
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_rescan(
+    _: jni::JNIEnv, _: jni::objects::JClass,
+) {
+    refresh_catalog();
+}
+
+fn progress_changed(finished: bool) {
     let Some(weak) = ui_weak() else { return };
     let _ = slint::invoke_from_event_loop(move || {
-        if let Some(ui) = weak.upgrade() { show_progress(&ui); }
+        if let Some(ui) = weak.upgrade() {
+            show_progress(&ui);
+            if finished && !queue::busy() { refresh_catalog(); }
+        }
     });
 }
 
@@ -39,8 +64,12 @@ fn persist(ui: &App) {
 }
 
 pub fn bind(ui: &App) {
+    let _ = yamusic_core::player::LOCAL_AUDIO.set(catalog::open);
+    refresh_catalog();
     let (quality, auto) = crate::settings::downloads();
     let p = ui.global::<Prof>();
+    p.on_find_music(sys::find_music);
+    p.on_cancel_download(cancel);
     p.set_save_quality(quality as i32);
     p.set_auto_save(auto);
     queue::configure(quality, auto);
@@ -86,6 +115,15 @@ pub fn logout(ui: &App) {
     show_progress(ui);
 }
 
+fn estimate(seconds: f64, kbps: f64) -> slint::SharedString {
+    let mb = seconds * kbps / 8000.0;
+    if mb >= 1000.0 {
+        format!("≈ {:.1} ГБ", mb / 1000.0).replace('.', ",").into()
+    } else {
+        format!("≈ {:.0} МБ", mb.max(1.0)).into()
+    }
+}
+
 fn ask(api: Arc<Api>, folder: PathBuf, naming: Naming, tracks: Vec<Track>, likes: bool) {
     let request = Request::new(api, folder, naming, tracks, likes);
     if request.tracks.is_empty() {
@@ -99,7 +137,14 @@ fn ask(api: Arc<Api>, folder: PathBuf, naming: Naming, tracks: Vec<Track>, likes
     let Some(ui) = ui_weak().and_then(|weak| weak.upgrade()) else { return };
     let p = ui.global::<Prof>();
     let count = crate::pages::tracks_word(request.tracks.len() as u64);
-    p.set_save_caption(format!("{count} · выбери качество для этой загрузки").into());
+    let seconds: f64 = request.tracks.iter().map(|t| {
+        if t.duration_ms == 0 { 210.0 } else { t.duration_ms as f64 / 1000.0 }
+    }).sum();
+    p.set_save_caption(format!("{count} · примерный итоговый размер").into());
+    p.set_size_flac(estimate(seconds, 1000.0));
+    p.set_size_high(estimate(seconds, 320.0));
+    p.set_size_normal(estimate(seconds, 192.0));
+    p.set_size_low(estimate(seconds, 96.0));
     PENDING.with(|r| r.replace(Some(request)));
     p.set_save_prefs(false);
     p.set_save_dialog(true);

@@ -91,6 +91,10 @@ public final class TestAndroidStorage extends Instrumentation {
             require(rejected, "Не обнаружен конфликт имён");
             require(rows(resolver, folder).size() == 1, "Создан дубликат");
             require(Arrays.equals(source, read(resolver.openInputStream(uri))), "Изменились байты трека");
+            int fd = MusicStore.openSaved(ctx, folder, name);
+            require(fd >= 0, "Локальная запись недоступна");
+            require(Arrays.equals(source, read(new ParcelFileDescriptor.AutoCloseInputStream(
+                    ParcelFileDescriptor.adoptFd(fd)))), "Ошибка локального воспроизведения");
         } finally {
             for (Uri item : rows(resolver, folder)) resolver.delete(item, null, null);
         }

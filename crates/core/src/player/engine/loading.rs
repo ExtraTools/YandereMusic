@@ -12,6 +12,14 @@ use crate::player::{Audio, Msg, PrefetchKey};
 use super::Engine;
 
 pub(super) fn load_track(api: &Api, t: &Track, quality: u8) -> Res<Audio> {
+    if let Some((file, format)) = crate::player::LOCAL_AUDIO.get().and_then(|open| open(t)) {
+        if let Ok(buf) = Buf::local(file) {
+            if let Ok(dec) = Decoded::open(buf.reader()) {
+                return Ok((buf, dec, format));
+            }
+        }
+        log(format!("трек {}: локальный файл не читается, запрашиваем поток", t.id));
+    }
     let link = api.stream_url(&t.id, quality)?;
     if !link.expects_flac() {
         return open_track(api, t, link);
@@ -25,21 +33,30 @@ pub(super) fn load_track(api: &Api, t: &Track, quality: u8) -> Res<Audio> {
 fn open_track(api: &Api, t: &Track, link: StreamUrl) -> Res<Audio> {
     let expect_flac = link.expects_flac();
     let (first, format) = (api.open_from(&link.url, 0)?, link.format.clone());
+    let mp3 = format.to_ascii_lowercase().contains("mp3");
     let (again, id) = (api.clone(), t.id.clone());
-    let buf = Buf::download(first, move |from| again.open_from(&again.stream_again(&id, &link)?, from))?;
-    let dec = Decoded::open_stream(buf.reader(), expect_flac).map_err(|e| format!("не удалось декодировать: {e}"))?;
+    let buf = Buf::download(first, move |from| {
+        again.open_from(&link.url, from)
+            .or_else(|_| again.open_from(&again.stream_again(&id, &link)?, from))
+    })?;
+    let dec = Decoded::open_buffer(&buf, expect_flac, mp3)
+        .map_err(|e| buf.error().unwrap_or_else(|| format!("не удалось декодировать: {e}")))?;
     Ok((buf, dec, format))
 }
 
 impl Engine {
     pub(super) fn start_current(&mut self) {
         self.gen += 1;
+        self.retry_audio = None;
         self.failed_prefetch = None;
         self.loaded = false;
         self.ynison.seek_due = None;
         self.wave.listen = None;
         self.current_buf = None;
         let Some(t) = self.q.current.clone() else { return };
+        if self.resume_at.as_ref().is_some_and(|(id, _)| *id != t.id) {
+            self.resume_at = None;
+        }
         self.wave.begin_listen(&self.q.source, &self.uid, &t);
         self.feedback("trackStarted", Some(&t), None);
         {
@@ -48,9 +65,14 @@ impl Engine {
             s.error = None;
             s.disliked = self.dislikes.lock().unwrap().contains(&t.id);
             s.track = Some(t.clone());
-            s.position = 0.0;
+            s.position = self.resume_at.as_ref().map_or(0.0, |(_, pos)| *pos);
+            s.format.clear();
             s.duration = t.duration_ms as f32 / 1000.0;
             s.loading = true;
+        }
+        if !crate::player::PREFETCH.load(std::sync::atomic::Ordering::Acquire) {
+            self.prefetch = None;
+            self.prefetching = None;
         }
         if self.prefetch.as_ref().is_some_and(|(key, _)| key.matches(&t.id)) {
             let (_, b) = self.prefetch.take().unwrap();
@@ -77,6 +99,11 @@ impl Engine {
     }
 
     pub(super) fn prefetch_next(&mut self) {
+        if !crate::player::PREFETCH.load(std::sync::atomic::Ordering::Acquire) {
+            self.prefetch = None;
+            self.prefetching = None;
+            return;
+        }
         if self.paused || matches!(self.sh().sleep_timer, Some(crate::player::SleepTimer::AfterTrack(_))) {
             return;
         }
@@ -134,6 +161,7 @@ impl Engine {
         }
         self.current_buf = Some(buf);
         self.sh().format = format;
+        self.sh().error = None;
         self.loaded = true;
         self.sh().loading = false;
         if let Some(l) = self.wave.listen.as_mut().filter(|_| !paused) {
@@ -161,7 +189,12 @@ impl Engine {
         let name = self.q.current.as_ref().map(|t| t.title.clone()).unwrap_or_default();
         self.error(format!("«{name}» не загрузился: {e}"));
         self.wave.listen = None;
-        if self.errors_in_row < 5 && !self.paused {
+        let network = e.contains("сеть") || e.contains("трек перестал загружаться")
+            || e.contains("HTTP 5") || e.contains("HTTP 429");
+        if network && self.errors_in_row < 5 && !self.paused && self.api.is_some() {
+            self.sh().loading = true;
+            self.retry_audio = Some(Instant::now() + std::time::Duration::from_secs(1 << (self.errors_in_row - 1)));
+        } else if !network && self.errors_in_row < 5 && !self.paused {
             self.q.current = None;
             self.stop_audio();
             self.play_from_queue();
