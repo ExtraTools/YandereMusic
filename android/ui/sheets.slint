@@ -1,6 +1,6 @@
-// Шторки плеера на светлом фоне: меню трека, настройки звука, таймер сна.
+// Шторки плеера, меню трека, настройки звука и таймер сна.
 
-import { Now, Sheet, Cover, Toggle, AudioQualityList, DeviceIcon, T } from "common.slint";
+import { Now, Sheet, WaveAction, Cover, Toggle, AudioQualityList, DeviceIcon, T } from "common.slint";
 import { Pages } from "pages.slint";
 
 component MenuItem inherits Rectangle {
@@ -8,6 +8,9 @@ component MenuItem inherits Rectangle {
     in property <string> text;
     in property <bool> grey;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
     height: 48px;
     background: tap.pressed ? T.pressed : transparent;
     Image {
@@ -36,15 +39,18 @@ component RoundItem inherits Rectangle {
     in property <string> text;
     in property <color> tint: T.fg.with-alpha(0.90);
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
     width: 96px;
-    height: 112px;
+    height: 100px;
     Rectangle {
         x: 16px;
         y: 0;
         width: 64px;
         height: 64px;
         border-radius: 32px;
-        background: tap.pressed ? T.pressed : T.card;
+        background: tap.pressed ? T.pressed : T.fg.with-alpha(0.07);
         Image {
             width: 28px;
             height: 28px;
@@ -69,7 +75,7 @@ component RoundItem inherits Rectangle {
 /// Меню «⋮» трека из списка.
 export component TrackSheet inherits Sheet {
     open <=> Pages.menu-open;
-    panel-height: 772px;
+    panel-height: 728px;
     Cover {
         x: 16px;
         y: 38.4px;
@@ -98,51 +104,11 @@ export component TrackSheet inherits Sheet {
         font-size: 15px;
         overflow: elide;
     }
-    Rectangle {
-        x: 16px;
-        y: 140px;
-        width: parent.width - 32px;
-        height: 64px;
-        border-radius: 16px;
-        clip: true;
-        background: @linear-gradient(170deg, #2b2626 0%, #110f0f 50%, #3a3535 100%);
-        Text {
-            y: 10px;
-            width: parent.width;
-            text: "Моя волна по треку";
-            color: #ffffffb3;
-            font-size: 15px;
-            font-weight: 500;
-            horizontal-alignment: center;
-        }
-        HorizontalLayout {
-            y: 27px;
-            height: 28px;
-            alignment: center;
-            spacing: 4px;
-            Image {
-                y: 4px;
-                width: 20px;
-                height: 20px;
-                source: Now.icons.play-small;
-                colorize: #fff;
-            }
-            Text {
-                text: (Now.saved(Pages.menu-track.local-key, Now.catalog-revision) ? "✓  " : "") + Pages.menu-track.title;
-                color: #fff;
-                font-family: "YS Music Headline";
-                font-weight: 700;
-                font-size: 21px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-        }
-        TouchArea {
-            clicked => {
-                root.open = false;
-                Pages.menu-action(0);
-            }
-        }
+    WaveAction {
+        x: T.gutter; y: 136px;
+        width: parent.width - 2 * T.gutter;
+        title: Pages.menu-track.title;
+        clicked => { root.open = false; Pages.menu-action(0); }
     }
     RoundItem {
         x: parent.width / 2 - 144px;
@@ -401,7 +367,7 @@ export component ArtistsSheet inherits Sheet {
 
 export component MenuSheet inherits Sheet {
     callback lyrics();
-    panel-height: 764px;
+    panel-height: Now.has-lyrics ? 744px : 696px;
 
     Cover {
         x: 16px;
@@ -447,59 +413,11 @@ export component MenuSheet inherits Sheet {
         font-size: 17px;
         overflow: elide;
     }
-    Rectangle {
-        x: 16px;
-        y: 203.3px;
-        width: parent.width - 32px;
-        height: 64px;
-        border-radius: 16px;
-        clip: true;
-        background: @linear-gradient(170deg, #2b2626 0%, #110f0f 50%, #3a3535 100%);
-        Rectangle {
-            x: parent.width * 0.5;
-            y: 24px;
-            width: parent.width * 0.7;
-            height: 56px;
-            border-radius: 28px;
-            background: @radial-gradient(circle, #ffffff2e 0%, #ffffff00 70%);
-        }
-        Text {
-            y: 10px;
-            width: parent.width;
-            text: "Моя волна по треку";
-            color: #ffffffb3;
-            font-size: 15px;
-            font-weight: 500;
-            horizontal-alignment: center;
-        }
-        HorizontalLayout {
-            y: 27px;
-            height: 28px;
-            alignment: center;
-            spacing: 4px;
-            Image {
-                y: 4px;
-                width: 20px;
-                height: 20px;
-                source: Now.icons.play-small;
-                colorize: #fff;
-            }
-            Text {
-                text: (Now.downloaded ? "✓  " : "") + Now.title;
-                color: #fff;
-                font-family: "YS Music Headline";
-                font-weight: 700;
-                font-size: 21px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-        }
-        TouchArea {
-            clicked => {
-                root.open = false;
-                Now.track-wave();
-            }
-        }
+    WaveAction {
+        x: T.gutter; y: 194px;
+        width: parent.width - 2 * T.gutter;
+        title: Now.title;
+        clicked => { root.open = false; Now.track-wave(); }
     }
     RoundItem {
         x: parent.width / 2 - 96px;
@@ -566,13 +484,13 @@ export component MenuSheet inherits Sheet {
     }
     Rectangle {
         x: 16px;
-        y: 668px;
+        y: Now.has-lyrics ? 668px : 620px;
         width: parent.width - 32px;
         height: 1px;
         background: T.fg.with-alpha(0.10);
     }
     MenuItem {
-        y: 675.5px;
+        y: Now.has-lyrics ? 676px : 628px;
         icon: Now.icons.dislike;
         text: "Не нравится";
         grey: true;
@@ -599,9 +517,9 @@ component SortItem inherits Rectangle {
         width: 24px;
         height: 24px;
         source: Now.icons.check;
-        colorize: T.fg;
+        colorize: T.mark;
     }
-    TouchArea {
+    touch := TouchArea {
         clicked => {
             Pages.sort = root.value;
             Pages.sort-open = false;
@@ -667,10 +585,14 @@ component DeviceItem inherits Rectangle {
     in property <bool> active;
     callback clicked();
     height: 64px;
+    accessible-role: button;
+    accessible-label: root.title + ". " + root.subtitle;
+    accessible-action-default => { root.clicked(); }
+    background: touch.pressed ? T.pressed : root.active ? T.selected : transparent;
     DeviceIcon {
         x: 16px;
         y: 20px;
-        tint: T.fg.with-alpha(0.85);
+        tint: root.active ? T.mark : T.fg;
     }
     Text {
         x: 52px;
@@ -697,16 +619,17 @@ component DeviceItem inherits Rectangle {
         width: 24px;
         height: 24px;
         source: Now.icons.check;
-        colorize: T.fg;
+        colorize: T.mark;
     }
-    TouchArea {
+    touch := TouchArea {
         clicked => { root.clicked(); }
     }
 }
 
 /// Выбор активного устройства воспроизведения через Ynison.
 export component DevicesSheet inherits Sheet {
-    panel-height: Now.devices.length == 0 ? 236px : 176px + Now.devices.length * 65px;
+    panel-height: 166px + Now.devices.length * 65px
+        + (Now.devices.length == 0 && (Now.devices-loading || Now.devices-hint != "") ? 70px : 0px);
     Text {
         y: 30px;
         width: parent.width;
@@ -722,12 +645,13 @@ export component DevicesSheet inherits Sheet {
         y: 80px;
         width: parent.width - 24px;
         height: 64px + Now.devices.length * 65px;
-        border-radius: 12px;
-        background: T.fg.with-alpha(0.06);
+        border-radius: T.radius;
+        clip: true;
+        background: T.pressed;
         VerticalLayout {
             DeviceItem {
                 title: "Этот телефон";
-                subtitle: "Текущее устройство";
+                subtitle: Now.remote-device-active ? "Перенести воспроизведение" : "Текущее устройство";
                 active: !Now.remote-device-active;
                 clicked => {
                     root.open = false;
@@ -767,15 +691,21 @@ export component TimerSheet inherits Sheet {
     in-out property <int> minutes: 30;
     in-out property <bool> end-of-track;
     // Центр циферблата и радиусы кольца и подписей.
-    property <length> cx: min(self.width, 520px) / 2;
-    property <length> cy: 325.8px;
-    property <length> r: min(132px, root.cx - 50px);
+    property <bool> dial: !root.end-of-track && !Now.timer-on;
+    property <length> available: max(0px, root.height - T.top - T.bottom);
+    property <bool> split: root.dial && root.width >= 510px && root.available < 464px;
+    property <length> cx: root.split ? 137px : min(self.width, 520px) / 2;
+    property <length> cy: root.split ? root.panel-height / 2 + 5px : 154px + root.r;
+    property <length> r: root.split ? 90px : clamp(min(root.cx - 48px, (root.available - 292px) / 2), 90px, 132px);
+    property <length> side: root.split ? 278px : 16px;
+    property <length> space: min(root.width, 520px) - root.side - 16px;
     property <int> max-minutes: 240;
     property <int> rem: root.minutes - Math.floor(root.minutes / 60) * 60;
     property <float> turn: (root.minutes > 0 && root.rem == 0 ? 59.99 : root.rem) / 60;
     property <float> knob: root.rem / 60;
     property <int> last-step: 30;
-    panel-height: 602px;
+    panel-height: root.split ? 272px : root.dial ? 282px + root.r * 2 : 296px;
+    swipe-height: root.dial ? (root.split ? 24px : 112px) : root.panel-height;
 
     pure function step-at(mx: length, my: length, w: length, h: length) -> int {
         let a = Math.atan2((mx - w / 2) / 1px, (h / 2 - my) / 1px) / 1deg;
@@ -784,181 +714,205 @@ export component TimerSheet inherits Sheet {
     }
 
     Text {
-        y: 47px;
-        width: parent.width;
+        x: root.side; y: root.split ? 46px : 28px;
+        width: root.space;
         text: "Таймер сна";
         color: T.fg;
-        font-family: "YS Music Headline";
-        font-weight: 700;
-        font-size: 22px;
-        horizontal-alignment: center;
-    }
-    Text {
-        x: T.gutter;
-        y: 100px;
-        width: parent.width - 96px;
-        height: 48px;
-        vertical-alignment: center;
-        wrap: word-wrap;
-        text: "Конец трека или выпуска";
-        color: T.fg;
-        font-size: 16px;
-    }
-    Toggle {
-        x: parent.width - self.width - T.gutter;
-        y: 110px;
-        on: root.end-of-track;
-    }
-    TouchArea {
-        y: 100px;
-        height: 48px;
-        clicked => { root.end-of-track = !root.end-of-track; }
-    }
-
-    // Циферблат: серое кольцо, цветная дуга от нуля до выбранных минут, кружок на конце.
-    Path {
-        x: root.cx - root.r;
-        y: root.cy - root.r;
-        width: 2 * root.r;
-        height: 2 * root.r;
-        viewbox-width: 2 * root.r / 1px;
-        viewbox-height: 2 * root.r / 1px;
-        stroke: T.fg.with-alpha(root.minutes >= 60 ? 0.30 : 0.10);
-        stroke-width: 3px;
-        commands: "M " + (root.r / 1px) + " 1.5 A " + (root.r / 1px - 1.5) + " " + (root.r / 1px - 1.5) + " 0 1 1 " + (root.r / 1px - 0.01) + " 1.5";
-        opacity: root.end-of-track ? 0.4 : 1;
-    }
-    if root.minutes > 0: Path {
-        x: root.cx - root.r;
-        y: root.cy - root.r;
-        width: 2 * root.r;
-        height: 2 * root.r;
-        viewbox-width: 2 * root.r / 1px;
-        viewbox-height: 2 * root.r / 1px;
-        stroke: T.mark;
-        stroke-width: 3px;
-        commands: "M " + (root.r / 1px) + " 1.5 A " + (root.r / 1px - 1.5) + " " + (root.r / 1px - 1.5) + " 0 " + (root.turn > 0.5 ? 1 : 0) + " 1 " + (root.r / 1px + (root.r / 1px - 1.5) * Math.sin(root.turn * 360deg)) + " " + (root.r / 1px - (root.r / 1px - 1.5) * Math.cos(root.turn * 360deg));
-        opacity: root.end-of-track ? 0.4 : 1;
-    }
-    Rectangle {
-        x: root.cx + (root.r - 1.5px) * Math.sin(root.knob * 360deg) - self.width / 2;
-        y: root.cy - (root.r - 1.5px) * Math.cos(root.knob * 360deg) - self.height / 2;
-        width: 19px;
-        height: 19px;
-        border-radius: 9.5px;
-        background: T.mark;
-        opacity: root.end-of-track ? 0.4 : 1;
-    }
-    for i in 12: Text {
-        x: root.cx + (root.r + 26px) * Math.sin(i * 30deg) - 20px;
-        y: root.cy - (root.r + 26px) * Math.cos(i * 30deg) - 12px;
-        width: 40px;
-        height: 24px;
-        text: i * 5;
-        color: T.secondary;
-        font-size: 17px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    Text {
-        y: Now.timer-on ? root.cy - 30px : root.cy - 36px;
-        width: parent.width;
-        height: 54px;
-        text: Now.timer-on
-            ? Now.timer-left
-            : root.minutes >= 60
-                ? Math.floor(root.minutes / 60) + ":" + (root.rem < 10 ? "0" : "") + root.rem + ":00"
-                : (root.minutes < 10 ? "0" : "") + root.minutes + ":00";
-        color: T.fg;
         font-family: T.display-font;
-        font-weight: 700;
-        font-size: 40px;
+        font-weight: 800; font-size: T.heading;
         horizontal-alignment: center;
-        vertical-alignment: center;
     }
-    TouchArea {
-        x: root.cx - root.r - 40px;
-        y: root.cy - root.r - 40px;
-        width: 2 * root.r + 80px;
-        height: 2 * root.r + 80px;
-        enabled: !root.end-of-track && !Now.timer-on;
-        pointer-event(e) => {
-            if e.kind == PointerEventKind.down {
-                let s = root.step-at(self.mouse-x, self.mouse-y, self.width, self.height);
-                if root.minutes < 60 {
-                    root.minutes = s;
-                } else {
-                    let d = s - root.rem;
-                    let delta = d > 30 ? d - 60 : (d < -30 ? d + 60 : d);
-                    root.minutes = min(root.max-minutes, max(0, root.minutes + delta));
-                }
-                root.last-step = s;
-            }
+    if !Now.timer-on: Rectangle {
+        x: root.side; y: root.split ? 95px : 66px;
+        width: root.space; height: 48px; border-radius: 16px;
+        background: switch-tap.pressed ? T.pressed : transparent;
+        accessible-role: button;
+        accessible-label: "До конца трека" + (root.end-of-track ? ". Включено" : ". Выключено");
+        accessible-action-default => { root.end-of-track = !root.end-of-track; }
+        Text {
+            x: 4px; width: parent.width - 64px;
+            wrap: word-wrap; text: "До конца трека";
+            color: T.fg; font-size: 16px; font-weight: 500;
         }
-        moved => {
-            if self.pressed {
-                let s = root.step-at(self.mouse-x, self.mouse-y, self.width, self.height);
-                let d = s - root.last-step;
-                let delta = d > 30 ? d - 60 : (d < -30 ? d + 60 : d);
-                let next = min(root.max-minutes, max(0, root.minutes + delta));
-                if next != root.minutes {
-                    root.minutes = next;
+        Toggle { x: parent.width - self.width - 4px; on: root.end-of-track; }
+        switch-tap := TouchArea { clicked => { root.end-of-track = !root.end-of-track; } }
+    }
+    if Now.timer-on: VerticalLayout {
+        y: 90px; height: self.preferred-height;
+        spacing: 6px;
+        Text {
+            text: Now.timer-left; font-size: 46px; font-weight: 800;
+            font-family: T.display-font; color: T.mark;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: Now.timer-after-track ? "До конца трека" : "До остановки музыки";
+            color: T.secondary; font-size: 16px; horizontal-alignment: center;
+        }
+    }
+    if !Now.timer-on && root.end-of-track: Rectangle {
+        x: 16px; y: 128px; height: 72px;
+        width: parent.width - 32px; border-radius: T.radius; background: T.pressed;
+        Cover { x: 12px; width: 48px; height: 48px; source: Now.cover; }
+        VerticalLayout {
+            x: 72px; width: parent.width - 86px; height: self.preferred-height; spacing: 3px;
+            Text { text: Now.title; overflow: elide; color: T.fg; font-size: 16px; font-weight: 600; }
+            Text { text: Now.artists; overflow: elide; color: T.secondary; font-size: 14px; }
+        }
+    }
+    if root.dial: Rectangle {
+        y: 0;
+        // Циферблат: серое кольцо, цветная дуга от нуля до выбранных минут, кружок на конце.
+        Path {
+            x: root.cx - root.r;
+            y: root.cy - root.r;
+            width: 2 * root.r;
+            height: 2 * root.r;
+            viewbox-width: 2 * root.r / 1px;
+            viewbox-height: 2 * root.r / 1px;
+            stroke: T.fg.with-alpha(root.minutes >= 60 ? 0.30 : 0.10);
+            stroke-width: 3px;
+            commands: "M " + (root.r / 1px) + " 1.5 A " + (root.r / 1px - 1.5) + " " + (root.r / 1px - 1.5) + " 0 1 1 " + (root.r / 1px - 0.01) + " 1.5";
+        }
+        if root.minutes > 0: Path {
+            x: root.cx - root.r;
+            y: root.cy - root.r;
+            width: 2 * root.r;
+            height: 2 * root.r;
+            viewbox-width: 2 * root.r / 1px;
+            viewbox-height: 2 * root.r / 1px;
+            stroke: T.mark;
+            stroke-width: 3px;
+            commands: "M " + (root.r / 1px) + " 1.5 A " + (root.r / 1px - 1.5) + " " + (root.r / 1px - 1.5) + " 0 " + (root.turn > 0.5 ? 1 : 0) + " 1 " + (root.r / 1px + (root.r / 1px - 1.5) * Math.sin(root.turn * 360deg)) + " " + (root.r / 1px - (root.r / 1px - 1.5) * Math.cos(root.turn * 360deg));
+        }
+        Rectangle {
+            x: root.cx + (root.r - 1.5px) * Math.sin(root.knob * 360deg) - self.width / 2;
+            y: root.cy - (root.r - 1.5px) * Math.cos(root.knob * 360deg) - self.height / 2;
+            width: 19px;
+            height: 19px;
+            border-radius: 9.5px;
+            background: T.mark;
+        }
+        for i in 12: Text {
+            x: root.cx + (root.r + 26px) * Math.sin(i * 30deg) - 20px;
+            y: root.cy - (root.r + 26px) * Math.cos(i * 30deg) - 12px;
+            width: 40px;
+            height: 24px;
+            text: i * 5;
+            color: T.secondary;
+            font-size: 17px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Text {
+            x: root.cx - root.r; y: root.cy - 50px; width: 2 * root.r;
+            height: 54px;
+            text: root.minutes >= 60
+                    ? Math.floor(root.minutes / 60) + ":" + (root.rem < 10 ? "0" : "") + root.rem + ":00"
+                    : (root.minutes < 10 ? "0" : "") + root.minutes + ":00";
+            color: T.fg;
+            font-family: T.display-font;
+            font-weight: 700;
+            font-size: min(40px, root.r * 0.36);
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            x: root.cx - root.r - 40px;
+            y: root.cy - root.r - 40px;
+            width: 2 * root.r + 80px;
+            height: 2 * root.r + 80px;
+            accessible-role: slider;
+            accessible-label: "Время до остановки в минутах";
+            accessible-value: root.minutes;
+            accessible-value-step: 1;
+            accessible-value-minimum: 0;
+            accessible-value-maximum: root.max-minutes;
+            accessible-action-increment => { root.add(1); }
+            accessible-action-decrement => { root.add(-1); }
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    let s = root.step-at(self.mouse-x, self.mouse-y, self.width, self.height);
+                    if root.minutes < 60 {
+                        root.minutes = s;
+                    } else {
+                        let d = s - root.rem;
+                        let delta = d > 30 ? d - 60 : (d < -30 ? d + 60 : d);
+                        root.minutes = min(root.max-minutes, max(0, root.minutes + delta));
+                    }
                     root.last-step = s;
                 }
             }
-        }
-    }
-    if !Now.timer-on: HorizontalLayout {
-        x: root.cx - 59px;
-        y: root.cy + 26px;
-        width: 118px;
-        height: 30px;
-        spacing: 10px;
-        opacity: root.end-of-track ? 0.4 : 1;
-        for step in [-15, 15]: Rectangle {
-            width: 54px;
-            height: 30px;
-            border-radius: 15px;
-            background: btn.pressed ? T.fg.with-alpha(0.16) : T.fg.with-alpha(0.08);
-            Text {
-                text: step < 0 ? "−15" : "+15";
-                color: T.fg.with-alpha(0.85);
-                font-size: 14px;
-                font-weight: 500;
-            }
-            btn := TouchArea {
-                enabled: !root.end-of-track;
-                clicked => {
-                    root.minutes = min(root.max-minutes, max(0, root.minutes + step));
+            moved => {
+                if self.pressed {
+                    let s = root.step-at(self.mouse-x, self.mouse-y, self.width, self.height);
+                    let d = s - root.last-step;
+                    let delta = d > 30 ? d - 60 : (d < -30 ? d + 60 : d);
+                    let next = min(root.max-minutes, max(0, root.minutes + delta));
+                    if next != root.minutes {
+                        root.minutes = next;
+                        root.last-step = s;
+                    }
                 }
             }
         }
-    }
+        HorizontalLayout {
+            x: root.cx - 60px;
+            y: root.cy + 9px;
+            width: 120px;
+            height: 48px;
+            spacing: 8px;
+            for step in [-15, 15]: Rectangle {
+                width: 56px;
+                height: 48px;
+                accessible-role: button;
+                accessible-label: step < 0 ? "Убавить 15 минут" : "Добавить 15 минут";
+                accessible-action-default => { root.add(step); }
+                Rectangle {
+                    height: 40px; border-radius: 20px;
+                    background: btn.pressed ? T.selected : T.pressed;
+                }
+                Text {
+                    text: step < 0 ? "−15" : "+15";
+                    color: T.fg.with-alpha(0.85);
+                    font-size: 14px;
+                    font-weight: 500;
+                }
+                btn := TouchArea {
+                    enabled: !root.end-of-track;
+                    clicked => {
+                        root.add(step);
+                    }
+                }
+            }
+        }
 
+    }
+    function add(step: int) {
+        root.minutes = clamp(root.minutes + step, 0, root.max-minutes);
+    }
+    function confirm() {
+        if Now.timer-on { Now.stop-timer(); }
+        else if root.end-of-track || root.minutes > 0 { Now.start-timer(root.minutes, root.end-of-track); }
+        else { return; }
+        root.open = false;
+    }
     Rectangle {
-        x: (parent.width - self.width) / 2;
-        y: 523px;
-        width: min(253px, parent.width - 32px);
-        height: 47px;
-        border-radius: 23.5px;
+        x: root.side; y: root.panel-height - (root.split ? 86px : 70px);
+        width: root.space; height: 52px; border-radius: 26px;
         opacity: go.enabled ? 1 : 0.45;
         background: go.pressed ? T.accent-down : T.accent;
-        Text {
-            text: Now.timer-on ? "Остановить" : "Запустить";
-            color: #000;
-            font-size: 17px;
-            font-weight: 500;
+        accessible-role: button;
+        accessible-label: label.text;
+        accessible-enabled: go.enabled;
+        accessible-action-default => { root.confirm(); }
+        label := Text {
+            text: Now.timer-on ? "Остановить таймер" : "Запустить таймер";
+            color: #141414; font-size: 17px; font-weight: 700;
         }
         go := TouchArea {
             enabled: Now.timer-on || root.end-of-track || root.minutes > 0;
-            clicked => {
-                if Now.timer-on {
-                    Now.stop-timer();
-                } else if root.end-of-track || root.minutes > 0 {
-                    Now.start-timer(root.minutes, root.end-of-track);
-                    root.open = false;
-                }
-            }
+            clicked => { root.confirm(); }
         }
     }
 }

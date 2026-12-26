@@ -116,18 +116,12 @@ fn check(manual: bool) {
             p.set_update_error(result.is_err());
             match result {
                 Ok(Some(release)) if prepared > release.build => {
-                    p.set_update_status(format!("Сборка {prepared} готова к установке").into());
+                    p.set_update_status("Обновление готово к установке".into());
                     p.set_update_ready(true);
                 }
                 Ok(Some(release)) => {
                     let patch = release.patch.is_some();
-                    p.set_update_status(
-                        format!(
-                            "Доступна версия {} · сборка {}",
-                            release.version, release.build
-                        )
-                        .into(),
-                    );
+                    p.set_update_status(format!("Доступна версия {}", release.version).into());
                     p.set_update_notes(release.notes.as_str().into());
                     p.set_apk_size(size(&release.apk));
                     p.set_patch_size(release.patch.as_ref().map(size).unwrap_or_default());
@@ -139,9 +133,7 @@ fn check(manual: bool) {
                         }
                         p.set_update_ready(prepared == release.build);
                         if p.get_update_ready() {
-                            p.set_update_status(
-                                format!("Сборка {prepared} готова к установке").into(),
-                            );
+                            p.set_update_status(format!("Версия {} готова к установке", release.version).into());
                         }
                         state.waiting_wifi = false;
                         let allowed = state.paused != Some(release.build);
@@ -168,7 +160,7 @@ fn check(manual: bool) {
                     p.set_patch_size("".into());
                     if prepared > 0 {
                         p.set_update_ready(true);
-                        p.set_update_status(format!("Сборка {prepared} готова к установке").into());
+                        p.set_update_status("Обновление готово к установке".into());
                     } else {
                         p.set_update_ready(false);
                         p.set_update_current(true);

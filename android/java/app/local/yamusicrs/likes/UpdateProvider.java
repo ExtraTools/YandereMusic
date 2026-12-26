@@ -118,7 +118,7 @@ public final class UpdateProvider extends ContentProvider {
                 finish("Загрузка отменена", CANCELLED);
                 return;
             }
-            finish("Сборка " + result.build + " проверена и готова к установке", READY);
+            finish("Обновление проверено и готово к установке", READY);
             MusicActivity activity = owner.get();
             if (install && activity != null) {
                 Uri uri = new Uri.Builder().scheme("content").authority(context.getPackageName() + ".updates")
@@ -164,7 +164,7 @@ public final class UpdateProvider extends ContentProvider {
                 }
                 job.check();
                 if (automatic && !job.bindWifi()) {
-                    job.finish("Сборка " + build + " доступна. Ждём безлимитный Wi-Fi", WAIT_WIFI);
+                    job.finish("Обновление доступно. Ждём безлимитный Wi-Fi", WAIT_WIFI);
                     return;
                 }
                 long needed = size + (patch ? 2 * size : 0) + (16L << 20);

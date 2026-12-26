@@ -7,36 +7,36 @@ uniform vec2 vScreenSize;
 uniform float vSceneOffsetY;
 uniform vec3 vColor[6];
 
-float blob(vec2 p, float r, float t, float seed) {
-    float a = atan(p.y, p.x);
-    float edge = 1.0
-        + 0.14 * sin(a * 3.0 + t * 0.8 + seed)
-        + 0.08 * sin(a * 5.0 - t * 1.1 + seed * 2.3);
-    float d = length(p) / (r * edge);
-    return exp(-d * d * 3.0);
+// Рассеянный свет вокруг двух лент. При неподвижной волне используем
+// готовую текстуру из wave_gl, не пересчитывая фон при перемотке.
+float light(vec2 point) {
+    return exp2(-dot(point, point));
 }
 
 void main() {
     vec2 uv = gl_FragCoord.xy / vScreenSize;
     float aspect = vScreenSize.x / vScreenSize.y;
-    vec2 p = vec2((uv.x - 0.5) * aspect, uv.y - 0.5 + vSceneOffsetY);
-    float t = vTime;
-
-    vec3 col = vec3(0.0);
-    for (int i = 0; i < 3; i++) {
-        float fi = float(i);
-        float phase = fi * 2.094;
-        vec2 c = 0.05 * vec2(sin(t * 0.31 + phase), cos(t * 0.23 + phase * 1.3));
-        float ang = t * 0.12 + phase;
-        mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
-        vec2 q = rot * (p - c) * vec2(1.0, 1.25);
-        float b = blob(q, 0.27 - fi * 0.03, t, fi * 1.7);
-        vec3 tint = mix(vColor[i * 2 + 1], vColor[i * 2], smoothstep(0.2, 0.9, b));
-        col += tint * b * (0.75 - fi * 0.12);
-    }
-    float glow = smoothstep(0.55, 0.0, uv.y) * 0.12;
-    col += mix(vColor[1], vColor[3], uv.x) * glow;
-
-    col = 1.0 - exp(-col * 1.6);
-    gl_FragColor = vec4(col * vBlobsAlpha * vAlpha, 1.0);
+    vec2 p = vec2((uv.x - 0.5) * max(0.52, aspect), uv.y - 0.5 + vSceneOffsetY);
+    float t = vTime * 0.56;
+    float phase = sin(t);
+    float x = p.x + 0.035 * phase;
+    float y = p.y + 0.024 * cos(t * 0.83);
+    float crest = 0.065 * sin(13.0 * x + t) + 0.04 * sin(7.0 * x - t);
+    float echo = 0.08 * cos(10.0 * x + t * 1.24);
+    float a = y - crest * 0.85 - 0.02;
+    float b = y + echo;
+    float focus = exp2(-x * x * 25.0);
+    float side = smoothstep(-0.2, 0.21, x);
+    vec3 warm = mix(vColor[2], vColor[5], side);
+    vec3 rose = mix(vColor[3], vColor[1], side);
+    vec3 violet = mix(vColor[4], vColor[0], side);
+    vec3 col = 0.45 * rose * light(vec2(x * 4.7, y * 5.3));
+    col += 1.12 * violet * light(vec2((x + 0.14) * 6.4, (b - 0.02) * 10.0));
+    col += 1.65 * warm * light(vec2((x - 0.055) * 7.5, (a - 0.025) * 14.0));
+    col += focus * (1.66 * rose * exp2(-abs(b) * 75.0)
+         + (warm + vec3(0.34)) * 2.3 * exp2(-abs(a) * 140.0));
+    // Затемняем поля под шапкой и именем исполнителя.
+    col *= smoothstep(0.49, 0.75, uv.y) * (1.0 - smoothstep(0.82, 0.985, uv.y));
+    col += mix(rose, violet, uv.x) * (0.018 + 0.09 * (1.0 - smoothstep(0.0, 0.43, uv.y)));
+    gl_FragColor = vec4((1.0 - exp(-col)) * vBlobsAlpha * vAlpha, 1.0);
 }

@@ -46,7 +46,7 @@ impl Tween {
     }
 
     fn done(&self, now: Instant) -> bool {
-        now.duration_since(self.start).as_secs_f32() * 1000.0 >= self.ms
+        self.from == self.to || now.duration_since(self.start).as_secs_f32() * 1000.0 >= self.ms
     }
 
     fn go(&mut self, to: f32, ms: f32, now: Instant) {
@@ -221,6 +221,16 @@ impl Wave {
         self.mood = mood;
         self.dirty = true;
         true
+    }
+
+    /// При запрете движения сразу рисуем конечную палитру и кэшируем её.
+    pub fn finish_transitions(&mut self) {
+        for tween in [&mut self.mix, &mut self.alpha, &mut self.blobs] {
+            if tween.from != tween.to {
+                tween.from = tween.to;
+                self.dirty = true;
+            }
+        }
     }
 
     /// Идёт ли переход: только тогда нужны новые кадры.

@@ -205,7 +205,11 @@ fn ask(api: Arc<Api>, folder: PathBuf, naming: Naming, tracks: Vec<Track>, likes
     let seconds: f64 = request.tracks.iter().map(|t| {
         if t.duration_ms == 0 { 210.0 } else { t.duration_ms as f64 / 1000.0 }
     }).sum();
-    p.set_save_caption(format!("{count} · примерный итоговый размер").into());
+    p.set_save_caption(format!("{count} · примерный размер").into());
+    let folders: Vec<slint::SharedString> = (0..queue::PROFILES.len())
+        .map(|q| format!("Music/{}/", request.relative(q).display()).into())
+        .collect();
+    p.set_save_folders(slint::ModelRc::new(slint::VecModel::from(folders)));
     p.set_size_flac(estimate(seconds, 1000.0));
     p.set_size_high(estimate(seconds, 320.0));
     p.set_size_normal(estimate(seconds, 192.0));

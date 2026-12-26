@@ -48,6 +48,11 @@ impl Request {
         tracks.retain(|t| !t.id.is_empty() && ids.insert(t.id.clone()));
         Self { api, folder, naming, tracks, likes }
     }
+
+    /// Шторка подтверждения и очередь всегда показывают одну и ту же папку.
+    pub(super) fn relative(&self, quality: usize) -> PathBuf {
+        Path::new("YandexMusic").join(&self.folder).join(PROFILES[quality])
+    }
 }
 
 pub fn busy() -> bool {
@@ -275,7 +280,7 @@ impl Library {
 fn run(req: &Request, quality: usize, generation: u64, stop: &AtomicBool) -> (usize, String) {
     if !sys::storage_permission() { return (0, "Нет доступа к папке «Музыка»".into()); }
     let Some(music) = sys::music_dir() else { return (0, "Не нашлась папка «Музыка»".into()) };
-    let relative = Path::new("YandexMusic").join(&req.folder).join(PROFILES[quality]);
+    let relative = req.relative(quality);
     let mut library = Library::open(&music, &relative, req);
     if req.likes {
         library.existing.extend(super::catalog::old_likes(PROFILES[quality]));

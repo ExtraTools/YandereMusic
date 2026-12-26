@@ -372,12 +372,29 @@ pub fn night_mode() -> bool {
 }
 
 /// Тёмные значки статус-бара и навигации над светлым экраном (#254).
-pub fn set_light_bars(light: bool) {
+pub fn set_light_bars(status: bool, navigation: bool) {
     with_env(|env, activity| {
         let class = app_class(env, activity, "app.local.yamusicrs.likes.SystemBars")?;
-        env.call_static_method(class, jni_str!("setLight"), jni_sig!("(Landroid/app/Activity;Z)V"), &[JValue::Object(activity), JValue::Bool(light)])?;
+        env.call_static_method(
+            class,
+            jni_str!("setLight"),
+            jni_sig!("(Landroid/app/Activity;ZZ)V"),
+            &[JValue::Object(activity), JValue::Bool(status), JValue::Bool(navigation)],
+        )?;
         Ok(())
     });
+}
+
+/// Android 8+. Учитывает системный запрет анимаций и экономию батареи.
+pub fn animations_enabled() -> bool {
+    with_env(|env, _| {
+        env.call_static_method(
+            jni_str!("android/animation/ValueAnimator"),
+            jni_str!("areAnimatorsEnabled"),
+            jni_sig!("()Z"),
+            &[],
+        )?.z()
+    }).unwrap_or(true)
 }
 
 /// Высота статус-бара в dp.

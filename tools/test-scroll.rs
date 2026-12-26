@@ -43,6 +43,9 @@ fn main() {
     ui.set_logged_in(true);
     ui.set_tab(3);
     let pages = ui.global::<Pages>();
+    if std::env::args().nth(3).as_deref() == Some("controls") {
+        return check_controls(&ui, w, h);
+    }
     pages.set_shown(true);
     if std::env::args().nth(3).as_deref() == Some("panel") {
         return check_panel(&ui, w, h);
@@ -232,44 +235,249 @@ fn check_panel(ui: &App, w: u32, h: u32) {
     let y = h as f32;
     let timer = slint::Timer::default();
     let mut tick = 0;
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(380), move || {
+    let mut frames = 0;
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(80),
+        move || {
+            let ui = weak.unwrap();
+            let nav = ui.global::<Nav>();
+            let win = ui.window();
+            let _ = win.take_snapshot().unwrap();
+            // Не предполагаем, что отрисовка тестового кадра занимает 16 мс.
+            // Нажимаем после закрытия шторки, а не сквозь затемнение.
+            if (tick == 1 || tick == 2) && win.has_active_animations() {
+                frames += 1;
+                assert!(frames < 55, "не закончилась анимация меню");
+                return;
+            }
+            let tap = |x, y| gesture(win, (x, y), (x, y));
+            match tick {
+                0 => {
+                    tap(x * 0.50, y - 36.);
+                    assert_eq!(selected.get(), 4, "кнопка лайков должна открывать лайки");
+                    tap(x * 0.90, y - 36.);
+                    assert!(nav.get_open(), "меню дополнительных разделов не открылось");
+                }
+                1 => {
+                    tap(x * 0.50, y - 98.);
+                    assert!(!nav.get_open());
+                    assert_eq!(selected.get(), 7, "первой в меню выбрана история");
+                    ui.global::<Pages>().set_shown(false);
+                    ui.set_tab(0);
+                    nav.set_enabled(ModelRc::new(VecModel::from(vec![
+                        false, false, false, false, true, false, false, false, false, false,
+                    ])));
+                    nav.set_bar(ModelRc::new(VecModel::from(vec![4])));
+                    nav.set_extra(ModelRc::default());
+                }
+                2 => {
+                    tap(28., 52.);
+                    assert_eq!(ui.global::<Prof>().get_screen(), 1, "пропал вход в профиль");
+                    ui.global::<Prof>().set_screen(5);
+                    ui.global::<Prof>().set_checking_update(true);
+                    ui.global::<Prof>()
+                        .set_update_status("Проверяем обновления…".into());
+                }
+                3 => {
+                    let snap = win.take_snapshot().unwrap();
+                    assert!(!snap.as_bytes().is_empty());
+                    tap(28., 52.);
+                    assert_eq!(ui.global::<Prof>().get_screen(), 2);
+                    println!("{w}×{h} · лайки, меню, профиль и экран обновлений прошли");
+                    slint::quit_event_loop().unwrap();
+                }
+                _ => {}
+            }
+            tick += 1;
+        },
+    );
+    slint::run_event_loop().unwrap();
+}
+
+// Проверяем действия по координатам в настоящем дереве Slint. В тесте нет
+// служебных свойств, которые могли бы открыть экран в обход касания.
+fn check_controls(ui: &App, w: u32, h: u32) {
+    ui.set_tab(0);
+    ui.set_system_motion(false);
+    let prof = ui.global::<Prof>();
+    prof.set_wave_motion(true);
+    prof.set_eq_on(true);
+    prof.set_eq_gains(ModelRc::new(VecModel::from(vec![0.; 10])));
+    prof.set_eq_presets(ModelRc::new(VecModel::from(vec![
+        "Своя настройка".into(),
+        "По умолчанию".into(),
+    ])));
+    let band = Rc::new(Cell::new((-1, 0.)));
+    prof.on_eq_band({
+        let band = band.clone();
+        move |i, value| band.set((i, value))
+    });
+    let signal = Rc::new(Cell::new(""));
+    let now = ui.global::<Now>();
+    now.set_wave_retry(true);
+    let sleep = Rc::new(Cell::new((0, false)));
+    now.on_start_timer({
+        let sleep = sleep.clone();
+        move |minutes, end| sleep.set((minutes, end))
+    });
+    now.on_play_pause({
+        let signal = signal.clone();
+        move || signal.set("пуск")
+    });
+    now.on_back_to_wave({
+        let signal = signal.clone();
+        move || signal.set("волна")
+    });
+    now.on_like({
+        let signal = signal.clone();
+        move || signal.set("лайк")
+    });
+    ui.global::<Pages>().on_search_edited({
+        let signal = signal.clone();
+        move |query| {
+            if query.is_empty() {
+                signal.set("очистка");
+            }
+        }
+    });
+
+    let weak = ui.as_weak();
+    ui.show().unwrap();
+    let x = w as f32;
+    let y = h as f32;
+    let timer = slint::Timer::default();
+    let mut tick = 0;
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(95), move || {
         let ui = weak.unwrap();
-        let nav = ui.global::<Nav>();
+        let now = ui.global::<Now>();
+        let prof = ui.global::<Prof>();
+        let pages = ui.global::<Pages>();
         let win = ui.window();
         let _ = win.take_snapshot().unwrap();
         let tap = |x, y| gesture(win, (x, y), (x, y));
+        let row = (y - 64.) * 0.64 + 28.;
+        let margin = (x * 0.055).clamp(16., 24.);
+        let top = 24. + ((y - 600.) * 0.32).clamp(60., 104.);
+        let base = top + (x - 2. * margin).min(y - top - 304.);
+        let open_timer = || tap(x / 4. + 20., base + 262.);
         match tick {
             0 => {
-                tap(x * 0.50, y - 36.);
-                assert_eq!(selected.get(), 4, "кнопка лайков должна открывать лайки");
-                tap(x * 0.90, y - 36.);
-                assert!(nav.get_open(), "меню дополнительных разделов не открылось");
+                assert!(!ui.global::<T>().get_motion() && !ui.get_wave_moving());
+                tap(x / 2., row);
+                assert_eq!(signal.replace(""), "пуск", "повтор после ошибки волны");
+                now.set_wave_retry(false);
+                ui.set_started(true);
+                now.set_has_track(true);
+                now.set_title("Проверка".into());
+                now.set_pill("А".into());
             }
             1 => {
-                tap(x * 0.50, y - 98.);
-                assert!(!nav.get_open());
-                assert_eq!(selected.get(), 7, "первой в меню выбрана история");
-                ui.global::<Pages>().set_shown(false);
-                ui.set_tab(0);
-                nav.set_enabled(ModelRc::new(VecModel::from(vec![
-                    false, false, false, false, true, false, false, false, false, false,
-                ])));
-                nav.set_bar(ModelRc::new(VecModel::from(vec![4])));
-                nav.set_extra(ModelRc::default());
+                tap(x / 2. + 14., 52.);
+                assert_eq!(signal.replace(""), "волна");
+                tap(x - 47., row);
+                assert_eq!(signal.replace(""), "лайк");
+                tap(x / 2., row);
             }
             2 => {
-                tap(28., 52.);
-                assert_eq!(ui.global::<Prof>().get_screen(), 1, "пропал вход в профиль");
-                ui.global::<Prof>().set_screen(5);
-                ui.global::<Prof>().set_checking_update(true);
-                ui.global::<Prof>().set_update_status("Проверяем обновления…".into());
+                tap(x - 24., 48.);
+                assert!(ui.get_queue_visible(), "кнопка очереди");
             }
             3 => {
-                let snap = win.take_snapshot().unwrap();
-                assert!(!snap.as_bytes().is_empty());
+                tap(24., 48.);
+                assert!(!ui.get_queue_visible());
+                tap(24., 48.);
+                now.set_has_track(false);
+                ui.set_started(false);
+                ui.set_system_motion(true);
+                prof.set_saving(true);
+            }
+            4 => {
+                assert!(!ui.global::<T>().get_motion() && !ui.get_wave_moving());
+                prof.set_allow_motion(true);
+            }
+            5 => {
+                assert!(ui.global::<T>().get_motion() && ui.get_wave_moving());
+                ui.set_system_motion(false);
                 tap(28., 52.);
-                assert_eq!(ui.global::<Prof>().get_screen(), 2);
-                println!("{w}×{h} · лайки, меню, профиль и экран обновлений прошли");
+                assert_eq!(prof.get_screen(), 1);
+            }
+            6 => {
+                tap(x / 6., 351.);
+                assert_eq!(prof.get_screen(), 4, "ярлык эквалайзера");
+            }
+            7 => {
+                tap(x - 44., 250.);
+                assert_eq!(band.get(), (4, 0.5), "точный шаг усиления");
+                let pos = 20. + (x - 40.) * 0.45;
+                gesture(win, (pos, 390.), (pos, 318.));
+                assert_eq!(band.get().0, 4);
+                assert!(band.get().1 > 0.5, "перетаскивание ползунка");
+                let before = band.get();
+                win.dispatch_event(WindowEvent::PointerMoved {position: LogicalPosition::new(pos, 362.)});
+                assert_eq!(before, band.get(), "касание уже отпущено");
+                tap(28., 52.);
+                assert_eq!(prof.get_screen(), 1, "после ярлыка возвращаемся в профиль");
+            }
+            8 => {
+                tap(x / 2., 246.);
+                assert_eq!(prof.get_screen(), 2);
+            }
+            9 => {
+                tap(72., 104.);
+                assert!(prof.get_settings_y() < -400., "быстрый переход к оформлению");
+            }
+            10 => {
+                tap(x - 28., 52.);
+                assert_eq!(prof.get_settings_y(), 0.);
+            }
+            11 => {
+                tap(x / 2., 208.);
+                assert_eq!(prof.get_screen(), 3);
+            }
+            12 => {
+                tap(28., 52.);
+                assert_eq!(prof.get_screen(), 2, "обычный переход из настроек");
+                prof.set_screen(0);
+                pages.set_shown(true);
+                pages.set_query("Тест".into());
+                pages.set_page(PPage {search:true, ..Default::default()});
+            }
+            13 => {
+                tap(x - 38., 52.);
+                assert!(pages.get_query().is_empty());
+                assert_eq!(signal.get(), "очистка");
+                assert!(ui.get_light_status() && ui.get_light_navigation());
+                pages.set_shown(false);
+                ui.set_started(true);
+                now.set_has_track(true);
+            }
+            14 => {
+                tap(x / 2., row);
+            }
+            15 => {
+                assert!(!ui.get_light_status() && !ui.get_light_navigation());
+                open_timer();
+            }
+            16 => {
+                assert!(!ui.get_light_status() && ui.get_light_navigation());
+                let radius = (x / 2. - 48.).min(132.);
+                let center = y - 128. - radius;
+                // Ведём от 15 минут к 30. Жест направлен вниз, но шторка должна остаться открытой.
+                gesture(win, (x / 2. + radius, center), (x / 2., center + radius));
+                tap(x / 2. + 32., center + 32.);
+                tap(x / 2., y - 44.);
+                assert_eq!(sleep.get(), (45, false), "циферблат и шаг 15 минут");
+            }
+            17 => open_timer(),
+            18 => {
+                let height = 282. + 2. * (x / 2. - 48.).min(132.);
+                tap(x - 44., y - height + 90.);
+            }
+            19 => {
+                tap(x / 2., y - 44.);
+                assert!(sleep.get().1, "таймер до конца трека");
+                println!("{w}×{h} · волна, лайк, очередь, анимация, эквалайзер, настройки, таймер и поиск прошли");
                 slint::quit_event_loop().unwrap();
             }
             _ => {}

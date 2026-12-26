@@ -153,7 +153,7 @@ pub fn bind(ui: &App, player: &Player) {
     p.set_eq_gains(gains_model(&c.eq_gains));
     let names: Vec<SharedString> = eq::PRESETS.iter().map(|(n, _)| (*n).into()).collect();
     p.set_eq_presets(ModelRc::from(Rc::new(VecModel::from(names))));
-    p.set_version(concat!(env!("ANDROID_VERSION_NAME"), " · сборка ", env!("ANDROID_VERSION_CODE")).into());
+    p.set_version(env!("ANDROID_VERSION_NAME").into());
     if api::ALLOW_EXPLICIT.swap(c.allow_explicit, Relaxed) != c.allow_explicit {
         player.send(Cmd::AllowExplicit(c.allow_explicit));
     }
@@ -326,7 +326,7 @@ pub fn clear(ui: &App) {
     p.set_avatar(Image::default());
 }
 
-fn apply_theme(ui: &App) {
+pub(crate) fn apply_theme(ui: &App) {
     let dark = match ui.global::<Prof>().get_theme() {
         1 => false,
         2 => true,

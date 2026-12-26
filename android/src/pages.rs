@@ -1395,7 +1395,8 @@ fn card_dp(kind: i32) -> f32 {
         PROMO | BANNERS | ABOUT | RELEASES => 400.0,
         WAVE => 56.0,
         CONCERTS | GRID => 200.0,
-        PAIR | ROWS | TILES => 72.0,
+        PAIR | ROWS => 72.0,
+        TILES => 28.0,
         VIBES => 400.0,
         _ => 140.0,
     }
@@ -1715,7 +1716,12 @@ fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
         Key::Likes => {
             let tracks = api.liked_tracks(uid)?;
             let header = Block { text: "likes".into(), subtitle: tracks_word(tracks.len() as u64), ..Block::new(PLAY, "") };
-            PageData::new("Мне нравится", vec![header, Block::tracks("", tracks)])
+            let blocks = if tracks.is_empty() {
+                vec![Block { text: "Нажми на сердечко у трека, чтобы добавить его сюда".into(), ..Block::new(EMPTY, "") }]
+            } else {
+                vec![header, Block::tracks("", tracks)]
+            };
+            PageData::new("Мне нравится", blocks)
         }
         Key::LikedArtists => {
             let cards = api
@@ -1910,7 +1916,7 @@ fn collection(api: &Api, uid: &str) -> Result<PageData, String> {
             .collect();
         head.push(Block::cards(ARTISTS, "Любимые исполнители", cards).more(Key::LikedArtists));
     }
-    head.push(Block::cards(TILES, "Ещё у вас в Коллекции", tiles));
+    head.push(Block::cards(TILES, "Разделы коллекции", tiles));
     head.push(Block::new(HEADING, "Ваши дизлайки").more(Key::Dislikes));
     Ok(PageData { has_search: true, ..PageData::new("Коллекция", head) })
 }

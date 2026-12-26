@@ -9,7 +9,7 @@ public final class SystemBars {
     private SystemBars() {}
 
     /** Тёмные значки над светлым экраном, светлые над тёмным. */
-    public static void setLight(Activity activity, boolean light) {
+    public static void setLight(Activity activity, boolean status, boolean navigation) {
         // До Android 15 у панелей свой тёмный фон, светлые значки на нём видны всегда.
         if (Build.VERSION.SDK_INT < 35) {
             return;
@@ -19,8 +19,9 @@ public final class SystemBars {
             if (c == null) {
                 return;
             }
-            int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-            c.setSystemBarsAppearance(light ? mask : 0, mask);
+            int top = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+            int bottom = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            c.setSystemBarsAppearance((status ? top : 0) | (navigation ? bottom : 0), top | bottom);
         });
     }
 }

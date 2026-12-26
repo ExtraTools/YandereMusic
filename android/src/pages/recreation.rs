@@ -20,6 +20,7 @@ pub(crate) struct Navigation {
     stack: Vec<Page>,
     query: String,
     profile: i32,
+    shortcut: bool,
     settings_y: f32,
 }
 
@@ -58,6 +59,7 @@ pub(crate) fn retain() {
             stack,
             query,
             profile: profile.get_screen(),
+            shortcut: profile.get_shortcut(),
             settings_y: profile.get_settings_y(),
         })
     })
@@ -113,6 +115,7 @@ impl Navigation {
             }
             let profile = ui.global::<Prof>();
             profile.set_settings_y(self.settings_y);
+            profile.set_shortcut(self.shortcut);
             profile.set_screen(self.profile);
             // Ответы старой сессии отбрасываются. Возобновляем только прерванные запросы.
             for page in s.stack.iter().filter(|page| needs_request(page)) {
@@ -138,6 +141,7 @@ mod tests {
             stack: Vec::new(),
             query: String::new(),
             profile: 0,
+            shortcut: false,
             settings_y: 0.0,
         };
         let mut user = Shared::default();

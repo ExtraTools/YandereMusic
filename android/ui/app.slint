@@ -23,30 +23,31 @@ component TabIcon inherits Rectangle {
     width: root.rail ? 80px : root.cell-width;
     height: root.rail ? min(60px, root.cell-height) : root.cell-height;
     accessible-role: button;
-    accessible-label: root.label;
+    accessible-label: root.label + (root.selected ? ". Выбрано" : "");
     accessible-action-default => { root.clicked(); }
 
-    if root.selected || tap.pressed: Rectangle {
-        y: 5px;
-        width: min(52px, parent.width - 4px);
+    Rectangle {
+        y: clamp((parent.height - 54px) / 2, 0px, 5px);
+        width: min(root.selected ? 56px : 32px, parent.width - 4px);
+        animate width { duration: T.settle; easing: ease-out; }
         height: 32px;
         border-radius: 16px;
-        background: root.selected ? T.accent : root.tint.with-alpha(0.12);
+        background: root.selected ? T.accent : tap.pressed ? root.tint.with-alpha(0.14) : transparent;
     }
     Image {
         source: root.icon;
-        y: 9px;
+        y: clamp((parent.height - 54px) / 2, 0px, 5px) + 4px;
         width: 24px;
         height: 24px;
         colorize: root.selected ? #141414 : root.tint;
     }
     Text {
-        y: 38px;
+        y: min(39px, parent.height - self.height - 2px);
         width: parent.width;
-        height: 18px;
+        height: 16px;
         text: root.label;
         color: root.tint;
-        font-size: min(11px, parent.width / 7);
+        font-size: clamp(parent.width / 6.1, 10px, 12px);
         font-weight: root.selected ? 700 : 500;
         overflow: elide;
         horizontal-alignment: center;
@@ -75,13 +76,23 @@ component LoginScreen inherits Rectangle {
     callback open-login();
     callback retry();
 
-    Flickable {
+    // Показываем только логотип, пока читается локальная сессия.
+    property <bool> starting: root.code == "" && !root.can-retry;
+    if root.starting: VerticalLayout {
+        height: self.preferred-height;
+        spacing: 14px;
+        alignment: center;
+        Image { width: 52px; height: 52px; x: (parent.width - self.width) / 2; source: Now.icons.tab-wave; colorize: T.accent; }
+        MusicTitle { x: (parent.width - self.width) / 2; }
+        Text { text: root.hint; font-size: T.caption; color: #ffffffcf; horizontal-alignment: center; }
+    }
+    if !root.starting: Flickable {
         content-width: self.width;
         content-height: max(self.height, form.y + form.preferred-height + T.bottom + 24px);
         brand := MusicTitle { y: T.top + clamp(root.height * 0.04, 8px, 36px); }
         form := VerticalLayout {
             x: (root.width - self.width) / 2;
-            y: max(brand.y + brand.height + 24px, (root.height - self.preferred-height) / 2);
+            y: max(brand.y + brand.height + 24px, (root.height - self.preferred-height - T.bottom) * 0.72);
             width: min(root.width, 460px);
             height: self.preferred-height;
             alignment: start;
@@ -90,6 +101,7 @@ component LoginScreen inherits Rectangle {
             padding-right: 24px;
             Text {
                 text: "Вход в Яндекс";
+                wrap: word-wrap;
                 color: #fff;
                 font-size: 30px;
                 font-family: T.display-font;
@@ -106,10 +118,10 @@ component LoginScreen inherits Rectangle {
                     padding: 16px;
                     spacing: 8px;
                     Text {
-                        text: root.can-retry ? "Код недоступен" : root.code == "" ? "…" : root.code;
+                        text: root.can-retry ? "Код недоступен" : root.code;
                         color: T.accent;
                         font-family: T.display-font;
-                        font-size: root.can-retry ? 20px : min(44px, root.width / 9);
+                        font-size: root.can-retry ? 20px : min(44px, (root.width - 88px) / max(6, root.code.character-count * 0.84));
                         font-weight: 700;
                         letter-spacing: root.can-retry ? 0px : 3px;
                         horizontal-alignment: center;
@@ -127,28 +139,27 @@ component LoginScreen inherits Rectangle {
                 height: 56px;
                 border-radius: 28px;
                 background: open-ta.pressed ? T.accent-down : T.accent;
+                accessible-role: button;
+                accessible-label: root.can-retry ? "Попробовать снова" : "Открыть ya.ru/device";
+                accessible-action-default => { root.enter(); }
                 Text {
-                    text: root.can-retry ? "Попробовать снова" : root.code == "" ? "Получаем код…" : "Открыть ya.ru/device";
+                    text: root.can-retry ? "Попробовать снова" : "Открыть ya.ru/device";
                     color: #000;
                     font-size: 17px;
                     font-weight: 500;
                 }
                 open-ta := TouchArea {
                     enabled: root.can-retry || root.code != "";
-                    clicked => {
-                        if root.can-retry {
-                            root.retry();
-                        } else {
-                            root.copy-code();
-                            root.open-login();
-                        }
-                    }
+                    clicked => { root.enter(); }
                 }
             }
             if root.code != "": Rectangle {
                 height: 56px;
                 border-radius: 28px;
                 background: copy-ta.pressed ? #ffffff33 : #ffffff1a;
+                accessible-role: button;
+                accessible-label: "Скопировать код";
+                accessible-action-default => { root.copy-code(); }
                 Text {
                     text: root.copied ? "Код скопирован" : "Скопировать код";
                     color: #fff;
@@ -160,6 +171,10 @@ component LoginScreen inherits Rectangle {
                 }
             }
         }
+    }
+    function enter() {
+        if root.can-retry { root.retry(); }
+        else if root.code != "" { root.copy-code(); root.open-login(); }
     }
     // У Slint нет функции «положить в буфер», а у поля ввода есть copy().
     clip := TextInput {
@@ -227,21 +242,31 @@ export component App inherits EdgeSwipeGuard {
     in property <length> system-top: 24px;
     property <length> safe-top: root.safe-area-insets.top > 0px ? root.safe-area-insets.top : root.system-top;
     property <length> safe-bottom: root.safe-area-insets.bottom;
-    init => { T.top = root.safe-top; T.bottom = root.safe-bottom; }
+    in property <bool> system-motion: true;
+    private property <bool> effects: root.system-motion && (!Prof.saving || Prof.allow-motion);
+    init => { T.top = root.safe-top; T.bottom = root.safe-bottom; T.motion = root.effects; }
+    changed effects => { T.motion = root.effects; }
     changed safe-bottom => { T.bottom = root.safe-bottom; }
     changed safe-top => { T.top = root.safe-top; }
     property <bool> rail: root.width >= 600px && root.height >= 300px;
-    property <bool> wide-wave: root.width >= 540px && root.width > root.height;
+    property <bool> wide-wave: root.width >= 540px && root.width > root.height && root.wheel.length > 0;
     // Лёжа на планшете заголовок волны в левой колонке, и пятно встаёт над ним, а не посреди экрана.
     // Пятно движется только на экране волны: под страницами и плеером его не видно.
     property <bool> on-page: Pages.shown || Prof.screen > 0;
     out property <bool> wave-visible: !root.on-page && !Prof.about-open && player.y > 0px;
-    out property <bool> wave-moving: Prof.wave-motion && (!Prof.saving || Prof.allow-motion)
-        && root.logged-in && !Pages.shown && !player.open && Prof.screen == 0;
-    // Светлый фон под системными панелями только у страниц: волна, плеер и вход тёмные.
-    out property <bool> light-bars: !T.dark && root.logged-in && root.on-page && !player.open && !Pages.viewer-open;
-    callback light-bars-changed(bool);
-    changed light-bars => { root.light-bars-changed(self.light-bars); }
+    out property <bool> wave-moving: Prof.wave-motion && root.effects && !Nav.open && !Prof.save-dialog
+        && root.logged-in && !Pages.shown && !player.open && Prof.screen == 0 && !Prof.logout-open && !Prof.about-open;
+    // Обложка или плеер могут быть тёмными, а низ страницы или шторка — светлыми.
+    private property <bool> light-page: !T.dark && root.logged-in && root.on-page && !player.open && !Pages.viewer-open;
+    private property <bool> sheet-open: Nav.open || Prof.logout-open || Prof.save-dialog
+        || Pages.menu-open || Pages.pick-open || Pages.sort-open || Pages.about-open || Pages.artists-open
+        || menu.open || quality.open || devices.open || timer.open;
+    out property <bool> light-status: root.light-page && !root.sheet-open
+        && (!Pages.page.overlay || Prof.screen > 0 || Pages.solid-header);
+    out property <bool> light-navigation: root.light-page || (!T.dark && root.sheet-open);
+    private property <int> bars: (root.light-status ? 1 : 0) + (root.light-navigation ? 2 : 0);
+    callback light-bars-changed(bool, bool);
+    changed bars => { root.light-bars-changed(self.light-status, self.light-navigation); }
     out property <length> wave-shift: root.wide-wave ? root.rail-width + min(600px, (root.width - root.rail-width) * 0.52) / 2 - root.width / 2 : 0px;
     property <length> rail-width: root.rail ? 88px : 0px;
     // Вкладки 64 dp и системная навигация под ними: полоска жестов или три кнопки (#96).
@@ -249,7 +274,9 @@ export component App inherits EdgeSwipeGuard {
     property <length> page-space: root.height - root.safe-top - 56px - root.safe-bottom;
     property <bool> show-tabs: !root.on-page || root.rail || root.page-space >= 64px + 16px + 64px;
     property <length> nav-height: (root.rail || !root.show-tabs ? 0px : 64px) + root.safe-bottom;
-    property <bool> show-mini: Now.has-track && root.page-space >= (root.rail ? 0px : 64px) + 84px + 80px;
+    // Эквалайзеру нужна рабочая высота для вертикального хода ползунков.
+    property <length> min-body: Prof.screen == 4 ? (root.width - root.rail-width >= 488px ? 214px : 342px) : 80px;
+    property <bool> show-mini: Now.has-track && root.page-space >= (root.rail ? 0px : 64px) + 84px + root.min-body;
     property <length> page-bottom: root.nav-height + (root.show-mini ? 84px : 16px);
     in property <bool> login-retry;
     in property <string> login-code;
@@ -296,32 +323,39 @@ export component App inherits EdgeSwipeGuard {
         // Нижние карточки колеса не заходят на вкладки (#120).
         clip: true;
 
+        property <bool> current: root.started && Now.has-track;
         property <length> header-y: T.top + 6px;
-        property <length> portrait-offset: root.rail && !root.wide-wave ? clamp((self.height - 850px) / 2, 0px, 180px) : 0px;
-        property <length> wheel-y: root.wide-wave ? max(76px, (self.height - 176px) / 2) : max(wave.header-y + 178px, min(576px + portrait-offset, self.height - 162px) - (root.rail ? 0px : 10px));
-        property <length> track-y: root.wide-wave ? min(450.3px, self.height - 68px) : min(450.3px + portrait-offset, wheel-y - 64px);
-        property <length> art-size: clamp(track-y - header-y - 106px, 48px, 96px);
-        property <length> play-y: track-y - art-size - 12px;
+        // Карусель держим у навигации и оставляем место кнопкам на коротких экранах.
+        property <length> wheel-y: root.wide-wave ? max(76px, (self.height - 176px) / 2)
+            : max(self.header-y + 238px, self.height - clamp(self.height * 0.24, 150px, 216px));
+        property <length> track-y: root.wide-wave || root.wheel.length == 0
+            ? min(max(self.header-y + 180px, self.height * 0.64), self.height - 66px)
+            : min(self.height - 66px, self.wheel-y - clamp(self.height * 0.14, 64px, 144px));
+        property <length> art-size: clamp(track-y - header-y - 128px, 48px, 100px);
+        property <length> play-y: track-y - art-size - 16px;
 
         Rectangle {
             x: root.wide-wave ? 0px : (wave.width - self.width) / 2;
             width: root.wide-wave ? min(600px, wave.width * 0.52) : min(560px, wave.width);
-            property <length> edge: clamp((self.width - 296px) / 3, 8px, 32px);
+            property <length> edge: clamp((self.width - 296px) / 4, 10px, 32px);
+            property <length> title-limit: max(100px, self.width - 116px);
             height: wave.height;
-            if !root.started: MusicTitle {
+            if !wave.current: MusicTitle {
                 x: (parent.width - self.width) / 2;
                 y: wave.header-y;
             }
-            if root.started && Now.pill != "": Rectangle {
+            if wave.current && Now.pill != "": Rectangle {
                 x: (parent.width - self.width) / 2;
-                y: wave.header-y + 2px;
-                height: 40px;
-                width: pill-row.preferred-width;
-                border-radius: 20px;
-                background: #ffffff1f;
+                y: wave.header-y - 2px;
+                height: 48px;
+                width: min(parent.title-limit, pill-row.preferred-width);
+                border-radius: 24px;
+                background: #10101599;
+                border-width: 1px;
+                border-color: #ffffff28;
                 pill-row := HorizontalLayout {
                     padding-left: 16px;
-                    padding-right: 6px;
+                    padding-right: 0px;
                     spacing: 4px;
                     Text {
                         text: Now.pill;
@@ -330,20 +364,21 @@ export component App inherits EdgeSwipeGuard {
                         font-weight: 500;
                         vertical-alignment: center;
                         overflow: elide;
-                        max-width: clamp(wave.width * (root.wide-wave ? 0.52 : 1) - 148px, 72px, 240px);
+                        max-width: 240px;
                     }
                     Rectangle {
-                        width: 40px;
+                        width: 48px;
                         accessible-role: button;
                         accessible-label: "Включить Мою волну";
                         accessible-action-default => { Now.back-to-wave(); }
                         Path {
-                            width: 14px;
-                            height: 14px;
+                            width: 17px;
+                            height: 17px;
                             viewbox-width: 24;
                             viewbox-height: 24;
                             stroke: #fff;
                             stroke-width: 2px;
+                            stroke-line-cap: round;
                             commands: "M5 5l14 14 M19 5L5 19";
                         }
                         TouchArea {
@@ -352,7 +387,7 @@ export component App inherits EdgeSwipeGuard {
                     }
                 }
             }
-            if root.started && Now.pill == "": Text {
+            if wave.current && Now.pill == "": Text {
                 y: wave.header-y;
                 width: parent.width;
                 height: 44px;
@@ -360,35 +395,44 @@ export component App inherits EdgeSwipeGuard {
                 color: T.accent;
                 font-family: "YS Music Headline";
                 font-weight: 900;
-                font-size: 20px;
+                font-size: min(22px, parent.title-limit / 6.8);
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
 
-            if !root.started && wave.play-y - wave.header-y >= 85px: Text {
+            // Мягкая тень сохраняет контраст и на самом светлом участке волны.
+            if !wave.current && wave.play-y - wave.header-y >= 85px: Rectangle {
+                y: max(wave.header-y + 40px, wave.play-y - 144px);
+                height: max(0px, wave.play-y + 32px - self.y);
+                background: @linear-gradient(180deg, #09061100, #09061172, #09061100);
+            }
+            if !wave.current && wave.play-y - wave.header-y >= 85px: Text {
                 text: "Моя волна";
                 x: 0;
-                y: max(wave.header-y + 40px, wave.play-y - 100px);
+                y: max(wave.header-y + 48px, wave.play-y - 88px);
                 width: parent.width;
                 horizontal-alignment: center;
                 font-family: "YS Music Headline";
                 font-weight: 900;
-                font-size: min(clamp(parent.width / 6.4, 28px, 63px), max(24px, (wave.play-y - wave.header-y - 46px) * 0.75));
+                font-size: min(clamp(parent.width / 6.8, 28px, 62px), max(24px, (wave.play-y - wave.header-y - 46px) * 0.75));
                 color: #fff;
             }
 
             // Большая кнопка Play до первого запуска.
-            if !root.started: Rectangle {
+            if !wave.current: Rectangle {
                 x: (parent.width - wave.art-size) / 2;
                 y: wave.play-y;
                 width: wave.art-size;
                 height: wave.art-size;
                 border-radius: self.width / 2;
                 background: play-ta.pressed ? T.accent-down : T.accent;
+                accessible-role: button;
+                accessible-label: "Слушать Мою волну";
+                accessible-action-default => { Now.play-pause(); }
                 Image {
                     source: Now.playing ? root.icons.pause : root.icons.play;
-                    width: 41.6px;
-                    height: 41.6px;
+                    width: parent.width * 0.46;
+                    height: self.width;
                     colorize: #000000e6;
                 }
                 play-ta := TouchArea {
@@ -397,7 +441,7 @@ export component App inherits EdgeSwipeGuard {
             }
 
             // Во время игры: имя исполнителя, его фото без фона и маленькая обложка.
-            if root.started: playing-wave := Rectangle {
+            if wave.current: playing-wave := Rectangle {
                 probe := Text {
                     visible: false;
                     text: Now.artist;
@@ -409,21 +453,30 @@ export component App inherits EdgeSwipeGuard {
                 property <length> portrait-height: max(0px, wave.track-y - portrait-y - 12px);
                 // Обложка перекрывает низ фото, на низком экране от него осталась бы одна голова.
                 property <bool> show-portrait: Now.artwork && Now.cutout.width > 0 && portrait-height >= wave.art-size * 2;
-                property <length> name-y: show-portrait ? wave.header-y + 62px : max(wave.header-y + 40px, wave.play-y - 80px);
+                property <bool> show-art: Now.artwork && wave.play-y >= wave.header-y + 84px;
+                property <length> name-y: show-portrait ? wave.header-y + 62px
+                    : max(wave.header-y + 48px, (show-art ? wave.play-y : wave.track-y) - 78px);
+                property <length> name-h: clamp((show-art ? wave.play-y : wave.track-y) - self.name-y, 0px, 64px);
+                Rectangle {
+                    y: max(wave.header-y + 40px, parent.name-y - 44px);
+                    height: parent.name-y + parent.name-h + 44px - self.y;
+                    background: @linear-gradient(180deg, #09061100, #09061188, #09061100);
+                }
                 TouchArea {
                     y: parent.name-y;
-                    height: 64px;
+                    height: parent.name-h;
                     clicked => { Now.open-artist(-1); }
                 }
                 Text {
                     y: parent.name-y;
                     width: parent.width;
-                    height: 64px;
+                    height: parent.name-h;
+                    visible: self.height >= 24px;
                     text: Now.artist;
                     color: #fff;
                     font-family: "YS Music Headline";
                     font-weight: 900;
-                    font-size: max(22px, 56px * min(1, (parent.width - 32px) / max(1px, probe.preferred-width)));
+                    font-size: min(self.height * 0.87, max(22px, 56px * min(1, (parent.width - 32px) / max(1px, probe.preferred-width))));
                     overflow: elide;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -444,7 +497,7 @@ export component App inherits EdgeSwipeGuard {
                     }
                     clicked => { Now.open-artist(-1); }
                 }
-                TouchArea {
+                if playing-wave.show-art: TouchArea {
                     x: (parent.width - wave.art-size) / 2;
                     y: wave.play-y;
                     width: wave.art-size;
@@ -452,7 +505,12 @@ export component App inherits EdgeSwipeGuard {
                     Cover {
                         visible: Now.artwork;
                         source: Now.cover;
-                        radius: T.radius;
+                        radius: min(22px, wave.art-size / 4);
+                        Rectangle {
+                            border-radius: parent.radius;
+                            border-width: 1px;
+                            border-color: #ffffff24;
+                        }
                     }
                     clicked => { player.open = true; }
                 }
@@ -460,24 +518,34 @@ export component App inherits EdgeSwipeGuard {
 
             // Плашка трека. Во время игры слева кружок паузы, справа кружок лайка.
             Rectangle {
-                x: parent.edge + (root.started ? 62px : 0px);
+                x: parent.edge + (wave.current ? 62px : 0px);
                 y: wave.track-y;
                 width: max(0px, parent.width - 2 * self.x);
                 height: 56px;
                 border-radius: 28px;
                 clip: true;
-                background: #ffffff14;
+                background: Now.wave-retry && plate-swipe.pressed ? #ffffff38 : #ffffff1a;
+                border-width: 1px; border-color: #ffffff0f;
                 Rectangle {
                     x: 0;
-                    width: parent.width * clamp(Now.progress, 0, 1);
+                    width: Now.has-track ? parent.width * clamp(Now.progress, 0, 1) : 0px;
                     y: parent.height - 3px;
                     height: 3px;
                     background: T.accent;
                 }
-                HorizontalLayout {
-                    x: (root.started ? 16px : 56px) + plate-swipe.shift;
-                    width: parent.width - 2 * (root.started ? 16px : 56px);
-                    animate x { duration: plate-swipe.swiping ? 0ms : 200ms; }
+                if !Now.has-track: Text {
+                    width: parent.width - 32px;
+                    height: 48px;
+                    text: Now.wave-retry ? "Волна не загрузилась\nПовторить" : Now.loading ? "Загрузка…" : Now.status;
+                    color: #fff;
+                    wrap: word-wrap; overflow: elide;
+                    font-size: 15px; font-weight: 600;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                if Now.has-track: HorizontalLayout {
+                    x: (wave.current ? 14px : 22px) + plate-swipe.shift;
+                    width: max(0px, parent.width - (wave.current ? 28px : 78px));
+                    animate x { duration: plate-swipe.swiping ? 0ms : T.settle; }
                     alignment: center;
                     spacing: 6px;
                     if Now.downloaded: Image {
@@ -488,7 +556,7 @@ export component App inherits EdgeSwipeGuard {
                         colorize: T.accent;
                     }
                     Text {
-                        text: Now.title != "" ? Now.title : Now.status;
+                        text: Now.loading ? "Загрузка…" : Now.title;
                         color: #fff;
                         font-family: "YS Music Headline";
                         font-weight: 700;
@@ -509,6 +577,14 @@ export component App inherits EdgeSwipeGuard {
                 plate-swipe := TouchArea {
                     property <length> shift: self.pressed && Now.has-track ? self.mouse-x - self.pressed-x : 0px;
                     property <bool> swiping: self.pressed;
+                    accessible-role: button;
+                    accessible-enabled: Now.has-track || Now.wave-retry;
+                    accessible-label: Now.wave-retry ? "Повторить загрузку волны" : Now.has-track ? "Открыть плеер. " + Now.title : Now.status;
+                    accessible-action-default => { self.activate(); }
+                    function activate() {
+                        if Now.has-track { player.open = true; }
+                        else if Now.wave-retry { Now.play-pause(); }
+                    }
                     pointer-event(e) => {
                         if e.kind == PointerEventKind.up && Now.has-track {
                             if self.mouse-x - self.pressed-x < -60px {
@@ -519,15 +595,16 @@ export component App inherits EdgeSwipeGuard {
                         }
                     }
                     clicked => {
-                        if Now.has-track && abs(self.mouse-x - self.pressed-x) <= 60px {
-                            player.open = true;
-                        }
+                        if abs(self.mouse-x - self.pressed-x) <= 60px { self.activate(); }
                     }
                 }
-                if !root.started: Rectangle {
+                if !wave.current && Now.has-track: Rectangle {
                     x: parent.width - 56px;
                     width: 56px;
                     height: 56px;
+                    accessible-role: button;
+                    accessible-label: Now.liked ? "Убрать из любимых" : "Мне нравится";
+                    accessible-action-default => { Now.like(); }
                     Image {
                         source: Now.liked ? root.icons.liked : root.icons.like;
                         width: 24px;
@@ -539,51 +616,61 @@ export component App inherits EdgeSwipeGuard {
                     }
                 }
             }
-            if root.started: Rectangle {
+            if wave.current: Rectangle {
                 x: parent.edge;
                 y: wave.track-y;
                 width: 56px;
                 height: 56px;
                 border-radius: 28px;
-                background: T.accent;
+                background: wave-play.pressed ? T.accent-down : T.accent;
+                accessible-role: button;
+                accessible-label: Now.playing ? "Пауза" : "Воспроизвести";
+                accessible-action-default => { Now.play-pause(); }
                 Image {
                     source: Now.playing ? root.icons.pause : root.icons.play;
                     width: 28px;
                     height: 28px;
                     colorize: #111;
                 }
-                TouchArea {
+                wave-play := TouchArea {
                     clicked => { Now.play-pause(); }
                 }
             }
-            if root.started: Rectangle {
+            if wave.current: Rectangle {
                 x: parent.width - parent.edge - self.width;
                 y: wave.track-y;
                 width: 56px;
                 height: 56px;
                 border-radius: 28px;
-                background: #ffffff14;
+                background: heart.pressed ? #ffffff3d : #ffffff1a;
+                accessible-role: button;
+                accessible-label: Now.liked ? "Убрать из любимых" : "Мне нравится";
+                accessible-action-default => { Now.like(); }
                 Image {
                     source: Now.liked ? root.icons.liked : root.icons.like;
                     width: 24px;
                     height: 24px;
                     colorize: Now.liked ? T.accent : #ffffffcc;
                 }
-                TouchArea {
+                heart := TouchArea {
                     clicked => { Now.like(); }
                 }
             }
 
         }
 
-        // Даже без кнопки «Коллекция» остаётся вход в профиль и настройки.
-        if !Nav.enabled[3]: Rectangle {
+        // Профиль и поиск доступны независимо от состава нижней панели.
+        Rectangle {
             x: 4px; y: wave.header-y - 1.5px;
             width: 48px; height: 48px;
             accessible-role: button;
             accessible-label: "Профиль";
             accessible-action-default => { Prof.screen = 1; }
-            Image {
+            if Now.artwork && Prof.avatar.width > 0: Cover {
+                width: 32px; height: 32px; radius: 16px;
+                source: Prof.avatar;
+            }
+            if !Now.artwork || Prof.avatar.width == 0: Image {
                 width: 24px; height: 24px;
                 source: root.icons.profile;
                 colorize: #ffffffe6;
@@ -598,6 +685,9 @@ export component App inherits EdgeSwipeGuard {
         }
 
         Rectangle {
+            accessible-role: button;
+            accessible-label: "Поиск";
+            accessible-action-default => { Pages.open-search(); }
             x: parent.width - 52px;
             y: wave.header-y - 1.5px;
             width: 48px;
@@ -619,7 +709,8 @@ export component App inherits EdgeSwipeGuard {
             y: wave.wheel-y;
             width: wave.width - self.x;
             height: max(0px, wave.height - self.y);
-            property <float> curve: clamp((self.height - 126px) / 150px, 0, 1);
+            property <float> curve: T.motion ? clamp((self.height - 130px) / 150px, 0, 1) : 0;
+            visible: self.height >= 76px;
             content-width: self.width + max(0, root.wheel-laps * root.wheel.length - 1) * root.wheel-spacing;
             content-height: self.height;
             content-x <=> root.wheel-offset;
@@ -638,7 +729,9 @@ export component App inherits EdgeSwipeGuard {
                 // Сдвиг от центра экрана в dp и подъём по дуге радиуса 277.5 dp.
                 property <float> d: abs((self.ordinal * root.wheel-spacing + wheel-flick.content-x) / 1px);
                 property <float> arc: min(self.d, 277);
-                property <float> scale: 1 - 0.107 * min(self.d / 131, 1);
+                // Масштаб и глубина зависят только от прокрутки, без кадров в покое.
+                property <float> proximity: T.motion ? max(0, 1 - self.d / 148) : 1;
+                property <float> scale: 0.85 + 0.15 * self.proximity;
                 property <length> size: 64px * self.scale;
                 x: wheel-flick.width / 2 + self.ordinal * root.wheel-spacing - 67px;
                 // Центр обложки на 40 px ниже верха карточки.
@@ -647,7 +740,7 @@ export component App inherits EdgeSwipeGuard {
                 height: 200px;
 
                 Image {
-                    y: 47px;
+                    y: 51px - 8px * parent.proximity;
                     width: 134px;
                     height: 160px;
                     source: card-box.card.blob;
@@ -657,9 +750,14 @@ export component App inherits EdgeSwipeGuard {
                     y: 40px - parent.size / 2;
                     width: parent.size;
                     height: parent.size;
-                    border-radius: card-box.card.round ? self.width / 2 : 8px * parent.scale;
+                    border-radius: card-box.card.round ? self.width / 2 : 14px * parent.scale;
                     clip: true;
                     background: #ffffff14;
+                    if !Now.artwork || card-box.card.cover.width == 0: Image {
+                        width: parent.width * 0.56; height: self.width;
+                        source: root.icons.tab-wave;
+                        colorize: #ffffffcb;
+                    }
                     Image {
                         width: parent.width;
                         height: parent.height;
@@ -673,9 +771,9 @@ export component App inherits EdgeSwipeGuard {
                     y: 40px - parent.size / 2;
                     width: parent.size;
                     height: parent.size;
-                    border-radius: card-box.card.round ? self.width / 2 : 8px * parent.scale;
+                    border-radius: card-box.card.round ? self.width / 2 : 14px * parent.scale;
                     border-width: 1px;
-                    border-color: #ffffff33;
+                    border-color: #fff.with-alpha(0.15 + 0.26 * card-box.proximity);
                 }
                 VerticalLayout {
                     x: 5px;
@@ -685,7 +783,7 @@ export component App inherits EdgeSwipeGuard {
                     spacing: 2px;
                     if card-box.card.description != "": Text {
                         text: card-box.card.description;
-                        color: #ffffff80;
+                        color: #ffffffbb;
                         font-size: 12px * card-box.scale;
                         font-weight: 500;
                         horizontal-alignment: center;
@@ -694,12 +792,12 @@ export component App inherits EdgeSwipeGuard {
                     Text {
                         text: card-box.card.name;
                         color: #fff;
-                        font-size: 15px * card-box.scale;
-                        font-weight: 500;
+                        font-size: 14px + card-box.proximity * 1px;
+                        font-weight: 600;
                         horizontal-alignment: center;
                         wrap: word-wrap;
                         overflow: elide;
-                        max-height: 40px * card-box.scale;
+                        max-height: 40px;
                     }
                 }
                 TouchArea {
@@ -732,7 +830,7 @@ export component App inherits EdgeSwipeGuard {
     }
 
     if root.logged-in && Prof.screen > 0: ProfileScreens {
-        animate-updates: !player.open && !Nav.open && !Prof.about-open && !Prof.save-dialog;
+        animate-updates: root.effects && !player.open && !Nav.open && !Prof.about-open && !Prof.save-dialog;
         x: root.rail-width;
         width: root.width - self.x;
         height: root.height;
@@ -740,6 +838,14 @@ export component App inherits EdgeSwipeGuard {
         bottom: root.page-bottom;
     }
 
+    // Строки списка мягко уходят под плеер и не выглядывают между вкладками.
+    if root.logged-in && root.on-page && root.show-mini && !Pages.viewer-open: Rectangle {
+        x: root.rail-width;
+        width: root.width - self.x;
+        y: root.height - root.nav-height - self.height;
+        height: 88px;
+        background: @linear-gradient(180deg, T.bg.with-alpha(0), T.bg 36%);
+    }
     if root.logged-in && root.on-page && root.show-mini && !Pages.viewer-open: MiniPlayer {
         x: root.rail-width + (root.width - root.rail-width - self.width) / 2;
         y: root.height - root.nav-height - self.height - 6px;
@@ -926,10 +1032,10 @@ export component App inherits EdgeSwipeGuard {
                 devices.open = false;
             } else if timer.open {
                 timer.open = false;
-            } else if player.lyrics-full {
-                player.lyrics-full = false;
             } else if player.queue-open {
                 player.queue-open = false;
+            } else if player.lyrics-full {
+                player.lyrics-full = false;
             } else if player.open {
                 player.open = false;
             } else if Prof.screen > 0 {

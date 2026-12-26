@@ -27,7 +27,7 @@ pub fn fallback(name: &str) -> Option<slint::Image> {
     let path = match name {
         "ic_play_32" | "ui_kit_ic_play_24" => "M6 4L20 12 6 20Z",
         "ic_pause_32" => "M6 4H9V20H6ZM15 4H18V20H15Z",
-        "ic_like_unactive_24" | "ic_like_active_24" => "M12 20L4 12C-2 5 7 0 12 7C17 0 26 5 20 12Z",
+        "ic_like_unactive_24" | "ic_like_active_24" => "M12 21C10 19.5 2 14.2 2 8.5C2 5.4 4.4 3.2 7.4 3.2C9.3 3.2 10.9 4.1 12 5.9C13.1 4.1 14.7 3.2 16.6 3.2C19.6 3.2 22 5.4 22 8.5C22 14.2 14 19.5 12 21Z",
         "ic_search_24" => "M17 10a7 7 0 1 1-14 0a7 7 0 1 1 14 0M15 15L21 21",
         "ic_android_my_wibe" => "M2 10V14M6 6V18M10 3V21M14 7V17M18 5V19M22 10V14",
         "ic_landing_default" => "M3 10L12 3 21 10V21H14V14H10V21H3Z",
@@ -38,7 +38,7 @@ pub fn fallback(name: &str) -> Option<slint::Image> {
         "ui_kit_ic_list_24" | "ic_playlist_24" => "M3 5H21M3 11H15M3 17H10M16 15L21 18 16 21Z",
         "ic_share_new_24" => "M8 11L16 6M8 13L16 18M8 12a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0M21 5a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0M21 19a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0",
         "ic_more_24" => "M4 12H5M11.5 12H12.5M19 12H20",
-        "ic_dislike_24" => "M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0M6 6L18 18",
+        "ic_dislike_24" => "M4.2 4.2C2.8 5.2 2 6.7 2 8.5C2 14.2 10 19.5 12 21C13 20.3 15.1 18.8 17.3 16.8M9 3.4C10.2 3.8 11.2 4.6 12 5.9C13.1 4.1 14.7 3.2 16.6 3.2C19.6 3.2 22 5.4 22 8.5C22 10.4 21.1 12.3 19.8 14M2.3 2.3L21.7 21.7",
         "ic_repeat_default_40" => "M3 11V9Q3 6 6 6H19L16 3M21 13V15Q21 18 18 18H5L8 21",
         "ic_repeat_active_1_40" => "M3 11V9Q3 6 6 6H19L16 3M21 13V15Q21 18 18 18H5L8 21M10 11L12 9V15",
         "ic_shuffle_default_40" | "ic_shuffle_active_40" => "M3 6H6C10 6 14 18 18 18H21L18 15M3 18H6C10 18 14 6 18 6H21L18 3",

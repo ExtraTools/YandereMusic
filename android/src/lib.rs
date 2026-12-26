@@ -165,6 +165,15 @@ fn android_main(app: slint::android::AndroidApp) {
 /// При нехватке памяти освобождаем декодированные обложки, оставляя сжатые на диске.
 fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     use slint::android::android_activity::{MainEvent, PollEvent};
+    // Изменение uiMode обрабатываем без пересоздания окна. При возврате
+    // из настроек Android перечитываем также системный запрет анимаций.
+    if matches!(event, PollEvent::Main(MainEvent::Resume { .. } | MainEvent::ConfigChanged { .. })) {
+        if let Some(ui) = ui_weak().and_then(|weak| weak.upgrade()) {
+            ui.set_system_motion(sys::animations_enabled());
+            profile::apply_theme(&ui);
+            sys::set_light_bars(ui.get_light_status(), ui.get_light_navigation());
+        }
+    }
     match event {
         PollEvent::Main(MainEvent::Start | MainEvent::Resume { .. }) => {
             if !VISIBLE.swap(true, Ordering::AcqRel) {
@@ -210,6 +219,7 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
 
 fn run() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
+    ui.set_system_motion(sys::animations_enabled());
     let session = Session::next();
     *UI.lock().unwrap() = Some(Window { weak: ui.as_weak(), pending: Arc::default(), progress_pending: Arc::default() });
     if let Some(top) = sys::status_bar_height() {
@@ -328,6 +338,7 @@ fn run() -> Result<(), slint::PlatformError> {
         }
     });
     ui.on_light_bars_changed(sys::set_light_bars);
+    sys::set_light_bars(ui.get_light_status(), ui.get_light_navigation());
 
     ui.run()
 }
@@ -579,6 +590,7 @@ fn update_position(ui: &App, position: f32, duration: f32, sleep: Option<&SleepT
     now.set_position_text(now::time(position).into());
     now.set_lyric(now::lyric_at(position));
     now.set_timer_on(sleep.is_some());
+    now.set_timer_after_track(matches!(sleep, Some(SleepTimer::AfterTrack(_))));
     let left = match sleep {
         Some(SleepTimer::At(at)) => at.saturating_duration_since(Instant::now()).as_secs_f32(),
         Some(SleepTimer::AfterTrack(_)) => (duration - position).max(0.0),
@@ -646,6 +658,7 @@ fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wa
     if s.track.is_some() && s.error.is_some() && now.get_status().as_str() != status {
         toast(status);
     }
+    now.set_wave_retry(s.track.is_none() && s.status == Status::Ready && s.paused && !s.loading && s.error.is_some());
     now.set_status(status.into());
 
     if ui.get_queue_visible() && (!Arc::ptr_eq(&queue.borrow(), &s.upcoming)
@@ -701,7 +714,7 @@ fn start_login(ui: &App, player: Player) {
             Err(e) if e.starts_with("сеть") => return set(String::new(), "Не удалось подключиться к Яндексу. Проверьте интернет и попробуйте снова.".into()),
             Err(_) => return set(String::new(), "Не удалось получить код входа. Попробуйте ещё раз.".into()),
         };
-        set(code.user_code.clone(), "Откройте ya.ru/device и введите этот код. Можно на этом же телефоне.".into());
+        set(code.user_code.clone(), "Введите код на ya.ru/device. При открытии страницы код скопируется.".into());
         let deadline = std::time::Instant::now() + Duration::from_secs(code.expires_in);
         while session.active() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_secs(code.interval.clamp(1, 60)));
@@ -981,6 +994,7 @@ fn install_wave(ui: &App, fragment: Arc<OnceLock<String>>, wave: Rc<RefCell<Opti
                 let size = ui.window().size();
                 let shift = (ui.get_wave_shift() * ui.window().scale_factor()).round() as i32;
                 let motion = if ui.get_wave_moving() { wave_gl::Motion::Moving } else { wave_gl::Motion::Still };
+                if !ui.global::<T>().get_motion() { w.finish_transitions(); }
                 unsafe { w.draw(size.width, size.height, shift, motion) };
                 if w.animating() || motion == wave_gl::Motion::Moving {
                     ui.window().request_redraw();
