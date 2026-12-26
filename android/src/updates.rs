@@ -82,6 +82,19 @@ fn size(asset: &AndroidAsset) -> SharedString {
         .into()
 }
 
+// Вручную выбранный APK может быть новее публикации. Не показываем
+// версию, размер и описание от другого файла.
+fn clear_release(p: &Prof<'_>) {
+    STATE.with_borrow_mut(|s| {
+        s.release = None;
+        s.waiting_wifi = false;
+    });
+    p.set_update_version("".into());
+    p.set_update_notes("".into());
+    p.set_apk_size("".into());
+    p.set_patch_size("".into());
+}
+
 fn check(manual: bool) {
     let Some(ui) = crate::ui_weak().and_then(|w| w.upgrade()) else {
         return;
@@ -93,6 +106,7 @@ fn check(manual: bool) {
     STATE.with_borrow_mut(|state| state.checked = Some(Instant::now()));
     event("Обновления", if manual { "Проверка вручную" } else { "Автопроверка" });
     p.set_checking_update(true);
+    p.set_update_hint(false);
     p.set_update_error(false);
     p.set_update_current(false);
     p.set_update_status("Проверяем обновления…".into());
@@ -116,11 +130,13 @@ fn check(manual: bool) {
             p.set_update_error(result.is_err());
             match result {
                 Ok(Some(release)) if prepared > release.build => {
+                    clear_release(&p);
                     p.set_update_status("Обновление готово к установке".into());
                     p.set_update_ready(true);
                 }
                 Ok(Some(release)) => {
                     let patch = release.patch.is_some();
+                    p.set_update_version(release.version.as_str().into());
                     p.set_update_status(format!("Доступна версия {}", release.version).into());
                     p.set_update_notes(release.notes.as_str().into());
                     p.set_apk_size(size(&release.apk));
@@ -154,10 +170,7 @@ fn check(manual: bool) {
                     }
                 }
                 Ok(None) => {
-                    STATE.with_borrow_mut(|s| s.release = None);
-                    p.set_update_notes("".into());
-                    p.set_apk_size("".into());
-                    p.set_patch_size("".into());
+                    clear_release(&p);
                     if prepared > 0 {
                         p.set_update_ready(true);
                         p.set_update_status("Обновление готово к установке".into());
@@ -266,6 +279,10 @@ pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_reportUpdate
                     _ => "Ошибка обновления",
                 });
             }
+            if code == 2 && STATE.with_borrow(|s| s.release.as_ref().is_some_and(|r| r.build != s.prepared)) {
+                clear_release(&p);
+            }
+            p.set_update_hint(matches!(code, 5 | 7));
             p.set_update_error(matches!(code, 0 | 3));
             p.set_update_current(false);
             p.set_downloading(busy);

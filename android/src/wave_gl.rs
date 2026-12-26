@@ -1,4 +1,4 @@
-//! Фон «Моей волны»: шейдер рисуется под интерфейсом Slint неподвижной картинкой.
+//! Фон «Моей волны» рисуется под Slint, неподвижные кадры переиспользуются.
 //! Картинка размытая, поэтому считается в текстуре втрое меньше экрана и растягивается:
 //! пикселей в 9 раз меньше, а на глаз разницы нет. Оригинал считает каждый пиксель экрана.
 
@@ -140,8 +140,13 @@ struct Saved {
 impl Wave {
     /// # Safety
     /// `gl` должен быть контекстом, который сейчас текущий в этом потоке.
-    pub unsafe fn new(gl: glow::Context, fragment: &str) -> Result<Wave, String> {
-        let wave = program(&gl, VERTEX, fragment)?;
+    pub unsafe fn new(gl: glow::Context, fragment: Option<&str>) -> Result<Wave, String> {
+        // При несовместимом шейдере установленного клиента остаётся встроенный фон.
+        let builtin = || program(&gl, VERTEX, include_str!("wave.frag"));
+        let wave = match fragment {
+            Some(src) => program(&gl, VERTEX, src).or_else(|_| builtin())?,
+            None => builtin()?,
+        };
         let blit = program(&gl, VERTEX, BLIT).inspect_err(|_| gl.delete_program(wave))?;
         let quad = gl.create_buffer().inspect_err(|_| {
             gl.delete_program(wave);
@@ -260,15 +265,21 @@ impl Wave {
             return;
         }
         let now = Instant::now();
-        match motion {
-            Motion::Moving => {
-                if let Some(last) = self.last_tick {
-                    // После паузы в отрисовке пятно не прыгает вперёд.
-                    self.time += now.duration_since(last).as_secs_f32().min(0.1) * MOTION_SPEED;
-                }
-                self.last_tick = Some(now);
+        // Дополнительные кадры плеера и жестов не требуют пересчёта
+        // медленного фона. Накопленное время учитываем в следующем кадре.
+        let advance = match motion {
+            Motion::Moving => self.last_tick.is_none_or(|last| now.duration_since(last).as_millis() >= 27),
+            Motion::Still => {
+                self.last_tick = None;
+                false
             }
-            Motion::Still => self.last_tick = None,
+        };
+        if advance {
+            if let Some(last) = self.last_tick {
+                // После паузы в отрисовке пятно не прыгает вперёд.
+                self.time += now.duration_since(last).as_secs_f32().min(0.1) * MOTION_SPEED;
+            }
+            self.last_tick = Some(now);
         }
 
         let saved = self.save();
@@ -304,7 +315,7 @@ impl Wave {
 
         // При неподвижном фоне используем готовую текстуру и после перерисовки текста.
         let animating = self.animating();
-        if self.dirty || animating || motion == Motion::Moving {
+        if self.dirty || animating || advance {
             // Волна в маленькую текстуру.
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
             gl.viewport(0, 0, tw, th);

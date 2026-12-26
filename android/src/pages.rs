@@ -1409,7 +1409,7 @@ fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Block, shown_
     let px = |dp: f32| ((dp * scale).round() as u32).clamp(1, 1000);
     IMAGES.with(|images| {
         if let Some(uri) = &b.image {
-            let size = px(if b.kind == LIKES_HEAD { 84.0 } else { 420.0 });
+            let size = px(420.0);
             let (m, url) = (Rc::downgrade(blocks), api::pic(uri, size));
             images.get_cancellable(&url, size, move |img| {
                 let Some(m) = m.upgrade() else { return };
@@ -1867,15 +1867,7 @@ fn likes_text(n: u64) -> String {
 
 fn collection(api: &Api, uid: &str) -> Result<PageData, String> {
     let c = api.collection(uid, 8)?;
-    let sk = api.get_raw("/landing/skeleton/collection?showWizard=false").unwrap_or_default();
-    let heart = sk
-        .pointer("/blocks/0/data/tabs/0/blocks")
-        .and_then(|b| b.as_array())
-        .and_then(|a| a.iter().find(|b| b.get("type").and_then(|t| t.as_str()) == Some("COLLECTION_FAVOURITE_PLAYLIST")))
-        .and_then(|b| b.pointer("/data/cover/uri"))
-        .and_then(|u| u.as_str())
-        .map(String::from);
-    let likes = Block { subtitle: tracks_word(c.likes_count), image: heart, more: Some(Key::Likes), ..Block::new(LIKES_HEAD, "Мне нравится") };
+    let likes = Block { subtitle: tracks_word(c.likes_count), more: Some(Key::Likes), ..Block::new(LIKES_HEAD, "Мне нравится") };
     let preview = Block::tracks("", c.likes_preview.into_iter().take(3).collect());
     let first_names = |names: Vec<String>| names.into_iter().take(3).collect::<Vec<_>>().join(", ");
     let pls: Vec<_> = c.playlist_tabs.first().map(|t| t.1.clone()).unwrap_or_default();

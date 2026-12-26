@@ -56,6 +56,29 @@ impl<R: Read + Seek + Send + Sync> MediaSource for Input<R> {
     }
 }
 
+/// Параметры декодированной дорожки до эквалайзера и ресемплинга.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignalInfo {
+    pub codec: &'static str,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub bits: Option<u32>,
+    /// Среднее по размеру всего файла, включая контейнер и метаданные.
+    pub estimated_kbps: Option<u32>,
+}
+
+impl SignalInfo {
+    /// Для локальных файлов расширение может обозначать контейнер, а не кодек.
+    pub(crate) fn quality(&self, fallback: &str) -> String {
+        match (self.codec, self.estimated_kbps) {
+            ("", _) => fallback.to_owned(),
+            ("FLAC", _) => format!("FLAC · {} кГц", self.sample_rate as f32 / 1000.),
+            (codec, Some(kbps)) => format!("{codec} ≈{kbps} кбит/с"),
+            (codec, _) => codec.to_owned(),
+        }
+    }
+}
+
 pub struct Decoded {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
@@ -123,22 +146,25 @@ impl Decoded {
         Ok(d)
     }
 
-    /// Для локальных файлов расширение может обозначать контейнер, а не кодек.
-    pub(crate) fn quality(&self, fallback: &str, bytes: Option<u64>) -> String {
-        let codec = match self.decoder.codec_params().codec {
+    pub(crate) fn signal_info(&self, bytes: Option<u64>) -> SignalInfo {
+        let params = self.decoder.codec_params();
+        let codec = match params.codec {
             CODEC_ID_FLAC => "FLAC",
             CODEC_ID_MP3 => "MP3",
             CODEC_ID_AAC => "AAC",
-            _ => return fallback.to_owned(),
+            _ => "",
         };
-        if codec == "FLAC" {
-            return format!("FLAC · {} кГц", self.rate.get() as f32 / 1000.);
+        let estimated_kbps = bytes.zip(self.total)
+            .filter(|&(size, duration)| size != 0 && !duration.is_zero())
+            .map(|(size, duration)| (size as f64 * 8. / duration.as_secs_f64() / 1000.).round() as u32)
+            .filter(|&kbps| kbps > 0);
+        SignalInfo {
+            codec,
+            sample_rate: self.rate.get(),
+            channels: self.channels.get(),
+            bits: params.bits_per_sample.filter(|&b| params.codec == CODEC_ID_FLAC && b > 0),
+            estimated_kbps,
         }
-        if let Some((size, duration)) = bytes.zip(self.total).filter(|(_, d)| !d.is_zero()) {
-            let kbps = size as f64 * 8. / duration.as_secs_f64() / 1000.;
-            return format!("{codec} ≈{kbps:.0} кбит/с");
-        }
-        codec.to_owned()
     }
 
     pub(crate) fn is_mp3(&self) -> bool {
@@ -251,4 +277,20 @@ fn declared_flac_requires_a_flac_audio_track() {
     assert!(Decoded::open_stream(Cursor::new(&mp3[..]), false).is_ok());
     assert!(Decoded::open_stream(Cursor::new(&flac[..]), true).is_ok());
     assert!(Decoded::open_stream(Cursor::new(&mp3[..]), true).is_err());
+}
+
+#[test]
+fn signal_metadata_comes_from_the_first_decoded_packet() {
+    use std::io::Cursor;
+    let flac = include_bytes!("../../tests/fixtures/flac24.m4a");
+    let audio = Decoded::open(Cursor::new(&flac[..])).unwrap();
+    let info = audio.signal_info(Some(flac.len() as u64));
+    assert_eq!((info.codec, info.sample_rate, info.channels), ("FLAC", 48000, 2));
+    assert_eq!(info.bits, Some(24));
+    assert!(info.estimated_kbps.is_some());
+    assert_eq!(audio.signal_info(None).estimated_kbps, None);
+    let mp3 = include_bytes!("../../tests/fixtures/silence.mp3");
+    let audio = Decoded::open(Cursor::new(&mp3[..])).unwrap();
+    let info = audio.signal_info(Some(0));
+    assert_eq!((info.codec, info.bits, info.estimated_kbps), ("MP3", None, None));
 }

@@ -45,6 +45,9 @@ fn main() {
     ui.set_logged_in(true);
     ui.set_tab(3);
     let pages = ui.global::<Pages>();
+    if std::env::args().nth(3).as_deref() == Some("signal") {
+        return check_signal(&ui, w, h);
+    }
     if std::env::args().nth(3).as_deref() == Some("wave") {
         return check_wave(&ui, w, h);
     }
@@ -303,6 +306,7 @@ fn check_panel(ui: &App, w: u32, h: u32) {
 // Проверяем действия по координатам в настоящем дереве Slint. В тесте нет
 // служебных свойств, которые могли бы открыть экран в обход касания.
 fn check_controls(ui: &App, w: u32, h: u32) {
+    ui.set_wave_ready(true);
     ui.set_tab(0);
     ui.set_system_motion(false);
     let prof = ui.global::<Prof>();
@@ -592,5 +596,143 @@ fn check_wave(ui: &App, w: u32, h: u32) {
         println!("{w}×{h} · центр названия, лайк, смена трека и затухание арок прошли");
         slint::quit_event_loop().unwrap();
     });
+    slint::run_event_loop().unwrap();
+}
+
+/// Звук, доступ к шторке, остановка таймера волны и четыре темы.
+fn check_signal(ui: &App, w: u32, h: u32) {
+    ui.set_tab(0);
+    ui.set_started(true);
+    let prof = ui.global::<Prof>();
+    prof.set_wave_motion(true);
+    if w == 320 {
+        ui.set_wheel(ModelRc::new(VecModel::from(vec![WheelCard::default(); 4])));
+    }
+    let now = ui.global::<Now>();
+    now.set_has_track(true);
+    now.set_signal(TrackSignal {
+        codec: "FLAC".into(),
+        rate: "44,1 кГц".into(),
+        depth: "24 бит".into(),
+        channels: "Стерео".into(),
+        bitrate: "≈1024 кбит/с".into(),
+        origin: "Из кэша".into(),
+    });
+    let requests = Rc::new(Cell::new(0));
+    ui.on_redraw_wave({
+        let requests = requests.clone();
+        move || requests.set(requests.get() + 1)
+    });
+    let timer = slint::Timer::default();
+    let weak = ui.as_weak();
+    let mut tick = 0;
+    ui.show().unwrap();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(150),
+        move || {
+            let ui = weak.unwrap();
+            let now = ui.global::<Now>();
+            let prof = ui.global::<Prof>();
+            let t = ui.global::<T>();
+            let win = ui.window();
+            let _ = win.take_snapshot().unwrap();
+            let tap = |x, y| gesture(win, (x, y), (x, y));
+            let x = w as f32;
+            let y = h as f32;
+            let count = requests.replace(0);
+            match tick {
+                0 => {
+                    assert_eq!(count, 0, "таймер работал до создания контекста");
+                    assert!(!ui.get_wave_moving());
+                    ui.set_wave_ready(true);
+                    assert!(ui.get_wave_moving());
+                    prof.set_wave_motion(false);
+                    assert!(ui.get_wave_transitions() && !ui.get_wave_moving());
+                    prof.set_wave_motion(true);
+                    assert_eq!(now.get_audio_format(), "FLAC · 44,1 кГц");
+                    now.set_remote_device_active(true);
+                    assert!(now.get_audio_format().is_empty());
+                    now.set_remote_device_active(false);
+                }
+                1 => {
+                    assert!(count > 0, "таймер волны не запустился");
+                    let img = win.take_snapshot().unwrap();
+                    let pixel = |x: u32, y: u32| img.as_slice()[(y * w + x) as usize];
+                    assert!(
+                        (28..66).any(|py| (w / 2 - 72..w / 2 + 72).any(|px| {
+                            let p = pixel(px, py);
+                            p.r > 238 && p.g > 208 && p.b < 40
+                        })),
+                        "волна перекрыла заголовок"
+                    );
+                    assert!(pixel(w / 2 - 80, 49).a >= 136, "свет попадает под шапку");
+                    // На узком экране проверяем, что метка не исчезла из-за карусели.
+                    let label_y = if w == 320 {
+                        y - 64. - ((y - 64. - 24.) * 0.26).clamp(142., 202.) - 24.
+                    } else {
+                        (y - 64.) * 0.64 + 82.
+                    };
+                    tap(x / 2., label_y);
+                    assert!(!ui.get_wave_transitions(), "шторка качества не открылась");
+                }
+                2 => {
+                    assert_eq!(count, 0, "волна движется под шторкой");
+                    ui.set_system_motion(false);
+                    tap(24., 36.);
+                }
+                3 => {
+                    ui.set_system_motion(true);
+                    assert!(ui.get_wave_moving(), "шторка не закрылась");
+                    ui.set_foreground(false);
+                }
+                4 => {
+                    assert_eq!(count, 0, "волна движется в фоне");
+                    ui.set_foreground(true);
+                    t.set_dark(true);
+                    t.set_amoled(true);
+                    assert!(!ui.get_wave_moving());
+                }
+                5 => {
+                    assert_eq!(count, 0, "волна движется в AMOLED");
+                    assert!(!ui.get_wave_transitions());
+                    assert_eq!(t.get_bg().as_argb_encoded(), 0xff000000);
+                    assert_eq!(t.get_sheet().as_argb_encoded(), 0xff000000);
+                    t.set_amoled(false);
+                    assert!(ui.get_wave_moving());
+                    ui.set_wave_ready(false);
+                    assert!(!ui.get_wave_moving());
+                    ui.set_system_motion(false);
+                    now.set_signal(TrackSignal::default());
+                    assert!(!now.get_has_signal());
+                    now.set_has_track(false);
+                    prof.set_screen(2);
+                }
+                6 => tap(70., 104.),
+                7 => {
+                    // На высоком экране прокрутка может упереться в конец списка
+                    // раньше заголовка. Находим кнопки по жёлтым кругам миниатюр.
+                    let snap = win.take_snapshot().unwrap();
+                    let yellow = |row: u32| {
+                        let p = snap.as_slice()[(row * w + w / 2 + 26) as usize];
+                        p.r > 240 && p.g > 215 && p.b < 30
+                    };
+                    let top = (120..h - 100)
+                        .find(|&r| yellow(r) && yellow(r + 80))
+                        .expect("обе строки тем должны быть видны после перехода");
+                    for (id, col, row) in
+                        [(3, 0.75, 1.), (1, 0.75, 0.), (2, 0.25, 1.), (0, 0.25, 0.)]
+                    {
+                        tap(x * col, top as f32 + 14. + row * 80.);
+                        assert_eq!(prof.get_theme(), id, "выбор темы на {w}×{h}");
+                    }
+                    println!("{w}×{h} · качество звука, таймер волны, фон и темы прошли");
+                    slint::quit_event_loop().unwrap();
+                }
+                _ => {}
+            }
+            tick += 1;
+        },
+    );
     slint::run_event_loop().unwrap();
 }

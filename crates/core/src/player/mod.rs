@@ -82,6 +82,14 @@ pub enum SleepTimer {
     AfterTrack(String),
 }
 
+/// Источник выбран при открытии файла. Наличие другой копии не меняет его.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioOrigin {
+    Network,
+    Cache,
+    Download,
+}
+
 #[derive(Clone, Default)]
 pub struct Shared {
     pub sleep_timer: Option<SleepTimer>,
@@ -113,6 +121,7 @@ pub struct Shared {
     pub resumed: bool,
     /// Формат играющего файла: «MP3 320», «AAC».
     pub format: String,
+    pub signal: Option<(AudioOrigin, crate::audio::decode::SignalInfo)>,
     /// Сколько прослушиваний принял сервер: по нему обновляется история.
     pub plays_sent: u64,
 }
@@ -187,7 +196,7 @@ impl PrefetchKey {
     }
 }
 
-type Audio = (Arc<Buf>, Decoded, String);
+type Audio = (Arc<Buf>, Decoded, String, AudioOrigin);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reaction {

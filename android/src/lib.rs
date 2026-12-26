@@ -177,6 +177,9 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     match event {
         PollEvent::Main(MainEvent::Start | MainEvent::Resume { .. }) => {
             if !VISIBLE.swap(true, Ordering::AcqRel) {
+                if let Some(ui) = ui_weak().and_then(|weak| weak.upgrade()) {
+                    ui.set_foreground(true);
+                }
                 diagnostics::event("Окно", "На экране");
                 if let Some(p) = PLAYER.get() { p.send(Cmd::Visible(true)); }
                 updates::resume();
@@ -193,6 +196,9 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
                 pages::recreation::retain();
             }
             if VISIBLE.swap(false, Ordering::AcqRel) {
+                if let Some(ui) = ui_weak().and_then(|weak| weak.upgrade()) {
+                    ui.set_foreground(false);
+                }
                 if let Some(p) = PLAYER.get() { p.send(Cmd::Visible(false)); }
             }
             diagnostics::event("Окно", "В фоне или закрыто");
@@ -304,9 +310,10 @@ fn run() -> Result<(), slint::PlatformError> {
     }
     ui.on_open_login(|| sys::open_url("https://ya.ru/device"));
 
-    // В фоне и на паузе нет периодических перерисовок. Команды приходят через notify.
+    // В фоне и на паузе таймер позиции стоит. Команды приходят через notify.
     let weak = ui.as_weak();
     let queue = RefCell::new(Arc::default());
+    let last_signal = std::cell::Cell::new(None);
     let timer = Rc::new(slint::Timer::default());
     ui.on_refresh(move || {
         timer.stop();
@@ -315,6 +322,10 @@ fn run() -> Result<(), slint::PlatformError> {
             return;
         }
         let state = player.state();
+        // Обновление позиции не должно заново собирать строки качества.
+        if last_signal.replace(state.signal) != state.signal {
+            ui.global::<Now>().set_signal(state.signal.map_or_else(TrackSignal::default, now::track_signal));
+        }
         sync(&ui, player, &state, &wave, &queue);
         update_position(&ui, state.position, state.duration, state.sleep_timer.as_ref());
         let target = LINK_TARGET.lock().ok().and_then(|mut slot| slot.take());
@@ -617,10 +628,6 @@ fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wa
     now.set_track_id(s.track.as_ref().map(|t| t.id.as_str()).unwrap_or("").into());
     now.set_playing(s.playing || (s.loading && !s.paused));
     now.set_loading(s.loading || s.buffering);
-    let format = s.format.strip_prefix("Локально · ").unwrap_or(&s.format);
-    if now.get_audio_format().as_str() != format {
-        now.set_audio_format(format.into());
-    }
     if s.playing || (s.loading && !s.paused && s.track.is_some()) {
         ui.set_started(true);
         warn_no_plus(s);
@@ -790,7 +797,6 @@ fn load_assets(ui: &App, shader: Arc<OnceLock<String>>) {
             if let Some(src) = original::wave_shader(&mut apk) {
                 let _ = shader.set(src);
             }
-            profile::load_pictures(weak.clone());
         }
         let web_fonts = fonts.is_empty();
         let needs_sprite = WEB_ICONS.iter().any(|(name, _)| !icons.contains_key(*name));
@@ -967,8 +973,14 @@ fn load_icons(mut icon: impl FnMut(&str) -> Option<slint::Image>) -> Icons {
     }
 }
 
-/// Шейдер волны рисуется перед интерфейсом в каждом кадре, пока окно на экране.
+/// Волна рисуется под интерфейсом. Непрерывное движение задаёт таймер Slint.
 fn install_wave(ui: &App, fragment: Arc<OnceLock<String>>, wave: Rc<RefCell<Option<wave_gl::Wave>>>) {
+    let weak = ui.as_weak();
+    ui.on_redraw_wave(move || {
+        if let Some(ui) = weak.upgrade().filter(|ui| ui.get_wave_moving()) {
+            ui.window().request_redraw();
+        }
+    });
     let weak = ui.as_weak();
     let mut loaded = false;
     let res = ui.window().set_rendering_notifier(move |state, api| {
@@ -981,10 +993,12 @@ fn install_wave(ui: &App, fragment: Arc<OnceLock<String>>, wave: Rc<RefCell<Opti
             };
             // SAFETY: Slint вызывает колбэк с текущим контекстом GL своего окна.
             let gl = unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) };
-            let source = fragment.get().map_or(include_str!("wave.frag"), String::as_str);
-            match unsafe { wave_gl::Wave::new(gl, source) } {
+            match unsafe { wave_gl::Wave::new(gl, fragment.get().map(String::as_str)) } {
                 Ok(w) => *wave.borrow_mut() = Some(w),
                 Err(e) => log(format!("волна: {e}")),
+            }
+            if let Some(ui) = weak.upgrade() {
+                ui.set_wave_ready(wave.borrow().is_some());
             }
         }
         match state {
@@ -995,14 +1009,19 @@ fn install_wave(ui: &App, fragment: Arc<OnceLock<String>>, wave: Rc<RefCell<Opti
                 let size = ui.window().size();
                 let shift = (ui.get_wave_shift() * ui.window().scale_factor()).round() as i32;
                 let motion = if ui.get_wave_moving() { wave_gl::Motion::Moving } else { wave_gl::Motion::Still };
-                if !ui.global::<T>().get_motion() { w.finish_transitions(); }
+                if !ui.get_wave_transitions() { w.finish_transitions(); }
                 unsafe { w.draw(size.width, size.height, shift, motion) };
-                if w.animating() || motion == wave_gl::Motion::Moving {
+                if w.animating() {
                     ui.window().request_redraw();
                 }
             }
         }
-        slint::RenderingState::RenderingTeardown => *wave.borrow_mut() = None,
+        slint::RenderingState::RenderingTeardown => {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_wave_ready(false);
+            }
+            *wave.borrow_mut() = None;
+        }
         _ => {}
         }
     });

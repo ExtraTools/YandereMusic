@@ -29,8 +29,9 @@ fn damaged_copy_falls_back_to_local_mp3() {
         (std::fs::File::open(root.join("Cargo.toml")).unwrap(), "FLAC".to_string()),
         (std::fs::File::open(root.join("tests/fixtures/silence.mp3")).unwrap(), "MP3".to_string()),
     ];
-    let (_, _, format) = super::loading::local_audio(copies.into_iter()).unwrap();
+    let (_, _, format, origin) = super::loading::local_audio(copies.into_iter()).unwrap();
     assert_eq!(format, "MP3");
+    assert_eq!(origin, crate::player::AudioOrigin::Download);
 }
 
 #[test]
@@ -93,8 +94,10 @@ fn excellent_quality_opens_flac_and_falls_back_to_playable_mp3() {
             }
         });
         let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
-        let (_, mut decoder, label) = load_track(Some(&api), &track, 0, Default::default()).unwrap();
+        let (_, mut decoder, label, origin) = load_track(Some(&api), &track, 0, Default::default()).unwrap();
         assert_eq!(label, expected);
+        assert_eq!(origin, crate::player::AudioOrigin::Network);
+        assert_eq!(decoder.signal_info(None).codec, expected);
         assert!(decoder.next().is_some());
         let requests = worker.join().unwrap();
         assert!(requests[0].contains("quality=lossless"));
@@ -175,7 +178,7 @@ fn changing_quality_discards_ready_and_inflight_prefetch() {
     let mut engine = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
     let buf = Buf::from_bytes(include_bytes!("../../../tests/fixtures/silence.mp3"));
-    let audio = || (buf.clone(), Decoded::open(buf.reader()).unwrap(), "MP3".into());
+    let audio = || (buf.clone(), Decoded::open(buf.reader()).unwrap(), "MP3".into(), crate::player::AudioOrigin::Network);
     let mut key = PrefetchKey::current(&track.id);
     key.quality = key.quality.wrapping_add(1);
     engine.q.queue.push_back(track.clone());
@@ -411,7 +414,7 @@ fn back_to_wave_stops_likes_and_starts_the_new_track_without_resume() {
         e.q.history.push(track(3));
         e.q.repeat = Repeat::All;
         let buf = Buf::from_bytes(include_bytes!("../../../tests/fixtures/silence.mp3"));
-        let audio = || (buf.clone(), Decoded::open(buf.reader()).unwrap(), "MP3".into());
+        let audio = || (buf.clone(), Decoded::open(buf.reader()).unwrap(), "MP3".into(), crate::player::AudioOrigin::Network);
         e.current_buf = Some(buf.clone());
         e.loaded = true;
         e.paused = paused;
@@ -446,7 +449,7 @@ fn back_to_wave_stops_likes_and_starts_the_new_track_without_resume() {
         {
             let s = e.sh();
             assert!(s.track.is_none() && s.upcoming.is_empty() && s.sleep_timer.is_none());
-            assert!(s.loading && !s.playing && !s.paused && s.format.is_empty());
+            assert!(s.loading && !s.playing && !s.paused && s.format.is_empty() && s.signal.is_none());
             assert_eq!((s.source.clone(), s.repeat, s.position, s.duration), (Source::Wave, Repeat::Off, 0.0, 0.0));
             assert_ne!(s.track_generation, gen);
         }
@@ -739,7 +742,9 @@ fn stream_cache_rechecks_access_and_replaces_corrupt_audio() {
                 client.write_all(&body).unwrap();
             }
         });
-        let (buf, mut decoder, label) = load_track(Some(&api), &track, 0, Scope::for_test(dir.clone(), uid)).unwrap();
+        let (buf, mut decoder, label, origin) = load_track(Some(&api), &track, 0, Scope::for_test(dir.clone(), uid)).unwrap();
+        use crate::player::AudioOrigin;
+        assert_eq!(origin, if expect_file { AudioOrigin::Network } else { AudioOrigin::Cache });
         assert_eq!(label, if expect_file { "FLAC" } else { "Кэш · FLAC" });
         assert!(decoder.next().is_some());
         worker.join().unwrap();

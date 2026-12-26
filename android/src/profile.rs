@@ -1,7 +1,7 @@
 //! Профиль и настройки.
 
-use crate::{original, settings, sys, App, Prof, T};
-use slint::{ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
+use crate::{settings, sys, App, Prof, T};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -17,24 +17,6 @@ const SUPPORT_CHAT: &str =
 
 thread_local! {
     static API: RefCell<Option<Arc<Api>>> = const { RefCell::new(None) };
-}
-
-/// Картинки тем из APK оригинала.
-pub fn load_pictures(weak: slint::Weak<App>) {
-    let Some(mut apk) = original::Apk::open_density_split() else { return };
-    let images = ["system_theme", "light_theme", "dark_theme"].map(|name| {
-        yamusic_core::data::images::decode(&apk.raster(name)?, 768)
-    });
-    let _ = slint::invoke_from_event_loop(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        let [system, light, dark] = images.map(|img| img.map(|img| {
-            Image::from_rgba8(SharedPixelBuffer::clone_from_slice(&img.pixels, img.width, img.height))
-        }).unwrap_or_default());
-        let p = ui.global::<Prof>();
-        p.set_theme_system(system);
-        p.set_theme_light(light);
-        p.set_theme_dark(dark);
-    });
 }
 
 fn apply_saving(ui: &App, config: &yamusic_core::config::Config) {
@@ -116,16 +98,22 @@ fn bind_diagnostics(ui: &App, enabled: bool) {
     });
 }
 
+const THEMES: [&str; 4] = ["system", "light", "dark", "amoled"];
+
+fn theme_index(name: &str) -> i32 {
+    THEMES.iter().position(|&theme| theme == name).unwrap_or_default() as i32
+}
+
+fn theme_name(index: i32) -> &'static str {
+    THEMES.get(index as usize).copied().unwrap_or(THEMES[0])
+}
+
 /// Настройки из config.json в интерфейс и плеер, кнопки экранов настроек.
 pub fn bind(ui: &App, player: &Player) {
     let c = settings::load();
     let p = ui.global::<Prof>();
     bind_diagnostics(ui, c.diagnostics);
-    p.set_theme(match c.theme.as_str() {
-        "light" => 1,
-        "dark" => 2,
-        _ => 0,
-    });
+    p.set_theme(theme_index(&c.theme));
     apply_theme(ui);
     p.set_kids(!c.allow_explicit);
     p.set_to_end(c.add_to_end);
@@ -168,7 +156,7 @@ pub fn bind(ui: &App, player: &Player) {
         let p = ui.global::<Prof>();
         let mut c = settings::load();
         event("Настройки", "Изменены");
-        let theme = ["system", "light", "dark"][p.get_theme().clamp(0, 2) as usize];
+        let theme = theme_name(p.get_theme());
         if c.theme != theme {
             c.theme = theme.into();
             apply_theme(&ui);
@@ -327,14 +315,31 @@ pub fn clear(ui: &App) {
 }
 
 pub(crate) fn apply_theme(ui: &App) {
-    let dark = match ui.global::<Prof>().get_theme() {
+    let theme = ui.global::<Prof>().get_theme();
+    let dark = match theme {
         1 => false,
-        2 => true,
+        2 | 3 => true,
         _ => sys::night_mode(),
     };
     ui.global::<T>().set_dark(dark);
+    ui.global::<T>().set_amoled(theme == 3);
 }
 
 fn gains_model(g: &[f32; 10]) -> ModelRc<f32> {
     ModelRc::from(Rc::new(VecModel::from(g.to_vec())))
+}
+
+#[test]
+fn theme_survives_config_roundtrip() {
+    use yamusic_core::config::Config;
+    for (i, name) in ["system", "light", "dark", "amoled"].into_iter().enumerate() {
+        let mut c: Config = serde_json::from_str("{}").unwrap();
+        c.theme = theme_name(i as i32).into();
+        let saved = serde_json::to_string(&c).unwrap();
+        let restored: Config = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.theme, name);
+        assert_eq!(theme_index(&restored.theme), i as i32);
+    }
+    assert_eq!(theme_index("unknown"), 0);
+    assert_eq!(theme_name(-1), "system");
 }

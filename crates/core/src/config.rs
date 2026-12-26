@@ -35,7 +35,7 @@ pub struct Config {
     pub discord_app_id: String,
     /// Старое поле настроек, сохраняем для совместимости при откате.
     pub donate_hidden: String,
-    /// system / light / dark
+    /// system / light / dark / amoled (Android)
     pub theme: String,
     /// 0 превосходное, 1 оптимальное, 2 экономичное
     pub quality: u8,

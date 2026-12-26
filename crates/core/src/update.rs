@@ -215,7 +215,15 @@ fn android_release(app: AppInfo<'_>, installed: u32, data: &serde_json::Value) -
     } else {
         None
     };
-    Ok(Some(AndroidRelease { version: version.into(), notes: change_notes(data), build, apk, patch }))
+    // Старые выпуски 1.7.1 и 1.8.1 были опубликованы с коротким тегом для 1.7.
+    // Уточнять можно только номер исправления той же ветки. Адреса и контрольные
+    // суммы всегда определяются настоящими именами файлов и тегом GitHub.
+    let display = data["name"].as_str().and_then(|name| name.strip_prefix("Музыка "))
+        .filter(|_| version.split('.').count() == 2)
+        .filter(|name| name.strip_prefix(version).and_then(|s| s.strip_prefix('.'))
+            .is_some_and(|patch| patch.parse::<u32>().is_ok_and(|v| v.to_string() == patch)))
+        .unwrap_or(version);
+    Ok(Some(AndroidRelease { version: display.into(), notes: change_notes(data), build, apk, patch }))
 }
 
 /// Последний релиз, если он новее запущенной версии.
@@ -317,6 +325,29 @@ mod tests {
         // Сборка 8 читает только теги из двух компонентов. Сборка 9 уже установлена.
         data["tag_name"] = "v1.7-build9".into();
         assert!(android_release(app, 9, &data).unwrap().is_none());
+    }
+
+    #[test]
+    fn legacy_short_tags_only_refine_the_display_version() {
+        let app = AppInfo { name: "Music", version: "1.8", repository: "https://github.com/ExtraTools/YandereMusic" };
+        let mut data = serde_json::json!({
+            "name": "Музыка 1.8.1", "tag_name": "v1.8-build11", "assets": [
+                {"name":"Music-1.8-build11-arm64.apk", "size":999, "digest":format!("sha256:{}", "a".repeat(64))},
+                {"name":"Music-1.8-to-1.8-arm64.ympatch", "size":567, "digest":format!("sha256:{}", "b".repeat(64))}
+            ]
+        });
+        let release = android_release(app, 10, &data).unwrap().unwrap();
+        assert_eq!(release.version, "1.8.1");
+        assert!(release.apk.url.ends_with("/v1.8-build11/Music-1.8-build11-arm64.apk"));
+        assert!(release.patch.unwrap().url.ends_with("/Music-1.8-to-1.8-arm64.ympatch"));
+        for bad in ["1.9.2", "1.8.01", "1.8.2/other", "1.8.9\n", "1.8.3.4", "1.80.1"] {
+            data["name"] = format!("Музыка {bad}").into();
+            assert_eq!(android_release(app, 10, &data).unwrap().unwrap().version, "1.8");
+        }
+        data["name"] = "Музыка 1.8.3".into();
+        data["tag_name"] = "v1.8.2-build12".into();
+        data["assets"][0]["name"] = "Music-1.8.2-build12-arm64.apk".into();
+        assert_eq!(android_release(app, 11, &data).unwrap().unwrap().version, "1.8.2");
     }
 
     #[test]

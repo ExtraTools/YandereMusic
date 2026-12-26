@@ -9,7 +9,38 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 use yamusic_core::api::{self, Api, Playlist, SyncLine, Track};
+use yamusic_core::audio::decode::SignalInfo;
 use yamusic_core::config::log;
+use yamusic_core::player::AudioOrigin;
+
+/// Данные исходной дорожки. Настройка пользователя и формат аудиовыхода
+/// могут отличаться от того, что открыл декодер.
+pub(crate) fn track_signal((origin, info): (AudioOrigin, SignalInfo)) -> crate::TrackSignal {
+    let source = match origin {
+        AudioOrigin::Network => "Из сети",
+        AudioOrigin::Cache => "Из кэша",
+        AudioOrigin::Download => "Из загрузок",
+    };
+    let channels = match info.channels {
+        0 => String::new(),
+        1 => "Моно".into(),
+        2 => "Стерео".into(),
+        n => format!("{n} кан."),
+    };
+    let rate = if info.sample_rate == 0 {
+        String::new()
+    } else {
+        format!("{} кГц", info.sample_rate as f64 / 1000.).replace('.', ",")
+    };
+    crate::TrackSignal {
+        codec: info.codec.into(),
+        rate: rate.into(),
+        depth: info.bits.map(|b| format!("{b} бит")).unwrap_or_default().into(),
+        bitrate: info.estimated_kbps.map(|k| format!("≈{k} кбит/с")).unwrap_or_default().into(),
+        channels: channels.into(),
+        origin: source.into(),
+    }
+}
 
 struct State {
     ui: slint::Weak<App>,
@@ -534,4 +565,30 @@ fn tracks_word(n: u64) -> String {
         "треков"
     };
     format!("{} {w}", group_digits(n))
+}
+
+#[test]
+fn signal_reports_the_decoded_file_without_inventing_missing_values() {
+    let source = SignalInfo {
+        codec: "FLAC",
+        sample_rate: 44100,
+        bits: Some(24),
+        estimated_kbps: Some(998),
+        channels: 2,
+    };
+    let flac = track_signal((AudioOrigin::Cache, source));
+    assert_eq!(flac.codec, "FLAC");
+    assert_eq!(flac.rate, "44,1 кГц");
+    assert_eq!(flac.depth, "24 бит");
+    assert_eq!(flac.origin, "Из кэша");
+    assert_eq!(flac.bitrate, "≈998 кбит/с");
+    assert_eq!(flac.channels, "Стерео");
+    let mp3 = track_signal((AudioOrigin::Network, SignalInfo {
+        codec: "MP3", sample_rate: 48000, bits: None, estimated_kbps: None, channels: 1,
+    }));
+    assert_eq!(mp3.rate, "48 кГц");
+    assert!(mp3.depth.is_empty() && mp3.bitrate.is_empty());
+    assert_eq!(mp3.channels, "Моно");
+    assert_eq!(mp3.origin, "Из сети");
+    assert_eq!(track_signal((AudioOrigin::Download, source)).origin, "Из загрузок");
 }

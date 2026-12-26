@@ -1,13 +1,18 @@
 import { Nav, MoreTabs } from "navigation.slint";
 // Фон «Моей волны» рисует OpenGL под прозрачным окном.
 
-import { Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Cover, MiniPlayer, T } from "common.slint";
+import { Icons, WheelCard, Row, ArtistCard, DeviceRow, TrackSignal, SignalMark, Now, Cover, MiniPlayer, T } from "common.slint";
 import { Player } from "player.slint";
 import { MenuSheet, QualitySheet, DevicesSheet, TimerSheet, TrackSheet, PickSheet, ArtistsSheet, AboutSheet, SortSheet } from "sheets.slint";
 import { Prof, ProfileScreens, AboutPage, LogoutSheet, SaveSheet } from "profile.slint";
 import { Pages, PageView, PCard, PRow, PBlock, PPage, ScrollPosition } from "pages.slint";
 
-export { Nav, Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Pages, PCard, PRow, PBlock, PPage, ScrollPosition, Prof, T }
+export { Nav, Icons, WheelCard, Row, ArtistCard, DeviceRow, TrackSignal, Now, Pages, PCard, PRow, PBlock, PPage, ScrollPosition, Prof, T }
+
+component TitleShade inherits Rectangle {
+    height: 164px;
+    background: @radial-gradient(ellipse at self.width / 2 self.height / 2, #0b020e80 0%, #0b020e61 35%, #0b020e00 72%);
+}
 
 component TabIcon inherits Rectangle {
     in property <image> icon;
@@ -243,7 +248,8 @@ export component App inherits EdgeSwipeGuard {
     property <length> safe-top: root.safe-area-insets.top > 0px ? root.safe-area-insets.top : root.system-top;
     property <length> safe-bottom: root.safe-area-insets.bottom;
     in property <bool> system-motion: true;
-    private property <bool> effects: root.system-motion && (!Prof.saving || Prof.allow-motion);
+    in property <bool> foreground: true;
+    private property <bool> effects: root.foreground && root.system-motion && (!Prof.saving || Prof.allow-motion);
     init => { root.previous-step = root.wheel-spacing; T.top = root.safe-top; T.bottom = root.safe-bottom; T.motion = root.effects; }
     changed effects => { T.motion = root.effects; }
     changed safe-bottom => { T.bottom = root.safe-bottom; }
@@ -254,8 +260,20 @@ export component App inherits EdgeSwipeGuard {
     // Пятно движется только на экране волны: под страницами и плеером его не видно.
     property <bool> on-page: Pages.shown || Prof.screen > 0;
     out property <bool> wave-visible: !root.on-page && !Prof.about-open && player.y > 0px;
-    out property <bool> wave-moving: Prof.wave-motion && root.effects && !Nav.open && !Prof.save-dialog
-        && root.logged-in && !Pages.shown && !player.open && Prof.screen == 0 && !Prof.logout-open && !Prof.about-open;
+    in property <bool> wave-ready;
+    // Короткая смена палитры трека работает и без постоянного движения фона.
+    out property <bool> wave-transitions: root.wave-ready && !T.amoled && root.effects && !root.sheet-open
+        && root.logged-in && root.wave-visible && !player.open;
+    out property <bool> wave-moving: root.wave-transitions && Prof.wave-motion;
+    // Медленному фону достаточно 30 кадров/с. Жесты и переходы рисуются
+    // независимо, с частотой экрана. Вне волны таймер не работает.
+    callback redraw-wave();
+    Timer {
+        interval: 33ms;
+        running: root.wave-moving;
+        // Событие могло попасть в очередь до закрытия экрана волны.
+        triggered => { if root.wave-moving { root.redraw-wave(); } }
+    }
     // Обложка или плеер могут быть тёмными, а низ страницы или шторка — светлыми.
     private property <bool> light-page: !T.dark && root.logged-in && root.on-page && !player.open && !Pages.viewer-open;
     private property <bool> sheet-open: Nav.open || Prof.logout-open || Prof.save-dialog
@@ -312,6 +330,10 @@ export component App inherits EdgeSwipeGuard {
     out property <int> wheel-laps: 400;
     out property <length> wheel-home: -(root.wheel-laps / 2 * root.wheel.length + 1) * root.wheel-spacing;
 
+    // В AMOLED сохраняем свет только в пределах заголовка.
+    if T.amoled && root.wave-visible: Rectangle {
+        background: @linear-gradient(180deg, #000 0%, #00000014 23%, #00000028 35%, #000 56%);
+    }
     if !root.logged-in: LoginScreen {
         width: root.width;
         height: root.height;
@@ -340,16 +362,138 @@ export component App inherits EdgeSwipeGuard {
             : max(self.header-y + 238px, self.height - clamp(self.usable * 0.26, 142px, 202px));
         property <length> track-y: root.wide-wave || root.wheel.length == 0
             ? min(max(self.header-y + 180px, self.height * 0.64), self.height - 66px)
-            : min(self.height - 66px, self.wheel-y - clamp(self.usable * 0.16, 68px, 138px));
+            : min(self.height - 66px, self.wheel-y - clamp(self.usable * 0.16,
+                self.current && self.wheel-y - self.header-y >= 280px ? 106px : 68px, 138px));
         property <length> art-size: clamp(track-y - header-y - 126px, 48px, 96px);
         property <length> play-y: track-y - art-size - 12px;
 
+        // Под заголовком может оказаться самая яркая часть волны.
+        Rectangle {
+            y: 0px;
+            height: wave.header-y + 98px;
+            background: @linear-gradient(180deg, #040107be 0%, #040107a6 54%, #04010700 100%);
+        }
         Rectangle {
             x: root.wide-wave ? 0px : (wave.width - self.width) / 2;
             width: root.wide-wave ? min(600px, wave.width * 0.52) : min(560px, wave.width);
             property <length> edge: wave.current ? clamp((self.width - 284px) / 3.4, 10px, 32px) : clamp(self.width * 0.076, 12px, 32px);
             property <length> title-limit: max(100px, self.width - 116px);
             height: wave.height;
+            // На невысоком экране заголовок оказывается у светлого центра.
+            if !wave.current && wave.play-y - wave.header-y >= 85px: TitleShade {
+                width: parent.width * 1.24;
+                y: max(wave.header-y + 48px, wave.play-y - 98px) + 32px - self.height / 2;
+            }
+            if !wave.current && wave.play-y - wave.header-y >= 85px: Text {
+                text: "Моя волна";
+                x: 0;
+                y: max(wave.header-y + 48px, wave.play-y - 98px);
+                width: parent.width;
+                horizontal-alignment: center;
+                font-family: "YS Music Headline";
+                font-weight: 900;
+                font-size: min(clamp(parent.width / 6.4, 28px, 62px), max(24px, (wave.play-y - wave.header-y - 46px) * 0.75));
+                color: #fff;
+            }
+
+            // Большая кнопка Play до первого запуска.
+            if !wave.current: Rectangle {
+                x: (parent.width - wave.art-size) / 2;
+                y: wave.play-y;
+                width: wave.art-size;
+                height: wave.art-size;
+                border-radius: self.width / 2;
+                background: play-ta.pressed ? T.accent-down : T.accent;
+                accessible-role: button;
+                accessible-label: "Слушать Мою волну";
+                accessible-action-default => { Now.play-pause(); }
+                Image {
+                    source: Now.playing ? root.icons.pause : root.icons.play;
+                    width: parent.width * 0.46;
+                    height: self.width;
+                    colorize: #000000e6;
+                }
+                play-ta := TouchArea {
+                    clicked => { Now.play-pause(); }
+                }
+            }
+
+            // Во время игры: имя исполнителя, его фото без фона и маленькая обложка.
+            if wave.current: playing-wave := Rectangle {
+                probe := Text {
+                    visible: false;
+                    text: Now.artist;
+                    font-family: "YS Music Headline";
+                    font-weight: 900;
+                    font-size: 56px;
+                }
+                property <length> portrait-y: wave.header-y + 132px;
+                property <length> portrait-height: max(0px, wave.track-y - portrait-y - 12px);
+                // Обложка перекрывает низ фото, на низком экране от него осталась бы одна голова.
+                property <bool> show-portrait: Now.artwork && Now.cutout.width > 0 && portrait-height >= wave.art-size * 2;
+                property <bool> show-art: Now.artwork && wave.play-y >= wave.header-y + 84px;
+                property <length> name-y: show-portrait ? wave.header-y + 62px
+                    : max(wave.header-y + 48px, (show-art ? wave.play-y : wave.track-y) - 78px);
+                property <length> name-h: clamp((show-art ? wave.play-y : wave.track-y) - self.name-y, 0px, 64px);
+                if playing-wave.name-h > 0px: TitleShade {
+                    width: parent.width * 1.24;
+                    y: playing-wave.name-y + (playing-wave.name-h - self.height) / 2;
+                }
+                TouchArea {
+                    y: parent.name-y;
+                    height: parent.name-h;
+                    clicked => { Now.open-artist(-1); }
+                }
+                Text {
+                    y: parent.name-y;
+                    width: parent.width;
+                    height: parent.name-h;
+                    visible: self.height >= 24px;
+                    text: Now.artist;
+                    color: #fff;
+                    font-family: "YS Music Headline";
+                    font-weight: 900;
+                    font-size: min(self.height * 0.87, max(22px, 56px * min(1, (parent.width - 32px) / max(1px, probe.preferred-width))));
+                    overflow: elide;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if playing-wave.show-portrait: TouchArea {
+                    x: (parent.width - self.width) / 2;
+                    y: parent.portrait-y;
+                    width: min(parent.width - 48px, self.height * 1.12);
+                    height: parent.portrait-height;
+                    Image {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        visible: Now.artwork;
+                        source: Now.cutout;
+                        image-fit: contain;
+                    }
+                    clicked => { Now.open-artist(-1); }
+                }
+                if playing-wave.show-art: TouchArea {
+                    x: (parent.width - wave.art-size) / 2;
+                    y: wave.play-y;
+                    width: wave.art-size;
+                    height: wave.art-size;
+                    Cover {
+                        visible: Now.artwork;
+                        source: Now.cover;
+                        radius: min(22px, wave.art-size / 4);
+                        Rectangle {
+                            border-radius: parent.radius;
+                            border-width: 1px;
+                            border-color: #ffffff24;
+                        }
+                    }
+                    clicked => { player.open = true; }
+                }
+            }
+
+            // Рисуем шапку поверх затемнения под исполнителем и названием.
             if !wave.current: MusicTitle {
                 x: (parent.width - self.width) / 2;
                 y: wave.header-y;
@@ -410,109 +554,34 @@ export component App inherits EdgeSwipeGuard {
                 vertical-alignment: center;
             }
 
-            if !wave.current && wave.play-y - wave.header-y >= 85px: Text {
-                text: "Моя волна";
-                x: 0;
-                y: max(wave.header-y + 48px, wave.play-y - 98px);
-                width: parent.width;
-                horizontal-alignment: center;
-                font-family: "YS Music Headline";
-                font-weight: 900;
-                font-size: min(clamp(parent.width / 6.4, 28px, 62px), max(24px, (wave.play-y - wave.header-y - 46px) * 0.75));
-                color: #fff;
-            }
-
-            // Большая кнопка Play до первого запуска.
-            if !wave.current: Rectangle {
-                x: (parent.width - wave.art-size) / 2;
-                y: wave.play-y;
-                width: wave.art-size;
-                height: wave.art-size;
-                border-radius: self.width / 2;
-                background: play-ta.pressed ? T.accent-down : T.accent;
+            // На коротком экране шторка по-прежнему доступна из плеера.
+            if wave.current && Now.audio-format != "" &&
+                    (root.wide-wave || root.wheel.length == 0 ? wave.height : wave.wheel-y) - wave.track-y >= 106px: Rectangle {
+                y: wave.track-y + 58px;
+                width: min(parent.width, 184px); height: 48px;
                 accessible-role: button;
-                accessible-label: "Слушать Мою волну";
-                accessible-action-default => { Now.play-pause(); }
-                Image {
-                    source: Now.playing ? root.icons.pause : root.icons.play;
-                    width: parent.width * 0.46;
-                    height: self.width;
-                    colorize: #000000e6;
-                }
-                play-ta := TouchArea {
-                    clicked => { Now.play-pause(); }
-                }
-            }
-
-            // Во время игры: имя исполнителя, его фото без фона и маленькая обложка.
-            if wave.current: playing-wave := Rectangle {
-                probe := Text {
-                    visible: false;
-                    text: Now.artist;
-                    font-family: "YS Music Headline";
-                    font-weight: 900;
-                    font-size: 56px;
-                }
-                property <length> portrait-y: wave.header-y + 132px;
-                property <length> portrait-height: max(0px, wave.track-y - portrait-y - 12px);
-                // Обложка перекрывает низ фото, на низком экране от него осталась бы одна голова.
-                property <bool> show-portrait: Now.artwork && Now.cutout.width > 0 && portrait-height >= wave.art-size * 2;
-                property <bool> show-art: Now.artwork && wave.play-y >= wave.header-y + 84px;
-                property <length> name-y: show-portrait ? wave.header-y + 62px
-                    : max(wave.header-y + 48px, (show-art ? wave.play-y : wave.track-y) - 78px);
-                property <length> name-h: clamp((show-art ? wave.play-y : wave.track-y) - self.name-y, 0px, 64px);
-                TouchArea {
-                    y: parent.name-y;
-                    height: parent.name-h;
-                    clicked => { Now.open-artist(-1); }
-                }
-                Text {
-                    y: parent.name-y;
-                    width: parent.width;
-                    height: parent.name-h;
-                    visible: self.height >= 24px;
-                    text: Now.artist;
-                    color: #fff;
-                    font-family: "YS Music Headline";
-                    font-weight: 900;
-                    font-size: min(self.height * 0.87, max(22px, 56px * min(1, (parent.width - 32px) / max(1px, probe.preferred-width))));
-                    overflow: elide;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                if playing-wave.show-portrait: TouchArea {
-                    x: (parent.width - self.width) / 2;
-                    y: parent.portrait-y;
-                    width: min(parent.width - 48px, self.height * 1.12);
-                    height: parent.portrait-height;
-                    Image {
-                        x: 0;
-                        y: 0;
-                        width: parent.width;
-                        height: parent.height;
-                        visible: Now.artwork;
-                        source: Now.cutout;
-                        image-fit: contain;
-                    }
-                    clicked => { Now.open-artist(-1); }
-                }
-                if playing-wave.show-art: TouchArea {
-                    x: (parent.width - wave.art-size) / 2;
-                    y: wave.play-y;
-                    width: wave.art-size;
-                    height: wave.art-size;
-                    Cover {
-                        visible: Now.artwork;
-                        source: Now.cover;
-                        radius: min(22px, wave.art-size / 4);
-                        Rectangle {
-                            border-radius: parent.radius;
-                            border-width: 1px;
-                            border-color: #ffffff24;
+                accessible-label: "Качество звука. " + Now.audio-format + ". " + Now.signal.origin;
+                accessible-action-default => { quality.open = true; }
+                Rectangle {
+                    height: 30px; width: min(parent.width, label.preferred-width + 24px);
+                    border-radius: 15px;
+                    background: info.pressed ? #ffffff22 : transparent;
+                    label := HorizontalLayout {
+                        spacing: 6px; alignment: center;
+                        SignalMark { width: 14px; height: 14px; }
+                        Text {
+                            text: Now.audio-format;
+                            color: #ffffffdc; font-size: 13px; font-weight: 600;
+                            overflow: elide;
+                        }
+                        Path {
+                            width: 5px; height: 9px; viewbox-width: 6; viewbox-height: 10;
+                            stroke: #ffffffaa; stroke-width: 1.5px; stroke-line-cap: round;
+                            commands: "M1 1L5 5L1 9";
                         }
                     }
-                    clicked => { player.open = true; }
                 }
+                info := TouchArea { clicked => { quality.open = true; } }
             }
 
             // Плашка трека. Во время игры слева кружок паузы, справа кружок лайка.
@@ -859,7 +928,7 @@ export component App inherits EdgeSwipeGuard {
     }
 
     if root.logged-in && Prof.screen > 0: ProfileScreens {
-        animate-updates: root.effects && !player.open && !Nav.open && !Prof.about-open && !Prof.save-dialog;
+        animate-updates: root.effects && !player.open && !root.sheet-open && !Prof.about-open;
         x: root.rail-width;
         width: root.width - self.x;
         height: root.height;

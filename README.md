@@ -8,8 +8,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.8-build11/Music-1.8-build11-arm64.apk"><strong>↓ Скачать APK 1.8.1</strong></a>
-   · <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.8-build11/Music-1.8-to-1.8-arm64.ympatch">Патч с 1.8</a>
+  <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.8.2-build12/Music-1.8.2-build12-arm64.apk"><strong>↓ Скачать APK 1.8.2</strong></a>
+   · <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.8.2-build12/Music-1.8.1-to-1.8.2-arm64.ympatch">Патч с 1.8.1</a>
    · <a href="https://github.com/ExtraTools/YandereMusic/releases">Все версии</a>
 </p>
 
@@ -17,10 +17,10 @@
 
 - **Моя волна** — возвращайся к рекомендациям одним касанием.
 - **Коллекция** — скачивай лайки в MP3 или FLAC и слушай сохранённые треки с устройства.
-- **Звук** — настрой эквалайзер с шагом 0,5 дБ и поставь таймер сна прямо в плеере.
-- **Нижняя панель** — оставь под рукой избранное, историю и любимые разделы.
+- **Звук** — смотри формат и источник трека, настраивай эквалайзер прямо в приложении.
+- **Оформление** — включи чёрную тему AMOLED и выбери разделы нижней панели.
 
-> Для обновления открой **Настройки → Обновления**. Полный APK устанавливается поверх стабильных версий с 1.2.
+> Для обновления открой **Настройки → Обновления**. Если у тебя **1.7**, скачай APK по ссылке выше. Он устанавливается поверх стабильных версий с 1.2.
 
 [Что нового](CHANGELOG.md) · [Инструкция](docs/ANDROID.md) · [Архив и SHA-256](https://github.com/ExtraTools/YandereMusic/tree/releases)
 

@@ -80,13 +80,25 @@ export struct DeviceRow {
     active: bool,
 }
 
+export struct TrackSignal {
+    codec: string,
+    rate: string,
+    depth: string,
+    bitrate: string,
+    channels: string,
+    origin: string,
+}
+
 /// Что играет и всё, что показывают плеер, шторки и экран волны.
 export global Now {
     in property <bool> artwork: true;
     in property <Icons> icons;
     in property <bool> has-track;
     in property <string> track-id;
-    in property <string> audio-format;
+    in property <TrackSignal> signal;
+    out property <bool> has-signal: root.has-track && !root.remote-device-active && root.signal.origin != "";
+    out property <string> audio-format: !root.has-signal ? "" : root.signal.codec == "" ? root.signal.rate
+        : root.signal.codec + (root.signal.rate == "" ? "" : " · " + root.signal.rate);
     in property <string> local-key;
     in property <int> catalog-revision;
     pure callback saved(string, int) -> bool;
@@ -602,9 +614,126 @@ export component QualityOption inherits Rectangle {
     tap := TouchArea { clicked => { root.clicked(); } }
 }
 
+// Свет перемещается один раз при открытии и реагирует на нажатие.
+// У неподвижной карточки нет своего таймера и зависимости от animation-tick.
+export component WaveGlow inherits Rectangle {
+    // Собираем слои света в одну текстуру только после остановки анимации.
+    in property <bool> busy;
+    cache-rendering-hint: !root.pressed && root.phase >= 1 && !root.busy;
+    in property <bool> motion: T.motion;
+    in property <bool> pressed;
+    in property <bool> reverse;
+    private property <bool> ready;
+    private property <bool> animate-glow: root.motion && !T.amoled;
+    private property <float> phase: !root.animate-glow || (root.ready && !root.pressed) ? 1 : 0;
+    Timer {
+        interval: 16ms;
+        running: !root.ready && root.animate-glow;
+        triggered => { root.ready = true; }
+    }
+    animate phase { duration: !root.animate-glow ? 0ms : root.pressed ? 140ms : 1120ms; easing: ease-out; }
+    border-radius: T.radius;
+    clip: true;
+    background: T.amoled ? #000 : #121118;
+    // Световой центр справа. Слева текст всегда остаётся на тёмном фоне.
+    Rectangle {
+        background: @radial-gradient(ellipse at root.width * (0.97 - root.phase * 0.11) root.height * 0.65,
+            #ff2e67 0%, #ea185b 17%, #ae104fac 29%, #870b7600 55%);
+    }
+    Rectangle {
+        background: @radial-gradient(circle at root.width * (0.72 + root.phase * 0.22) root.height * (root.reverse ? 0.13 : 1.08),
+            #c5b2ff 0%, #803cff 9%, #db1fe7c2 19%, #7112cd00 38%);
+    }
+    Rectangle {
+        background: @radial-gradient(circle at root.width * (1.01 - root.phase * 0.21) root.height * (root.reverse ? 0.96 : 0.04),
+            #fff7aa 0%, #ffe815 7%, #ff8b12 16%, #ff49017d 28%, #fa450000 41%);
+    }
+    Rectangle {
+        background: @linear-gradient(90deg, T.amoled ? #000 : #121118 16%, #0c081488 56%, #11041e00 81%);
+    }
+    if T.amoled: Rectangle {
+        border-radius: root.border-radius; border-width: 1px; border-color: T.line;
+        background: @linear-gradient(90deg, #000 29%, #00000028 95%);
+    }
+    if root.pressed: Rectangle { background: #ffffff10; }
+}
+
+// Символ звука не изображает показания анализатора.
+export component SignalMark inherits Rectangle {
+    in property <color> tint: T.accent;
+    width: 18px; height: 18px;
+    for bar[i] in [0.26, 0.62, 1, 0.48, 0.76]: Rectangle {
+        x: i * parent.width * 0.22;
+        width: parent.width * 0.12;
+        height: parent.height * bar;
+        border-radius: self.width / 2;
+        background: root.tint;
+    }
+}
+
+component SignalCard inherits Rectangle {
+    cache-rendering-hint: true;
+    height: 132px;
+    border-radius: T.radius;
+    clip: true;
+    background: T.amoled ? #090909 : #17151e;
+    if !T.amoled: Rectangle {
+        background: @radial-gradient(ellipse at root.width 0px, #fa69239e 0%, #bd1d7f63 16%, #5513ad00 57%);
+    }
+    HorizontalLayout {
+        x: 16px; y: 13px;
+        width: parent.width - 32px; height: 22px;
+        spacing: 7px;
+        SignalMark { width: 16px; height: 15px; }
+        Text {
+            text: "Сейчас играет"; color: #fff;
+            font-size: 14px; font-weight: 600;
+            overflow: elide; horizontal-stretch: 1;
+        }
+        Text {
+            text: Now.signal.origin; color: #ffffffda;
+            font-size: 13px; font-weight: 500;
+        }
+    }
+    HorizontalLayout {
+        x: 16px; y: 40px;
+        width: parent.width - 32px; height: 41px;
+        spacing: 10px;
+        alignment: start;
+        if Now.signal.codec != "": Text {
+            text: Now.signal.codec;
+            font-family: T.display-font;
+            font-size: 32px; font-weight: 800; color: T.accent;
+        }
+        if Now.signal.rate != "": Text {
+            text: Now.signal.rate;
+            font-family: T.display-font;
+            font-size: 21px; font-weight: 700; color: white;
+        }
+    }
+    Rectangle {
+        x: 16px; y: 89px; width: root.width - 32px; height: 1px;
+        background: #ffffff21;
+    }
+    Text {
+        x: 16px; y: 90px;
+        height: 40px; width: parent.width - 32px;
+        text: Now.signal.channels + (Now.signal.depth == "" ? "" : "  ·  " + Now.signal.depth)
+              + (Now.signal.bitrate == "" ? "" : "  ·  " + Now.signal.bitrate);
+        font-size: root.width < 310px ? 13px : 14px; font-weight: 500;
+        color: #ffffffe6; overflow: elide; vertical-alignment: center;
+    }
+}
+
 // Один список для настроек и шторки плеера. Высота зависит от переноса текста.
 export component AudioQualityList inherits VerticalLayout {
     spacing: 4px;
+    if Now.has-signal: SignalCard { }
+    if Now.has-signal: Text {
+        height: 40px; text: "Предпочитаемое качество";
+        color: T.secondary; font-size: T.caption; font-weight: 600;
+        vertical-alignment: center;
+    }
     for option[i] in [
         { title: "Автоматическое", detail: "Лучший доступный MP3 или другой доступный формат" },
         { title: "Превосходное", detail: "Lossless и другие форматы высокого качества. Больше трафика" },
@@ -622,6 +751,7 @@ export component AudioQualityList inherits VerticalLayout {
 export global T {
     in property <string> display-font: "YS Display";
     in property <bool> dark;
+    in property <bool> amoled;
     // Переходы согласованы с Android и режимом экономии в приложении.
     in-out property <bool> motion: true;
     out property <duration> quick: root.motion ? 150ms : 0ms;
@@ -632,17 +762,17 @@ export global T {
     in-out property <length> bottom: 0px;
     out property <color> bg: root.dark ? #000 : #fff;
     out property <color> fg: root.dark ? #fafafa : #141419;
-    out property <color> card: root.dark ? #17171b : #f3f3f6;
-    out property <color> line: root.dark ? #ffffff14 : #16162512;
+    out property <color> card: root.amoled ? #0c0c0e : root.dark ? #17171b : #f3f3f6;
+    out property <color> line: root.amoled ? #ffffff20 : root.dark ? #ffffff14 : #16162512;
     out property <color> strong: root.dark ? #e6e6e6 : #1f1f1f;
-    out property <color> mini: root.dark ? #232328 : #f0f0f4;
+    out property <color> mini: root.amoled ? #111113 : root.dark ? #232328 : #f0f0f4;
     out property <color> accent: #ffeb00;
     out property <color> accent-down: #e5cf00;
     out property <color> mark: root.dark ? root.accent : #865500;
-    out property <color> selected: root.dark ? #302d19 : #fff6ce;
+    out property <color> selected: root.amoled ? #282406 : root.dark ? #302d19 : #fff6ce;
     out property <color> secondary: root.dark ? #b4b4bf : #5c5c67;
     out property <color> pressed: root.fg.with-alpha(0.09);
-    out property <color> elevated: root.dark ? #303037 : #fff;
+    out property <color> elevated: root.amoled ? #1a1a1d : root.dark ? #303037 : #fff;
     out property <color> danger: root.dark ? #ff8e95 : #be2233;
     out property <length> gutter: 16px;
     out property <length> radius: 18px;
@@ -650,5 +780,5 @@ export global T {
     out property <length> title: 28px;
     out property <length> body: 16px;
     out property <length> caption: 14px;
-    out property <color> sheet: root.dark ? #1e1e23 : #fff;
+    out property <color> sheet: root.amoled ? #000 : root.dark ? #1e1e23 : #fff;
 }

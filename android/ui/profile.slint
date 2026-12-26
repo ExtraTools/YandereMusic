@@ -2,7 +2,7 @@ import { Nav } from "navigation.slint";
 import { UpdateArt } from "update-art.slint";
 // Экраны профиля, настроек и сведения о приложении.
 
-import { Icons, Now, Sheet, Toggle, QualityOption, AudioQualityList, T, IconButton } from "common.slint";
+import { Icons, Now, Sheet, Toggle, QualityOption, AudioQualityList, WaveGlow, T, IconButton } from "common.slint";
 
 export global Prof {
     // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления, 6 память, 7 панель, 8 журнал.
@@ -14,10 +14,7 @@ export global Prof {
     in property <string> name;
     in property <string> login;
     in property <image> avatar;
-    in property <image> theme-system;
-    in property <image> theme-light;
-    in property <image> theme-dark;
-    // 0 системная, 1 светлая, 2 тёмная.
+    // 0 системная, 1 светлая, 2 тёмная, 3 AMOLED.
     in-out property <int> theme;
     in-out property <bool> kids;
     in-out property <bool> less-ai;
@@ -61,6 +58,8 @@ export global Prof {
     callback check-update();
     in property <bool> checking-update;
     in property <string> update-status;
+    in property <string> update-version;
+    in property <bool> update-hint;
     in property <string> update-notes;
     in property <string> apk-size;
     in property <string> patch-size;
@@ -160,6 +159,7 @@ component SetRow inherits Rectangle {
     accessible-role: button;
     accessible-label: root.title + (root.text == "" ? "" : ". " + root.text)
         + (root.kind != 1 ? "" : root.on ? ". Включено" : ". Выключено");
+    accessible-enabled: root.kind != 4;
     accessible-action-default => { if root.kind != 4 { root.clicked(); } }
     background: tap.pressed ? T.pressed : transparent;
     if root.divider: Rectangle {
@@ -280,80 +280,64 @@ component ChoiceBar inherits Rectangle {
 }
 
 component ThemeCard inherits Rectangle {
-    in property <image> picture;
-    // 0 системная, 1 светлая, 2 тёмная.
+    // Четыре одинаковых миниатюры, включая режим с полностью чёрным фоном.
     in property <int> mode;
     in property <string> title;
-    in property <bool> selected;
-    callback clicked();
-    height: 116px;
-    border-radius: 14px;
+    private property <bool> selected: Prof.theme == root.mode;
+    function choose() {
+        if !root.selected {
+            Prof.theme = root.mode;
+            Prof.changed();
+        }
+    }
+    height: 72px;
+    horizontal-stretch: 1;
+    border-radius: 16px;
     background: tap.pressed ? T.pressed : root.selected ? T.selected : T.card;
+    border-color: root.selected ? T.accent : T.line;
+    border-width: root.selected ? 2px : 1px;
     accessible-role: button;
     accessible-label: root.title + " тема" + (root.selected ? ", выбрана" : "");
-    accessible-action-default => { root.clicked(); }
+    accessible-action-default => { root.choose(); }
     animate background { duration: T.quick; easing: ease-out; }
-    border-width: root.selected ? 2px : 0;
-    border-color: T.accent;
-    Image {
-        y: 16px;
-        width: 64px;
-        height: 60px;
-        source: root.picture;
-        image-fit: contain;
-    }
-    // Без оригинала картинок нет: рисуем телефон сами. У системной темы он наполовину светлый.
-    if root.picture.width == 0: Rectangle {
-        y: 14px;
-        width: 38px;
-        height: 64px;
-        border-radius: 7px;
-        border-width: 1.5px;
-        border-color: #808080;
+    Rectangle {
+        x: 12px; width: 29px; height: 48px;
+        border-radius: 6px;
+        border-width: 1px; border-color: #88888e;
+        background: root.mode == 3 ? #000 : root.mode == 1 ? #fff : #282831;
         clip: true;
+        if root.mode == 0: Rectangle { x: 0; width: parent.width / 2; background: #fff; }
         Rectangle {
-            x: 0;
-            width: root.mode == 1 ? parent.width : root.mode == 2 ? 0 : parent.width / 2;
-            background: #f2f2f2;
-        }
-        Rectangle {
-            x: root.mode == 2 ? 0 : root.mode == 1 ? parent.width : parent.width / 2;
-            width: parent.width - self.x;
-            background: #141414;
-        }
-        Rectangle {
-            x: 6px;
-            y: 10px;
-            width: 26px;
-            height: 26px;
-            border-radius: 13px;
+            y: 7px; width: 18px; height: 18px;
+            border-radius: 9px;
             background: T.accent;
+            Path {
+                width: 7px; height: 8px; viewbox-width: 7; viewbox-height: 8;
+                fill: #101013; commands: "M0 0 L7 4 L0 8 Z";
+            }
         }
         for i in 2: Rectangle {
-            x: 6px;
-            y: 43px + i * 7px;
-            width: i == 0 ? 26px : 18px;
-            height: 3px;
-            border-radius: 1.5px;
-            background: #8080807f;
+            x: 5px; y: 31px + i * 6px;
+            width: i == 0 ? 19px : 13px;
+            height: 2px; border-radius: 1px;
+            background: #8c8c99;
         }
     }
     Text {
-        y: 83px;
-        width: root.width - 6px;
-        horizontal-alignment: center;
+        x: 49px;
+        width: root.width - self.x - 6px;
         text: root.title;
         color: T.fg;
         overflow: elide;
-        font-size: min(15px, root.width / 6.8);
+        font-size: clamp(root.width / 10.5, 12px, 16px);
         font-weight: root.selected ? 700 : 500;
     }
     if root.selected: Rectangle {
-        y: 8px; x: parent.width - 26px; width: 18px; height: 18px;
-        background: T.accent; border-radius: 9px;
-        Image { width: 14px; height: 14px; source: Now.icons.check; colorize: #121214; }
+        y: 6px; x: parent.width - 22px; width: 16px; height: 16px;
+        background: T.accent; border-radius: 8px;
+        Image { width: 12px; height: 12px; source: Now.icons.check; colorize: #121214; }
     }
-    tap := TouchArea { clicked => { root.clicked(); } }
+    tap := TouchArea { clicked => { root.choose(); } }
 }
 
 // Точная регулировка с шагом в полдецибела. Движение пальца без нажатия
@@ -547,32 +531,37 @@ component ProfilePage inherits Screen {
         padding-top: 8px;
         spacing: 12px;
         alignment: start;
-        Rectangle {
-            background: T.card; border-radius: T.radius;
+        WaveGlow {
+            motion: T.motion;
+            reverse: true;
             height: 120px;
             Rectangle {
                 x: 16px;
                 width: 68px; height: 68px; border-radius: 34px;
-                border-width: 1.5px; border-color: T.line;
-                background: T.fg.with-alpha(0.07);
+                border-width: 1.5px; border-color: #ffffff38;
+                background: #ffffff16;
                 if !Now.artwork || Prof.avatar.width == 0: Image {
-                    width: 32px; height: 32px; source: root.icons.profile; colorize: T.fg;
+                    width: 32px; height: 32px; source: root.icons.profile; colorize: white;
                 }
                 if Now.artwork && Prof.avatar.width > 0: Rectangle {
                     width: 62px; height: 62px; border-radius: 31px; clip: true;
                     Image { source: Prof.avatar; image-fit: cover; width: 100%; height: 100%; }
                 }
             }
-            VerticalLayout {
+            // У длинного имени правая часть попадает на яркий участок волны.
+            if identity.preferred-width > parent.width * 0.65 - 100px: Rectangle {
+                background: @linear-gradient(90deg, transparent 38%, #09061288 68%, #090612a6 94%);
+            }
+            identity := VerticalLayout {
                 x: 100px; width: parent.width - 120px;
                 height: self.preferred-height; spacing: 4px;
                 Text {
                     text: Prof.name == "" ? "Мой профиль" : Prof.name;
-                    color: T.fg; font-family: T.display-font;
-                    font-size: 23px; font-weight: 800; overflow: elide;
+                    color: white; font-family: T.display-font;
+                    font-size: clamp(parent.width / 8.8, 19px, 24px); font-weight: 800; overflow: elide;
                 }
                 if Prof.login != "": Text {
-                    text: Prof.login; color: T.secondary; font-size: 15px; overflow: elide;
+                    text: Prof.login; color: #ffffffd6; font-size: 15px; overflow: elide;
                 }
             }
         }
@@ -799,44 +788,17 @@ component SettingsPage inherits Screen {
             }
         }
         appearance := Section { text: "Оформление"; }
-        Rectangle {
-            height: 126px;
+        VerticalLayout {
+            spacing: 8px;
             HorizontalLayout {
-                y: 0px;
-                height: 116px;
-                padding-left: 0px;
-                padding-right: 0px;
-                spacing: 8.4px;
-                ThemeCard {
-                    picture: Prof.theme-system;
-                    mode: 0;
-                    title: "Системная";
-                    selected: Prof.theme == 0;
-                    clicked => {
-                        Prof.theme = 0;
-                        Prof.changed();
-                    }
-                }
-                ThemeCard {
-                    picture: Prof.theme-light;
-                    mode: 1;
-                    title: "Светлая";
-                    selected: Prof.theme == 1;
-                    clicked => {
-                        Prof.theme = 1;
-                        Prof.changed();
-                    }
-                }
-                ThemeCard {
-                    picture: Prof.theme-dark;
-                    mode: 2;
-                    title: "Тёмная";
-                    selected: Prof.theme == 2;
-                    clicked => {
-                        Prof.theme = 2;
-                        Prof.changed();
-                    }
-                }
+                spacing: 8px;
+                ThemeCard { mode: 0; title: "Системная"; }
+                ThemeCard { mode: 1; title: "Светлая"; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ThemeCard { mode: 2; title: "Тёмная"; }
+                ThemeCard { mode: 3; title: "AMOLED"; }
             }
         }
         Group {
@@ -849,8 +811,8 @@ component SettingsPage inherits Screen {
             SetRow {
                 icons: root.icons;
                 title: "Движение волны";
-                text: "Анимированный фон расходует больше заряда";
-                kind: 1;
+                text: T.amoled ? "В теме AMOLED фон неподвижен" : "Анимированный фон расходует больше заряда";
+                kind: T.amoled ? 4 : 1;
                 on: Prof.wave-motion;
                 clicked => {
                     Prof.wave-motion = !Prof.wave-motion;
@@ -1160,6 +1122,11 @@ component UpdatePage inherits Rectangle {
     property <bool> choose: root.idle && !Prof.update-ready && Prof.apk-size != "";
     property <int> phase: Prof.checking-update ? 1 : Prof.downloading ? 4 : Prof.update-error ? 6
         : Prof.update-ready ? 5 : root.choose ? 3 : Prof.update-current ? 2 : 0;
+    private property <bool> target-known: Prof.update-version != "" && (root.phase == 3 || root.phase == 4 || root.phase == 5);
+    // Сохраняем подсказки для ошибок, выбора вручную, отмены и ожидания Wi-Fi.
+    private property <bool> extra-status: Prof.update-status != "" && (root.phase == 6 || root.phase == 0
+        || (root.phase == 3 && Prof.update-hint) || (root.phase == 4 && !Prof.update-cancellable)
+        || (root.phase == 5 && !root.target-known));
     background: T.bg;
     TouchArea { }
 
@@ -1182,32 +1149,25 @@ component UpdatePage inherits Rectangle {
             alignment: start;
 
             UpdateArt {
-                height: clamp(root.height * 0.21, 130px, 176px);
+                height: clamp(root.height * 0.22, 148px, 190px);
                 state: root.phase;
+                target-known: root.target-known;
+                version: root.target-known ? Prof.update-version : Prof.version;
                 motion: root.motion;
                 progress: Prof.update-progress;
+                fetching: Prof.update-cancellable;
             }
-            VerticalLayout {
-                spacing: 5px;
-                padding-top: 6px;
-                padding-bottom: 6px;
-                Text {
-                    text: root.phase == 2 ? "У тебя последняя версия"
-                        : root.phase == 0 && Prof.update-status == "" ? "Проверить обновления?"
-                        : Prof.update-status;
-                    font-family: T.display-font;
-                    font-weight: 800;
-                    font-size: root.phase == 3 ? min(root.width / 20, 20px) : min(root.width / 17, 22px);
-                    color: T.fg;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
-                Text {
-                    text: "Музыка " + Prof.version;
+            if root.target-known || root.extra-status: VerticalLayout {
+                spacing: 6px; padding-left: 4px; padding-right: 4px;
+                if root.target-known: Text {
+                    text: "На устройстве · " + Prof.version;
                     color: T.secondary;
-                    font-size: 14px;
-                    font-weight: 500;
-                    horizontal-alignment: center;
+                    font-size: T.caption;
+                }
+                if root.extra-status: Text {
+                    text: Prof.update-status;
+                    font-size: 15px; font-weight: 500;
+                    color: Prof.update-error ? T.danger : T.fg;
                     wrap: word-wrap;
                 }
             }
@@ -1544,9 +1504,9 @@ export component AboutPage inherits Screen {
         VerticalLayout {
             spacing: 14px;
             for note[i] in [
-                "Вернули мягкое свечение «Моей волны». Карточки плавно исчезают над нижней панелью.",
-                "Название трека по центру. Слева от него теперь обложка, справа — лайк.",
-                "В коллекции и профиле убрали декоративные линии и яркие подложки."
+                "Обновили «Мою волну» и вернули цветные переливы в коллекцию и профиль. В настройках появилась тема AMOLED.",
+                "В качестве звука видны параметры трека и источник воспроизведения. Битрейт со знаком ≈ рассчитан по размеру файла.",
+                "На экране обновлений теперь видны полный номер версии, размер патча и ход загрузки."
             ]: HorizontalLayout {
                 spacing: 12px; padding-left: 4px;
                 Image {

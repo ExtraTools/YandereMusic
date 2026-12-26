@@ -1,5 +1,5 @@
 // Плеер, текст и очередь. На широком экране обложка и управление стоят рядом.
-import { Now, Row, IconButton, SkipIcon, DeviceIcon, Cover, MiniPlayer, TrackRow, T, WaveAction } from "common.slint";
+import { Now, SignalMark, Row, IconButton, SkipIcon, DeviceIcon, Cover, MiniPlayer, TrackRow, T, WaveAction } from "common.slint";
 
 component ToolButton inherits Rectangle {
     in property <image> icon;
@@ -149,7 +149,7 @@ export component Player inherits Rectangle {
     property <bool> show-lyrics: Now.has-lyrics;
     changed show-lyrics => { if !root.show-lyrics { root.lyrics-full = false; } }
     animate tone { duration: root.open ? T.slide : 0ms; }
-    background: @linear-gradient(180deg, root.tone 0%, root.tone.darker(0.35) 65%, #101014 100%);
+    background: T.amoled ? #000 : @linear-gradient(180deg, root.tone 0%, root.tone.darker(0.35) 65%, #101014 100%);
     TouchArea { }
 
     // Обложку листают вбок: перехват выше Flickable, чтобы вертикальный скролл не обрывал свайп.
@@ -663,7 +663,7 @@ export component Player inherits Rectangle {
 
     // Текст песни на весь экран.
     if root.lyrics-full: Rectangle {
-        background: @linear-gradient(170deg, root.tone, #100e14);
+        background: T.amoled ? #000 : @linear-gradient(170deg, root.tone, #100e14);
         TouchArea { }
         if Now.lyric >= 0: LyricsLines {
             x: (root.width - self.width) / 2;
@@ -708,7 +708,7 @@ export component Player inherits Rectangle {
     if root.queue-open: Rectangle {
         y: root.queue-y;
         height: max(0px, root.height - self.y - T.bottom);
-        background: @linear-gradient(170deg, root.tone.darker(0.32), #100e14);
+        background: T.amoled ? #000 : @linear-gradient(170deg, root.tone.darker(0.32), #100e14);
         TouchArea { }
         queue := Flickable {
             x: (root.width - self.width) / 2;
@@ -746,7 +746,7 @@ export component Player inherits Rectangle {
     if (flick.content-y < -4px && !root.lyrics-full) || root.queue-open: Rectangle {
         y: 0;
         height: root.header-y + 52px;
-        background: #17171bf5;
+        background: T.amoled ? #000 : #17171bf5;
     }
     IconButton {
         x: 0;
@@ -782,16 +782,19 @@ export component Player inherits Rectangle {
         font-weight: 500;
         horizontal-alignment: center;
     }
-    if Now.audio-format != "": Text {
-        x: 96px;
-        y: root.header-y + 25px;
-        width: max(0px, root.width - 192px);
-        text: Now.audio-format;
-        color: T.accent;
-        font-size: 13px;
-        font-weight: 700;
-        horizontal-alignment: center;
-        overflow: elide;
+    if Now.audio-format != "": HorizontalLayout {
+        y: root.header-y + 24px;
+        x: 96px; width: max(0px, root.width - 192px); height: 20px;
+        spacing: 5px;
+        alignment: center;
+        if root.width >= 342px: SignalMark { width: 13px; height: 13px; }
+        Text {
+            text: Now.audio-format;
+            color: T.accent;
+            font-size: root.width < 342px ? 12px : 13px;
+            font-weight: 700;
+            overflow: elide;
+        }
     }
     // Название альбома или плейлиста в шапке открывает его.
     TouchArea {

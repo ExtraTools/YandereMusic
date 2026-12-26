@@ -241,6 +241,8 @@ impl Engine {
                 self.gen += 1;
                 let mut s = self.sh();
                 s.track = None;
+                s.signal = None;
+                s.format.clear();
                 s.loading = loading;
             }
         }

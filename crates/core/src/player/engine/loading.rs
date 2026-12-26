@@ -8,7 +8,7 @@ use crate::audio::cache::Scope;
 use crate::audio::decode::Decoded;
 use crate::audio::stream::Buf;
 use crate::config::log;
-use crate::player::{Audio, Msg, PrefetchKey};
+use crate::player::{Audio, AudioOrigin, Msg, PrefetchKey};
 
 use super::Engine;
 
@@ -16,7 +16,7 @@ pub(super) fn local_audio(files: impl Iterator<Item = (std::fs::File, String)>) 
     for (file, format) in files {
         if let Ok(buf) = Buf::local(file) {
             if let Ok(dec) = Decoded::open(buf.reader()) {
-                return Some((buf, dec, format));
+                return Some((buf, dec, format, AudioOrigin::Download));
             }
         }
         log(format!("не удалось прочитать локальный файл ({format})"));
@@ -49,7 +49,7 @@ fn open_track(api: &Api, t: &Track, link: StreamUrl, quality: u8, cache: &Scope)
         if let Some(file) = hit.read() {
             if let Ok(buf) = Buf::local(file) {
                 if let Ok(dec) = Decoded::open_buffer(&buf, expect_flac, mp3) {
-                    return Ok((buf, dec, format!("Кэш · {format}")));
+                    return Ok((buf, dec, format!("Кэш · {format}"), AudioOrigin::Cache));
                 }
             }
             hit.discard();
@@ -64,7 +64,7 @@ fn open_track(api: &Api, t: &Track, link: StreamUrl, quality: u8, cache: &Scope)
     let dec = Decoded::open_buffer(&buf, expect_flac, mp3)
         .map_err(|e| buf.error().unwrap_or_else(|| format!("не удалось декодировать: {e}")))?;
     if let Some(tx) = ready { let _ = tx.send(()); }
-    Ok((buf, dec, format))
+    Ok((buf, dec, format, AudioOrigin::Network))
 }
 
 impl Engine {
@@ -90,6 +90,7 @@ impl Engine {
             s.track = Some(t.clone());
             s.position = self.resume_at.as_ref().map_or(0.0, |(_, pos)| *pos);
             s.format.clear();
+            s.signal = None;
             s.duration = t.duration_ms as f32 / 1000.0;
             s.loading = true;
         }
@@ -163,17 +164,18 @@ impl Engine {
         });
     }
 
-    pub(super) fn play_loaded(&mut self, (buf, src, format): Audio) {
+    pub(super) fn play_loaded(&mut self, (buf, src, format, origin): Audio) {
         let Some(t) = self.q.current.clone() else { return };
+        let signal = src.signal_info(buf.length());
         let format = if let Some(file_type) = format.strip_prefix("Локально · ") {
-            format!("Локально · {}", src.quality(file_type, buf.length()))
+            format!("Локально · {}", signal.quality(file_type))
         } else if let Some(file_type) = format.strip_prefix("Кэш · ") {
             let quality = if matches!(file_type, "FLAC" | "MP3" | "AAC") {
-                src.quality(file_type, buf.length())
+                signal.quality(file_type)
             } else { file_type.to_owned() };
             format!("Кэш · {quality}")
         } else if matches!(format.as_str(), "FLAC" | "MP3" | "AAC") {
-            src.quality(&format, buf.length())
+            signal.quality(&format)
         } else {
             format
         };
@@ -199,10 +201,14 @@ impl Engine {
             self.held_pos = Some(0.0);
         }
         self.current_buf = Some(buf);
-        self.sh().format = format;
-        self.sh().error = None;
+        {
+            let mut s = self.sh();
+            s.format = format;
+            s.signal = Some((origin, signal));
+            s.error = None;
+            s.loading = false;
+        }
         self.loaded = true;
-        self.sh().loading = false;
         if let Some(l) = self.wave.listen.as_mut().filter(|_| !paused) {
             l.go(self.clock.as_ref());
         }

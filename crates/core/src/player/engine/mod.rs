@@ -267,6 +267,7 @@ impl Engine {
         s.position = 0.0;
         s.duration = 0.0;
         s.format.clear();
+        s.signal = None;
         s.resumed = false;
         s.source = Source::Wave;
         s.loading = !self.paused;
