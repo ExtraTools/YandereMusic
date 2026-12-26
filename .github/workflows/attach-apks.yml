@@ -51,12 +51,28 @@ jobs:
             build=${BASH_REMATCH[4]}
             apk="apk/Music-$version-build$build-arm64.apk"
             shopt -s nullglob
-            patches=(patches/Music-*-to-"$version"-arm64.ympatch)
+            # У разных сборок может совпадать versionName. Проверяем номера
+            # в заголовке YMP1 и суммы обоих APK по смещениям 16 и 48.
+            patches=()
+            for patch in patches/Music-*-to-"$version"-arm64.ympatch patches/Music-*-to-"$version"-build"$build"-arm64.ympatch; do
+              [[ $patch =~ ^patches/Music-([0-9]+\.[0-9]+(\.[0-9]+)?)-to-"$version"(-build"$build")?-arm64[.]ympatch$ ]]
+              base=${BASH_REMATCH[1]}
+              read -r magic installed target < <(od -An --endian=big -tu4 -N12 "$patch")
+              (( magic == 0x594d5031 && installed > 0 && target == installed + 1 ))
+              [[ "$target" == "$build" ]] || continue
+              expected=$(od -An -v -tx1 -j16 -N32 "$patch" | tr -d '[:space:]')
+              test "$expected" = "$(sha256sum "apk/Music-$base-build$installed-arm64.apk" | cut -d' ' -f1)"
+              expected=$(od -An -v -tx1 -j48 -N32 "$patch" | tr -d '[:space:]')
+              test "$expected" = "$(sha256sum "$apk" | cut -d' ' -f1)"
+              patches+=("$patch")
+            done
             (( ${#patches[@]} <= 1 ))
             for file in "$apk" "${patches[@]}"; do
               sha=$(sha256sum "$file" | cut -d' ' -f1)
               grep -Fxq "$sha  $file" SHA256SUMS
               name=${file##*/}
+              # При повторе пары версий суффикс сборки нужен только в архиве.
+              name=${name/-build$build-arm64.ympatch/-arm64.ympatch}
               if ! jq -e --arg n "$name" 'any(.assets[]; .name == $n)' <<< "$draft" >/dev/null; then
                 gh api "$endpoint" | jq -e --arg tag "$tag" '.draft and .tag_name == $tag' >/dev/null
                 curl --fail --silent --show-error -H "Authorization: Bearer $GH_TOKEN" \

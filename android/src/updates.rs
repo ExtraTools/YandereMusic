@@ -3,6 +3,7 @@
 //! Установка всегда требует действия пользователя в системном окне Android.
 
 pub(crate) mod history;
+mod history_feed;
 mod version;
 mod announcement;
 
@@ -146,6 +147,7 @@ fn clear_release(p: &Prof<'_>) {
         s.waiting_wifi = false;
     });
     p.set_update_version("".into());
+    p.set_intermediate(ModelRc::default());
     p.set_available_glyphs(ModelRc::default());
     p.set_update_notes("".into());
     p.set_apk_size("".into());
@@ -179,7 +181,11 @@ fn check(manual: bool) {
             version: INSTALLED,
             repository: env!("CARGO_PKG_REPOSITORY"),
         };
-        let result = check_android(app, env!("ANDROID_VERSION_CODE").parse().unwrap(), manual);
+        let installed = env!("ANDROID_VERSION_CODE").parse().unwrap();
+        let result = check_android(app, installed, manual);
+        let gap = result.as_ref().ok().and_then(Option::as_ref)
+            .filter(|release| release.build > installed + 1)
+            .map(|release| (release.build, release.version.clone()));
         let _ = weak.upgrade_in_event_loop(move |ui| {
             if STATE.with_borrow(|s| s.check_id != check_id) {
                 return;
@@ -204,6 +210,9 @@ fn check(manual: bool) {
                     p.set_update_ready(true);
                 }
                 Ok(Some(release)) => {
+                    if !STATE.with_borrow(|s| s.release.as_ref().is_some_and(|r| r.build == release.build)) {
+                        p.set_intermediate(ModelRc::default());
+                    }
                     if p.get_auto_check() && p.get_release_alerts() {
                         sys::notify_release(&release.version, release.build);
                     }
@@ -262,6 +271,17 @@ fn check(manual: bool) {
                     p.set_update_ready(prepared > 0);
                     p.set_update_status(error.message().into());
                 }
+            }
+        });
+        // Результат проверки и кнопка установки доступны, пока подтягивается история.
+        let Some((latest, version)) = gap else { return };
+        let Some(rows) = history_feed::load(installed, latest, &version) else { return };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let current = STATE.with_borrow(|s| s.check_id == check_id
+                && s.release.as_ref().is_some_and(|r| r.build == latest));
+            if current {
+                let notes = rows.into_iter().map(crate::ReleaseNote::from).collect::<Vec<_>>();
+                ui.global::<Prof>().set_intermediate(ModelRc::new(VecModel::from(notes)));
             }
         });
     });

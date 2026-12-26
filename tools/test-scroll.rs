@@ -329,6 +329,7 @@ fn check_updates(ui: &App, w: u32, h: u32) {
     prof.set_history(ModelRc::new(VecModel::from(vec![ReleaseNote {
         version: "1.8.2".into(),
         notes: "Описание установленной версии\n".repeat(4).into(),
+        original: false,
     }])));
     let action = Rc::new(Cell::new(""));
     let record = |name| {
@@ -506,6 +507,53 @@ fn check_updates(ui: &App, w: u32, h: u32) {
                 text: slint::platform::Key::Back.into(),
             });
             assert_eq!(prof.get_screen(), expected, "системная кнопка «Назад»");
+        }
+        // Сравниваем отметки на шкале. Установленной должна быть только одна
+        // из двух одноимённых версий, между ними остаётся выпуск 1.9.3.
+        let note = |version: &str, original| ReleaseNote {
+            version: version.into(),
+            notes: "Описание выпуска".into(),
+            original,
+        };
+        ui.global::<Now>().set_has_track(true);
+        prof.set_screen(5);
+        prof.set_version("1.9.2".into());
+        prof.set_history(ModelRc::new(VecModel::from(vec![
+            note("1.9.2", false),
+            note("1.9.3", false),
+            note("1.9.2", true),
+        ])));
+        let row = |index: usize| release + index as f32 * 54.;
+        let marker = |index| row(index).round() as usize * w as usize + 25;
+        tap(x / 2., row(0));
+        let shot = win.take_snapshot().unwrap();
+        let pixels = shot.as_slice();
+        assert_ne!(pixels[marker(0)], pixels[marker(1)]);
+        assert_eq!(pixels[marker(1)], pixels[marker(2)], "две установленные версии");
+        assert_eq!(tap(x / 2., row(3)), "история");
+
+        // Сценарий с пропуском обновлений. Проверяем каждую строку по её
+        // положению и возможности раскрыть описание отдельно от соседней.
+        prof.set_version("1.9.1".into());
+        prof.set_history(ModelRc::new(VecModel::from(vec![note("1.9.1", false)])));
+        prof.set_intermediate(ModelRc::new(VecModel::from(vec![
+            note("1.9.3", false),
+            note("1.9.2", true),
+        ])));
+        prof.set_update_version("1.9.2".into());
+        prof.set_apk_size("14 МБ".into());
+        let shot = win.take_snapshot().unwrap();
+        let pixels = shot.as_slice();
+        assert_ne!(pixels[marker(0)], pixels[marker(1)]);
+        assert_eq!(pixels[marker(1)], pixels[marker(2)]);
+        assert_ne!(pixels[marker(2)], pixels[marker(3)]);
+        for i in [1, 2] {
+            tap(x / 2., row(i));
+            let expanded = win.take_snapshot().unwrap();
+            assert_ne!(pixels[marker(3)], expanded.as_slice()[marker(3)]);
+            tap(x / 2., row(i));
+            let closed = win.take_snapshot().unwrap();
+            assert_eq!(pixels[marker(3)], closed.as_slice()[marker(3)]);
         }
         println!("{w}×{h} · настройки обновлений, патч, APK, отмена и установка прошли");
         slint::quit_event_loop().unwrap();

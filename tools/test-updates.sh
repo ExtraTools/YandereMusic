@@ -44,30 +44,33 @@ run_test() {
 }
 run_test TestMusicLinks
 run_test TestUpdateDownload
-# Имя версии может содержать два или три компонента. Номер сборки
-# проверяем отдельно, в том числе при переходе с 1.7 на 1.7.1.
+# Название версии может повторяться. В YMP1 после сигнатуры идут два
+# 32-битных номера сборки в сетевом порядке байтов.
 version='[0-9]+[.][0-9]+([.][0-9]+)?'
 for patch in "${patches[@]}"; do
     pair=${patch##*/Music-}
     pair=${pair%-arm64.ympatch}
+    read -r magic installed target < <(od -An --endian=big -tu4 -N12 "$patch")
+    (( magic == 0x594d5031 && installed > 0 && target == installed + 1 )) ||
+        { echo "Неверный заголовок YMP1 в $patch" >&2; exit 1; }
+    # При повторе пары версий архивный файл можно уточнить номером цели.
+    pair=${pair%-build"$target"}
     [[ "$pair" =~ ^${version}-to-${version}$ ]]
-    from=("$archive"/apk/Music-"${pair%%-to-*}"-build*-arm64.apk)
-    [[ ${#from[@]} == 1 && -f "${from[0]}" ]]
-    [[ "${from[0]}" =~ -build([1-9][0-9]*)-arm64[.]apk$ ]]
-    installed=${BASH_REMATCH[1]}
-    to="$archive/apk/Music-${pair#*-to-}-build$((installed + 1))-arm64.apk"
+    from="$archive/apk/Music-${pair%%-to-*}-build$installed-arm64.apk"
+    to="$archive/apk/Music-${pair#*-to-}-build$target-arm64.apk"
+    [[ -f "$from" ]] || { echo "Не найден исходный APK $from" >&2; exit 1; }
     [[ -f "$to" ]] || { echo "Не найден целевой APK $to" >&2; exit 1; }
     hash=$(awk -v apk="apk/${to##*/}" '$2 == apk {print $1}' "$archive/SHA256SUMS")
     echo "Проверка $patch"
-    run_test TestUpdatePatch "${from[0]}" "$installed" "$patch" "$to"
+    run_test TestUpdatePatch "$from" "$installed" "$patch" "$to"
     output="$d/from-$installed.apk"
-    java -jar "$d/ApplyPatch.jar" "${from[0]}" "$patch" "$hash" "$output"
+    java -jar "$d/ApplyPatch.jar" "$from" "$patch" "$hash" "$output"
     cmp "$to" "$output"
-    if java -jar "$d/ApplyPatch.jar" "${from[0]}" "$patch" "$hash" "$output" 2>/dev/null; then
+    if java -jar "$d/ApplyPatch.jar" "$from" "$patch" "$hash" "$output" 2>/dev/null; then
         echo "Ошибка защиты от перезаписи" >&2
         exit 1
     fi
-    if java -jar "$d/ApplyPatch.jar" "${from[0]}" "$patch" "$(printf '%064d' 0)" "$output.invalid" 2>/dev/null; then
+    if java -jar "$d/ApplyPatch.jar" "$from" "$patch" "$(printf '%064d' 0)" "$output.invalid" 2>/dev/null; then
         echo "Принята неверная контрольная сумма" >&2
         exit 1
     fi

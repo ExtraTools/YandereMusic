@@ -2,6 +2,12 @@
 
 [**Скачать последнюю версию**](https://github.com/ExtraTools/YandereMusic/releases/latest)  ·  [Архив файлов](https://github.com/ExtraTools/YandereMusic/tree/releases)
 
+## [1.9.2](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.9.2-build18)
+
+- В истории видны пропущенные обновления. Нажми на версию, чтобы прочитать её изменения.
+- Новая 1.9.2 сохраняет анимацию проверки, объявления и уведомления из 1.9.3.
+- Первая 1.9.2 отмечена отдельно. Установленная версия всегда выделена одной меткой.
+
 ## [1.9.3](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.9.3-build17)
 
 - При проверке версии цифры вращаются и плавно останавливаются. Шапка сворачивается вместе с волной.

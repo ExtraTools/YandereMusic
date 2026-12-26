@@ -70,6 +70,7 @@ export global Prof {
     callback check-update();
     in property <bool> checking-update;
     in property <[ReleaseNote]> history;
+    in property <[ReleaseNote]> intermediate;
     in property <[VersionGlyph]> installed-glyphs;
     in property <[VersionGlyph]> available-glyphs;
     in property <string> update-status;
@@ -1376,16 +1377,26 @@ component UpdatePage inherits Rectangle {
                     NoticeBar { }
                 }
                 history-title := Section { text: "История версий"; }
-                if root.newer: ReleaseRow {
-                    version: Prof.update-version;
-                    notes: Prof.update-notes;
-                    initial: true;
-                    available: true;
+                if root.newer: VerticalLayout {
+                    alignment: start;
+                    ReleaseRow {
+                        version: Prof.update-version;
+                        notes: Prof.update-notes;
+                        initial: true;
+                        available: true;
+                    }
+                    for skipped in Prof.intermediate: ReleaseRow {
+                        version: skipped.version;
+                        notes: skipped.notes;
+                        badge: "Пропущена";
+                    }
                 }
                 for release[i] in Prof.history: ReleaseRow {
                     version: release.version;
                     notes: release.notes;
-                    installed: release.version == Prof.version;
+                    // Два выпуска могут иметь одинаковый номер на экране.
+                    installed: i == 0;
+                    badge: release.original ? "Первый выпуск" : "";
                     initial: self.installed && !root.newer;
                     last: i == Prof.history.length - 1;
                 }

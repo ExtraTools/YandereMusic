@@ -23,10 +23,12 @@ pub(super) fn remember(
     };
     let path = dir.join("installed-version");
     let saved = fs::read_to_string(&path).unwrap_or_default();
-    let older = |text| parts(text).is_some_and(|v| v < now);
+    // У повторного выпуска versionCode растёт, а отображаемый номер может
+    // уменьшиться. Предыдущий номер берём с устройства без сравнения порядка.
+    let different = |text| parts(text).is_some_and(|v| v != now);
     let previous = match saved.split_once(' ') {
-        Some((last, prev)) if last == current && older(prev) => return prev.into(),
-        Some((last, _)) if older(last) => last,
+        Some((last, prev)) if last == current && different(prev) => return prev.into(),
+        Some((last, _)) if different(last) => last,
         _ => fallback(),
     };
     let tmp = path.with_extension("tmp");
@@ -41,7 +43,7 @@ pub(super) fn glyphs(from: &str, to: &str) -> Vec<VersionGlyph> {
         return Vec::new();
     };
     let highlight = match parts(from) {
-        Some(old) if old >= new => 3,
+        Some(old) if old == new => 3,
         Some(old) if old[0] != new[0] => 0,
         // С базовой версии 1.9 (1.9.0) выделяем «9.2», с 1.9.1 только «2».
         Some(old) if old[1] != new[1] || old[2] == 0 => 1,
@@ -79,6 +81,7 @@ mod tests {
             ("1.9", "1.9.2", "9.2"),
             ("1.9.0", "1.9.2", "9.2"),
             ("1.9.2", "1.9.3", "3"),
+            ("1.9.3", "1.9.2", "2"),
             ("1.9.3", "1.9.12", "12"),
             ("1.9.9", "1.10", "10"),
             ("1.9.9", "1.10.2", "10.2"),
@@ -124,6 +127,8 @@ mod tests {
         assert_eq!(remember(&dir, "1.9", || "1.8.3"), "1.8.3");
         assert_eq!(remember(&dir, "1.9.3", || unreachable!()), "1.9");
         assert_eq!(remember(&dir, "1.9.3", || unreachable!()), "1.9");
+        assert_eq!(remember(&dir, "1.9.2", || unreachable!()), "1.9.3");
+        assert_eq!(remember(&dir, "1.9.2", || unreachable!()), "1.9.3");
         fs::write(dir.join("installed-version"), "broken").unwrap();
         assert_eq!(remember(&dir, "1.9.3", || "1.9.2"), "1.9.2");
         fs::remove_dir_all(&dir).unwrap();
