@@ -4,6 +4,7 @@
 
 | Версия | Android · ARM64 | Патч | Исходники |
 |:--|:--|:--|:--|
+| [**1.8**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.8-build10) | [APK · 13,3 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.8-build10/Music-1.8-build10-arm64.apk) | [с 1.7.1](https://github.com/ExtraTools/YandereMusic/releases/download/v1.8-build10/Music-1.7.1-to-1.8-arm64.ympatch) | [ZIP](sources/YandereMusic-1.8-build10-source.zip) |
 | [**1.7.1**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.7-build9) | [APK · 13,1 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.7-build9/Music-1.7-build9-arm64.apk) | [с 1.7](https://github.com/ExtraTools/YandereMusic/releases/download/v1.7-build9/Music-1.7-to-1.7-arm64.ympatch) | [ZIP](sources/YandereMusic-1.7.1-build9-source.zip) |
 | [**1.7**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.7-build8) | [APK · 13,0 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.7-build8/Music-1.7-build8-arm64.apk) | [с 1.6](https://github.com/ExtraTools/YandereMusic/releases/download/v1.7-build8/Music-1.6-to-1.7-arm64.ympatch) | [ZIP](sources/YandereMusic-1.7-build8-source.zip) |
 | [**1.6**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.6-build7) | [APK · 12,9 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.6-build7/Music-1.6-build7-arm64.apk) | [с 1.5](https://github.com/ExtraTools/YandereMusic/releases/download/v1.6-build7/Music-1.5-to-1.6-arm64.ympatch) | [ZIP](sources/YandereMusic-1.6-build7-source.zip) |
