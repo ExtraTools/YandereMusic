@@ -446,8 +446,39 @@ pub fn first_frame() {
     });
 }
 
-/// Запрос только после явного выбора скачивания пользователем. На Android 13+
-/// отсутствие разрешения не мешает передаче, но скрывает уведомление в шторке.
+pub fn configure_release_notifications(enabled: bool) {
+    with_env(|env, activity| {
+        env.call_method(activity, jni_str!("configureReleaseNotifications"), jni_sig!("(Z)V"), &[JValue::Bool(enabled)])?;
+        Ok(())
+    });
+}
+
+pub fn notify_release(version: &str, build: u32) {
+    let Ok(build) = i32::try_from(build) else { return };
+    with_env(|env, activity| {
+        let version = env.new_string(version)?;
+        env.call_method(
+            activity, jni_str!("notifyRelease"), jni_sig!("(Ljava/lang/String;I)V"),
+            &[JValue::Object(&version), JValue::Int(build)],
+        )?;
+        Ok(())
+    });
+}
+
+pub fn release_notifications_allowed() -> bool {
+    with_env(|env, activity| {
+        env.call_method(activity, jni_str!("releaseNotificationsAllowed"), jni_sig!("()Z"), &[])?.z()
+    }).unwrap_or(false)
+}
+
+pub fn can_request_notifications() -> bool {
+    with_env(|env, activity| {
+        env.call_method(activity, jni_str!("canRequestNotifications"), jni_sig!("()Z"), &[])?.z()
+    }).unwrap_or(false)
+}
+
+/// Только после явного выбора скачивания или включения уведомлений о выпусках.
+/// На Android 13+ отказ не мешает передаче, но скрывает уведомление в шторке.
 pub fn request_download_notifications() {
     if ACTIVITY.with(|a| a.get().is_none()) { return; }
     with_env(|env, activity| {

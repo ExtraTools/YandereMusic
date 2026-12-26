@@ -4,10 +4,10 @@ import { Nav, MoreTabs } from "navigation.slint";
 import { Icons, WheelCard, Row, ArtistCard, DeviceRow, TrackSignal, SignalMark, Now, Cover, MiniPlayer, T } from "common.slint";
 import { Player } from "player.slint";
 import { MenuSheet, QualitySheet, DevicesSheet, TimerSheet, TrackSheet, PickSheet, ArtistsSheet, AboutSheet, SortSheet } from "sheets.slint";
-import { Prof, ReleaseNote, ProfileScreens, AboutPage, LogoutSheet, SaveSheet } from "profile.slint";
+import { Prof, VersionGlyph, ReleaseNote, NoticeBar, NoticeSheet, ProfileScreens, AboutPage, LogoutSheet, SaveSheet } from "profile.slint";
 import { Pages, PageView, PCard, PRow, PBlock, PPage, ScrollPosition } from "pages.slint";
 
-export { Nav, Icons, WheelCard, Row, ArtistCard, DeviceRow, TrackSignal, ReleaseNote, Now, Pages, PCard, PRow, PBlock, PPage, ScrollPosition, Prof, T }
+export { Nav, Icons, WheelCard, Row, ArtistCard, DeviceRow, TrackSignal, ReleaseNote, VersionGlyph, Now, Pages, PCard, PRow, PBlock, PPage, ScrollPosition, Prof, T }
 
 component TitleShade inherits Rectangle {
     height: 164px;
@@ -232,6 +232,7 @@ export component App inherits EdgeSwipeGuard {
         Pages.pick-open = false;
         Pages.about-open = false;
         Pages.sort-open = false;
+        Prof.notice-open = false;
         Prof.about-open = false;
         Prof.logout-open = false;
         devices.open = false;
@@ -299,10 +300,10 @@ export component App inherits EdgeSwipeGuard {
     }
     // Обложка или плеер могут быть тёмными, а низ страницы или шторка — светлыми.
     private property <bool> light-page: !T.dark && root.logged-in && root.on-page && !player.open && !Pages.viewer-open;
-    private property <bool> sheet-open: Nav.open || Prof.logout-open || Prof.save-dialog
+    private property <bool> sheet-open: Prof.notice-open || Nav.open || Prof.logout-open || Prof.save-dialog
         || Pages.menu-open || Pages.pick-open || Pages.sort-open || Pages.about-open || Pages.artists-open
         || menu.open || quality.open || devices.open || timer.open;
-    out property <bool> light-status: root.light-page && !root.sheet-open
+    out property <bool> light-status: root.light-page && Prof.screen != 5 && !root.sheet-open
         && (!Pages.page.overlay || Prof.screen > 0 || Pages.solid-header);
     out property <bool> light-navigation: root.light-page || (!T.dark && root.sheet-open);
     private property <int> bars: (root.light-status ? 1 : 0) + (root.light-navigation ? 2 : 0);
@@ -516,6 +517,14 @@ export component App inherits EdgeSwipeGuard {
                     }
                     clicked => { player.open = true; }
                 }
+            }
+
+            // Объявление занимает только свободное место между шапкой и заголовком.
+            if Prof.notice-title != "" && wave.play-y - wave.header-y >= 202px
+                    && !(wave.current && Now.artwork && Now.cutout.width > 0): NoticeBar {
+                immersive: true;
+                y: wave.header-y + 51px;
+                width: min(358px, parent.width - 32px);
             }
 
             // Рисуем шапку поверх затемнения под исполнителем и названием.
@@ -1113,6 +1122,7 @@ export component App inherits EdgeSwipeGuard {
         height: root.height;
     }
 
+    if Prof.notice-title != "": NoticeSheet { width: root.width; height: root.height; }
     SaveSheet { width: root.width; height: root.height; }
 
     if Now.toast != "": Rectangle {
@@ -1140,7 +1150,9 @@ export component App inherits EdgeSwipeGuard {
             if e.text != Key.Back {
                 return reject;
             }
-            if Nav.open {
+            if Prof.notice-open {
+                Prof.notice-open = false;
+            } else if Nav.open {
                 Nav.open = false;
             } else if Prof.save-dialog {
                 Prof.save-dialog = false;

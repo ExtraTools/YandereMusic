@@ -199,6 +199,11 @@ pub fn load() -> Config {
     store().current.lock().unwrap().clone()
 }
 
+/// При возврате в приложение для проверки разрешения не требуется копировать весь Config.
+pub fn release_alerts() -> bool {
+    store().current.lock().unwrap().release_alerts
+}
+
 pub fn save(config: Config) {
     write(config, false)
 }

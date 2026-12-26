@@ -47,7 +47,7 @@ cat > "$d/AndroidManifest.xml" <<EOF
 EOF
 "$BT/aapt2" link -I "$PLATFORM" --manifest "$d/AndroidManifest.xml" -A "$d/assets" -o "$d/unsigned.apk"
 "$JAVA_HOME/bin/javac" --release 11 -nowarn -encoding UTF-8 -classpath "$PLATFORM" -d "$d/classes" \
-  android/java/app/local/yamusicrs/likes/{UpdateProvider,UpdatePatch,UpdateDownload,MusicActivity,MusicLinks}.java tools/TestAndroidUpdate.java
+  android/java/app/local/yamusicrs/likes/{UpdateProvider,UpdatePatch,UpdateDownload,MusicActivity,MusicLinks,ReleaseJob,ReleaseInfo}.java tools/TestAndroidUpdate.java tools/TestReleaseInfo.java
 "$BT/d8" --release --min-api 26 --lib "$PLATFORM" --output "$d/dex" "$d"/classes/app/local/yamusicrs/likes/*.class
 (cd "$d/dex" && zip -q ../unsigned.apk classes.dex)
 "$BT/zipalign" -f 4 "$d/unsigned.apk" "$d/aligned.apk"

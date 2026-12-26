@@ -1,73 +1,208 @@
 import { T } from "common.slint";
 
-// У волны одна текстура. Во время проверки и загрузки меняется только её положение.
-// На неподвижном экране таймер останавливается после короткого вступления.
+export struct VersionGlyph {
+    digit: int,
+    highlighted: bool,
+    column: int,
+}
+
+// Цифры Oswald Bold. В одной текстуре — три цвета и уменьшенная полоса
+// с вертикальным размытием. Двигаются только две соседние ячейки барабана.
+component GlyphImage inherits Image {
+    in property <int> value;
+    in property <int> tone;
+    in property <bool> blurred;
+    in property <float> distance;
+    in property <length> size;
+    source: @image-url("update-digits.png");
+    source-clip-x: root.tone * 112 + (root.blurred ? mod(root.value, 2) * 56 : 0);
+    source-clip-y: root.blurred ? 2000 + floor(root.value / 2) * 100 : root.value * 200;
+    source-clip-width: root.blurred ? 56 : 112;
+    source-clip-height: root.blurred ? 100 : 200;
+    image-fit: fill;
+    width: root.size * 0.59;
+    // На краях барабана цифра поворачивается и уходит в тень.
+    height: root.size * (1 - 0.43 * root.distance * root.distance);
+    y: (root.size - self.height) * 0.5 + root.size * root.distance * 0.94;
+    opacity: 1 - clamp((abs(root.distance) - 0.26) / 0.61, 0, 1);
+}
+
+component Drum inherits Rectangle {
+    in property <VersionGlyph> glyph;
+    in property <int> tone;
+    in property <float> elapsed;
+    in property <float> wait;
+    in property <length> size;
+    private property <int> lane: min(2, root.glyph.column);
+    private property <float> brake: 270 + root.lane * 48;
+    private property <float> turns: root.lane == 0 ? 1 : 2;
+    private property <float> period: root.lane == 0 ? 449 : root.lane == 1 ? 314 : 414;
+    // Пока сеть не ответила, добавляем полные обороты на постоянной скорости.
+    // Данные о выпуске и кнопки доступны сразу, независимо от анимации.
+    private property <float> cycles: root.turns + ceil(root.wait / root.period);
+    private property <float> total: root.cycles * root.period + (96 + root.brake) / 2;
+    private property <float> t: max(0, root.elapsed - 30 * root.lane);
+    private property <float> left: max(0, root.total - root.t);
+    pure function ramp(x: float, length: float) -> float {
+        return x * x * x * (1 - x / (2 * length)) / (length * length);
+    }
+    private property <float> travel: root.t < 96 ? root.ramp(root.t, 96) * 10 / root.period
+        : root.left < root.brake ? root.cycles * 10 - root.ramp(root.left, root.brake) * 10 / root.period
+        : (root.t - 48) * 10 / root.period;
+    private property <bool> blur: root.t > 48 && root.left > root.brake * 0.46;
+    private property <int> number: mod(root.glyph.digit + 10 - mod(floor(root.travel), 10), 10);
+    private property <float> shift: root.travel - floor(root.travel);
+    width: root.glyph.digit < 0 ? root.size * 0.25 : root.size * 0.55;
+    height: root.size;
+    clip: true;
+    if root.glyph.digit < 0: Rectangle {
+        width: root.size * 0.161; height: root.size * 0.157;
+        y: root.size * 0.755;
+        background: root.tone == 0 ? #fff7e6 : root.tone == 1 ? #ffe700 : #64f5ac;
+    }
+    if root.glyph.digit >= 0: Rectangle {
+        GlyphImage {
+            size: root.size;
+            value: root.number; tone: root.tone;
+            distance: root.shift; blurred: root.blur;
+        }
+        GlyphImage {
+            size: root.size;
+            visible: root.shift > 0.12;
+            value: mod(root.number + 9, 10); tone: root.tone;
+            distance: root.shift - 1; blurred: root.blur;
+        }
+    }
+}
+
 export component UpdateArt inherits Rectangle {
+    in property <[VersionGlyph]> glyphs;
     in property <string> version;
     in property <string> status;
     in property <bool> current;
+    in property <bool> newer;
     in property <bool> motion;
-    in property <bool> active;
+    in property <bool> checking;
     in property <bool> failed;
-    private property <bool> moving: root.motion && !T.amoled;
-    private property <float> phase;
-    private property <int> intro: 42;
+    in property <length> expanded;
+    in property <float> shrink;
+    private property <float> elapsed;
+    private property <float> wait;
+    private property <duration> start;
+    private property <bool> spinning;
+    private property <bool> intro;
+    private property <float> progress: root.motion && (root.spinning || root.intro)
+        ? clamp((root.elapsed - root.wait) / (root.spinning ? 1360 : 780), 0, 1) : 1;
+    private property <float> glide: 1 - (1 - root.progress) * (1 - root.progress);
+    private property <float> phase: root.spinning ? Math.sin(root.glide * 360deg) : (1 - root.glide) * -0.75;
+    private property <float> light: root.spinning ? Math.sin(root.progress * 180deg) : 0;
+    // Последний барабан заканчивает полный оборот, даже если сеть ответила в его середине.
+    private property <float> tail: ceil(root.wait / 414) * 414;
+    private property <float> stop: root.spinning ? clamp((root.elapsed - root.tail - 1150) / 210, 0, 1) : 1;
+    private property <bool> looking: root.checking || (root.spinning && root.stop == 0 && !root.failed);
+    private property <length> number-size: min(clamp((root.expanded - 64px) * 0.542, 39px, 92px),
+        (root.width - 36px) / max(2, root.glyphs.length * 0.55 - 0.28));
+    private property <length> size: root.number-size * (1 - root.shrink) + 16px * root.shrink;
+    private property <length> centre: (root.expanded * 0.493 + 6px) * (1 - root.shrink) + 46px * root.shrink;
+    private property <float> status-alpha: 1 - clamp(root.shrink * 3.2, 0, 1);
+
+    function begin(spin: bool) {
+        root.start = animation-tick();
+        root.elapsed = 0;
+        root.wait = 0;
+        root.spinning = root.motion && spin;
+        root.intro = root.motion && !spin;
+    }
+    init => { root.begin(root.checking); }
+    changed checking => { if root.checking { root.begin(true); } }
+    changed motion => {
+        if !root.motion { root.spinning = false; root.intro = false; }
+        else if root.checking { root.begin(true); }
+    }
     Timer {
-        interval: 40ms;
-        running: root.moving && (root.active || root.intro > 0);
+        interval: 16ms;
+        running: root.motion && (root.spinning || root.intro);
         triggered => {
-            root.phase = mod(root.phase + (root.active ? 3 : root.intro / 10), 360);
-            root.intro = max(0, root.intro - 1);
+            root.elapsed = (animation-tick() - root.start) / 1ms;
+            if root.checking { root.wait = max(0, root.elapsed - 220); }
+            if root.elapsed - root.tail >= (root.spinning ? 1360 : 780) {
+                root.spinning = false;
+                root.intro = false;
+            }
         }
     }
     clip: true;
-    border-radius: T.dark ? 0px : 24px;
     background: #000;
+    accessible-role: text;
+    accessible-label: "Версия " + root.version + ". " + root.status;
     Image {
         source: @image-url("update-wave.png");
         image-fit: fill;
-        width: root.width * 1.16;
-        height: root.height;
-        x: (root.width - self.width) * (0.50 + 0.46 * Math.sin(root.phase * 1deg));
+        width: root.width * 1.21;
+        height: parent.height;
+        x: (root.width - self.width) * (0.50 - 0.275 * root.phase);
         y: 0;
     }
     Rectangle {
-        background: @radial-gradient(ellipse at self.width * 0.5 self.height * 0.56, #070410ab 0%, #08000d75 26%, #0c081100 65%);
+        background: @radial-gradient(ellipse at self.width * 0.05 self.height * 0.32,
+            #ff54254d 0%, #ff4d1f00 49%);
     }
-    if T.amoled: Rectangle {
-        background: #0005;
+    Rectangle {
+        background: @radial-gradient(ellipse at self.width * 0.94 self.height * 0.28,
+            #ff2b966b 0%, #ff1a8b00 50%);
     }
-    VerticalLayout {
-        y: (parent.height - self.preferred-height) / 2;
-        height: self.preferred-height;
-        spacing: 3px;
-        Text {
-            text: root.version;
-            font-family: T.display-font;
-            font-size: clamp(min(parent.width * 1.04 / max(4, root.version.character-count), root.height * 0.385), 22px, 76px);
-            font-weight: 900;
-            color: #fff;
-            horizontal-alignment: center;
-            overflow: elide;
+    if root.light > 0: Rectangle {
+        width: root.width * 0.55; height: root.height * 0.67;
+        x: root.width * (root.glide - 0.27);
+        y: root.height * (0.13 + root.light * 0.18);
+        background: @radial-gradient(ellipse at self.width * 0.5 self.height * 0.5,
+            #ff9026.with-alpha(root.light * 0.46) 0%, #ff902600 66%);
+    }
+    Rectangle {
+        background: @linear-gradient(180deg, #000000aa 0%, #00000020 20%, #00000000 43%,
+            #00000004 60%, #00000086 78%, #000000fa 98%, #000 100%);
+    }
+    Rectangle {
+        background: @radial-gradient(ellipse at self.width * 0.5 self.height * 0.54, #190619ad 0%, #10011300 55%);
+    }
+    Rectangle { background: #000.with-alpha((T.amoled ? 0.17 : 0) + root.shrink * 0.44); }
+    if !T.dark: Rectangle {
+        background: @linear-gradient(180deg, #ffffff00 76%, #ffffff29 83%, #fff 100%);
+    }
+
+    if root.glyphs.length > 0: HorizontalLayout {
+        y: T.top + root.centre - root.size / 2;
+        height: root.size; alignment: center;
+        for g in root.glyphs: Drum {
+            glyph: g;
+            size: root.size;
+            elapsed: root.spinning ? root.elapsed : 0;
+            wait: root.wait;
+            tone: g.highlighted ? (root.newer ? 2 : 1) : 0;
         }
-        HorizontalLayout {
-            alignment: center;
-            spacing: 7px;
-            if root.current: Path {
-                width: 18px; height: 18px;
-                viewbox-width: 20; viewbox-height: 20;
-                stroke: T.accent; stroke-width: 2.8px;
-                stroke-line-cap: round; stroke-line-join: round;
-                commands: "M3 10 L8 15 L17 5";
-            }
-            Text {
-                text: root.status;
-                color: root.failed ? #ffd8cf : root.current ? #fff5a2 : #fff;
-                font-size: root.height < 132px ? 14px : 16px;
-                font-weight: 650;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+    }
+    if root.glyphs.length == 0: Text {
+        y: T.top + root.centre - self.height / 2; height: root.size * 1.1;
+        text: root.version; font-size: root.size * 0.85; font-weight: 800; color: #fff;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+    if root.status-alpha > 0: HorizontalLayout {
+        y: T.top + root.expanded * 0.793 - 11px - root.shrink * 130px + (1 - root.stop) * (root.looking ? 0px : 3px);
+        height: 23px; alignment: center; spacing: 8px;
+        opacity: root.status-alpha * (root.looking || root.failed ? 1 : root.stop);
+        if !root.looking && (root.current || root.newer): Path {
+            width: 18px; height: 18px;
+            viewbox-width: 20; viewbox-height: 20;
+            stroke: root.newer ? #64f5ac : #ffe700; stroke-width: 2.6px;
+            stroke-line-cap: round; stroke-line-join: round;
+            commands: root.newer ? "M10 2V13 M4 8L10 14L16 8 M3 18H17" : "M3 10 L8 15 L17 5";
+        }
+        Text {
+            text: root.looking ? "Проверяем обновления…" : root.status;
+            color: root.failed ? #ffd8cf : root.looking ? #fff : root.newer ? #afffd0 : root.current ? #fff4b8 : #fff;
+            font-size: root.expanded < 184px ? 14px : 16px;
+            font-weight: 650;
+            horizontal-alignment: center; vertical-alignment: center;
         }
     }
 }
@@ -84,7 +219,7 @@ export component UpdateIcon inherits Rectangle {
     Path {
         width: 24px; height: 24px;
         viewbox-width: 24; viewbox-height: 24;
-        stroke: T.fg; stroke-width: 1.8px;
+        stroke: #fff; stroke-width: 1.8px;
         stroke-line-cap: round; stroke-line-join: round;
         commands: root.refresh
           ? "M20 5V10H15 M4 19V14H9 M20 10A8.3 8.3 0 0 0 5.2 7.3 M4 14A8.3 8.3 0 0 0 18.8 16.7"
@@ -112,13 +247,13 @@ export component ReleaseRow inherits Rectangle {
     if !root.last: Rectangle {
         x: 8px; y: 29px; width: 2px;
         height: parent.height;
-        background: root.available ? @linear-gradient(180deg, T.mark, T.line 95%) : T.line;
+        background: root.available ? @linear-gradient(180deg, #64f5ac, T.line 95%) : T.line;
     }
     Rectangle {
         width: root.available || root.installed ? 13px : 9px;
         height: self.width; border-radius: self.width / 2;
         x: 9px - self.width / 2; y: 27px - self.height / 2;
-        background: root.available || (root.installed && root.initial) ? T.mark : T.secondary;
+        background: root.available ? (T.dark ? #64f5ac : #087e49) : root.installed ? T.mark : T.secondary;
     }
     Rectangle {
         x: 23px; y: 0px; height: 54px; width: parent.width - self.x;
@@ -141,11 +276,11 @@ export component ReleaseRow inherits Rectangle {
                 width: tag.preferred-width + 19px;
                 Rectangle {
                     height: 24px; border-radius: 12px;
-                    background: root.available ? T.accent : T.card;
+                    background: root.available ? (T.dark ? #123123 : #c8f7df) : T.card;
                 }
                 tag := Text {
-                    text: root.available ? "Новая" : "Установлена";
-                    color: root.available ? #131312 : T.secondary;
+                    text: root.available ? "Доступна" : "Установлена";
+                    color: root.available ? (T.dark ? #82f6b9 : #076538) : T.secondary;
                     font-size: 13px; font-weight: 600;
                     horizontal-alignment: center;
                     vertical-alignment: center;

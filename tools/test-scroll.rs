@@ -336,6 +336,17 @@ fn check_updates(ui: &App, w: u32, h: u32) {
         move || action.set(name)
     };
     prof.on_check_update(record("проверить"));
+    prof.on_dismiss_notice(record("скрыть"));
+    prof.on_set_release_alerts({
+        let action = action.clone();
+        move |enabled| {
+            action.set(if enabled {
+                "включить"
+            } else {
+                "выключить"
+            })
+        }
+    });
     prof.on_cancel_update(record("отменить"));
     prof.on_install_ready(record("установить"));
     prof.on_changed(record("сохранить"));
@@ -377,15 +388,15 @@ fn check_updates(ui: &App, w: u32, h: u32) {
         let primary = || tap(x / 2., bottom - 30.);
 
         // Сразу под заголовком версии после сворачивания появляется ссылка на все выпуски.
-        let art_height = ((bottom - 80.) * 0.335).clamp(108., 223.);
+        let art_height = (x * 0.665).min(((bottom - 80.) * 0.415).clamp(160., 268.));
         let snapshot = win.take_snapshot().unwrap();
         assert!(
-            snapshot.as_slice()[80 * w as usize..(80 + art_height as usize) * w as usize]
+            snapshot.as_slice()[80 * w as usize..(24 + art_height as usize) * w as usize]
                 .iter()
                 .any(|p| p.r.abs_diff(p.b) > 60 || p.g.abs_diff(p.r) > 60),
             "не отрисован цветной фон обновлений"
         );
-        let release = 80. + art_height + 48. + 27.;
+        let release = 24. + art_height + 48. + 27.;
         let link = || tap(x / 2., release + 54.);
         assert_eq!(link(), "", "описание текущего выпуска должно быть раскрыто");
         tap(x / 2., release);
@@ -393,11 +404,32 @@ fn check_updates(ui: &App, w: u32, h: u32) {
         tap(x / 2., release);
         assert_eq!(link(), "", "описание выпуска не открылось повторно");
 
+        prof.set_notice_title("Что нового".into());
+        prof.set_notice_body("Описание новости".into());
+        let notice = 24. + art_height + 12. + 23.;
+        tap(x / 2., notice);
+        assert!(prof.get_notice_open(), "объявление не открылось");
+        prof.set_notice_open(false);
+        assert_eq!(tap(x - 39., notice), "скрыть");
+        assert!(
+            !prof.get_notice_open(),
+            "крестик не должен открывать объявление"
+        );
+        prof.set_notice_title("".into());
+
         tap(x - 28., 52.);
         assert_eq!(prof.get_screen(), 9, "настройки обновлений");
         assert_eq!(tap(x / 2., 160.), "сохранить");
         assert!(prof.get_auto_check(), "автопроверка не включилась");
-        assert_eq!(tap(x / 2., 238.), "сохранить");
+        prof.set_release_alerts(false);
+        assert_eq!(tap(x / 2., 250.), "включить");
+        prof.set_release_alerts(true);
+        assert_eq!(tap(x / 2., 250.), "выключить");
+        assert!(
+            !prof.get_auto_wifi(),
+            "уведомления изменили настройку Wi-Fi"
+        );
+        assert_eq!(tap(x / 2., 343.), "сохранить");
         assert!(prof.get_auto_wifi(), "автозагрузка по Wi-Fi не включилась");
         assert_eq!(tap(x / 2., 160.), "сохранить");
         assert!(!prof.get_auto_check());
@@ -405,7 +437,7 @@ fn check_updates(ui: &App, w: u32, h: u32) {
         assert_eq!(prof.get_screen(), 5, "возврат со страницы автообновления");
         for (col, file) in [(0.25, "открыть патч"), (0.75, "открыть APK")] {
             tap(x - 28., 52.);
-            assert_eq!(tap(x * col, 270.), file);
+            assert_eq!(tap(x * col, 288.), file);
             assert_eq!(prof.get_screen(), 5, "возврат после выбора файла");
         }
         assert_eq!(primary(), "проверить");

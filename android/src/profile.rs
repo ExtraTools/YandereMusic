@@ -118,6 +118,42 @@ fn theme_name(index: i32) -> &'static str {
     THEMES.get(index as usize).copied().unwrap_or(THEMES[0])
 }
 
+// Отказ Android не должен затирать выбор приложения при изменении других настроек.
+pub fn refresh_release_alerts(ui: &App) {
+    let p = ui.global::<Prof>();
+    let enabled = p.get_auto_check() && settings::release_alerts();
+    p.set_release_alerts(enabled && sys::release_notifications_allowed());
+}
+
+fn configure_release_alerts(p: &Prof<'_>, enabled: bool) {
+    sys::configure_release_notifications(enabled);
+    p.set_release_alerts(enabled && sys::release_notifications_allowed());
+}
+
+fn bind_release_alerts(ui: &App, enabled: bool) {
+    let p = ui.global::<Prof>();
+    configure_release_alerts(&p, enabled);
+    let weak = ui.as_weak();
+    p.on_set_release_alerts(move |requested| {
+        let Some(ui) = weak.upgrade() else { return };
+        let p = ui.global::<Prof>();
+        if !p.get_auto_check() { return; }
+        let mut c = settings::load();
+        if c.release_alerts != requested {
+            c.release_alerts = requested;
+            settings::save(c);
+        }
+        configure_release_alerts(&p, requested);
+        if requested && !p.get_release_alerts() {
+            if sys::can_request_notifications() {
+                sys::request_download_notifications();
+            } else {
+                crate::toast("Разреши уведомления об обновлениях в настройках Android");
+            }
+        }
+    });
+}
+
 /// Настройки из config.json в интерфейс и плеер, кнопки экранов настроек.
 pub fn bind(ui: &App, player: &Player) {
     let c = settings::load();
@@ -142,6 +178,7 @@ pub fn bind(ui: &App, player: &Player) {
     p.set_saving(c.power_saving);
     p.set_auto_check(c.check_updates);
     p.set_auto_wifi(c.update_on_wifi);
+    bind_release_alerts(ui, c.check_updates && c.release_alerts);
     p.set_allow_art(c.save_allow_art);
     p.set_allow_preload(c.save_allow_prefetch);
     p.set_allow_motion(c.save_allow_motion);
@@ -187,6 +224,9 @@ pub fn bind(ui: &App, player: &Player) {
         c.crossfade_len = p.get_fade_seconds().clamp(1, 10) as u32;
         let saving_changed = c.power_saving != p.get_saving();
         c.power_saving = p.get_saving();
+        if c.check_updates != p.get_auto_check() {
+            configure_release_alerts(&p, p.get_auto_check() && c.release_alerts);
+        }
         if (c.check_updates, c.update_on_wifi) != (p.get_auto_check(), p.get_auto_wifi()) {
             c.check_updates = p.get_auto_check();
             c.update_on_wifi = p.get_auto_wifi();

@@ -43,14 +43,33 @@ public final class MusicActivity extends NativeActivity {
     public void installReady() { UpdateProvider.installReady(this); }
 
     private static final int DOWNLOAD_NOTIFICATIONS = 14;
-    private static boolean askedForNotifications;
+    private static volatile boolean askedForNotifications;
+    private volatile boolean releaseNotices;
+
+    public void configureReleaseNotifications(boolean enabled) {
+        releaseNotices = enabled;
+        ReleaseJob.configure(getApplicationContext(), enabled);
+    }
+
+    public void notifyRelease(String version, int build) {
+        ReleaseJob.announce(getApplicationContext(), version, build);
+    }
+
+    public boolean releaseNotificationsAllowed() {
+        return ReleaseJob.allowed(this);
+    }
+
+    public boolean canRequestNotifications() {
+        return android.os.Build.VERSION.SDK_INT >= 33 && !askedForNotifications
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
 
     public void requestDownloadNotifications() {
         if (android.os.Build.VERSION.SDK_INT < 33) return;
         runOnUiThread(() -> {
             String permission = android.Manifest.permission.POST_NOTIFICATIONS;
-            if (askedForNotifications || !resumed || isFinishing() || isDestroyed()
-                    || checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+            if (!canRequestNotifications() || !resumed || isFinishing() || isDestroyed()) return;
             askedForNotifications = true;
             requestPermissions(new String[]{permission}, DOWNLOAD_NOTIFICATIONS);
         });
@@ -59,6 +78,8 @@ public final class MusicActivity extends NativeActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        // Пользователь мог изменить разрешение или канал в системных настройках.
+        if (releaseNotices) ReleaseJob.refresh(getApplicationContext());
         if (installAfterPermission) {
             installAfterPermission = false;
             installReady();
@@ -178,9 +199,12 @@ public final class MusicActivity extends NativeActivity {
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
         if (code == 2) rescan();
+        if (code == DOWNLOAD_NOTIFICATIONS && releaseNotices) {
+            ReleaseJob.refresh(getApplicationContext());
+        }
         if (code == DOWNLOAD_NOTIFICATIONS && (results.length == 0
                 || results[0] != android.content.pm.PackageManager.PERMISSION_GRANTED)) {
-            android.widget.Toast.makeText(this, "Уведомления выключены. Управлять очередью можно в настройках музыки",
+            android.widget.Toast.makeText(this, "Уведомления выключены. Разрешить их можно в настройках Android",
                     android.widget.Toast.LENGTH_LONG).show();
         }
     }
@@ -227,7 +251,12 @@ public final class MusicActivity extends NativeActivity {
     }
 
     private void accept(Intent intent) {
-        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        if (intent == null) return;
+        if (ReleaseJob.OPEN.equals(intent.getAction())) {
+            if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) route("updates");
+            return;
+        }
+        if (!Intent.ACTION_VIEW.equals(intent.getAction())) return;
         Uri uri = intent.getData();
         if (uri == null || !("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))) return;
         String target = MusicLinks.parse(uri.getEncodedAuthority(), uri.getEncodedPath());

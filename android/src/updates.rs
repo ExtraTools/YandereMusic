@@ -1,13 +1,18 @@
-//! Проверка выпусков происходит при открытии приложения, без отдельной службы.
+//! Проверка выпуска и подготовка установки в открытом клиенте.
+//! Фоновая задача Android только уведомляет, файлы и ссылки из Intent не принимаем.
 //! Установка всегда требует действия пользователя в системном окне Android.
 
 pub(crate) mod history;
+mod version;
+mod announcement;
 
 use crate::{sys, App, Prof};
-use slint::{ComponentHandle, SharedString};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use yamusic_core::config;
 use yamusic_core::diagnostics::event;
 use yamusic_core::update::{check_android, AndroidAsset, AndroidRelease, AppInfo};
 
@@ -20,6 +25,7 @@ struct State {
     paused: Option<u32>,
     prepared: u32,
     waiting_wifi: bool,
+    notice_pending: bool,
 }
 
 // Если другой выбранный файл не подошёл, оставляем кнопку установки для
@@ -33,13 +39,33 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::default();
 }
 
-pub fn bind(ui: &App, staged: bool) {
+const INSTALLED: &str = env!("ANDROID_VERSION_NAME");
+
+// Вызывается до первой автопроверки на потоке загрузки настроек.
+// Повторное создание Activity не должно ещё раз записывать версию.
+pub fn previous_version() -> &'static str {
+    static PREVIOUS: OnceLock<String> = OnceLock::new();
+    PREVIOUS.get_or_init(|| {
+        version::remember(&config::dir(), INSTALLED, || {
+            // Старые выпуски хранили только versionCode последней успешной проверки.
+            let cached = std::fs::read(config::cache_dir().join("release-v1.json")).ok();
+            let build = cached.as_deref()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+                .and_then(|record| record["installed"].as_u64());
+            history::previous(build)
+        })
+    })
+}
+
+pub fn bind(ui: &App, staged: bool, previous: &str) {
     let p = ui.global::<Prof>();
+    p.set_installed_glyphs(ModelRc::new(VecModel::from(version::glyphs(previous, INSTALLED))));
     p.on_check_update(|| check(true));
     p.on_download_update(|patch| download(patch, false));
     p.on_cancel_update(cancel);
     p.on_install_ready(sys::install_ready);
     p.on_pick_update(sys::pick_update);
+    announcement::bind(ui);
     if staged && sys::restore_update() {
         p.set_downloading(true);
         p.set_update_status("Проверяем сохранённое обновление…".into());
@@ -61,6 +87,25 @@ pub fn changed(enabled: bool, wifi: bool) {
     }
 }
 
+// При переходе из системного уведомления нужен ответ GitHub, даже если
+// в локальном кэше ещё предыдущий выпуск. Загрузку файла не прерываем.
+pub fn open_from_notice(ui: &App) {
+    let p = ui.global::<Prof>();
+    if p.get_checking_update() || p.get_downloading() {
+        STATE.with_borrow_mut(|s| s.notice_pending = true);
+    } else {
+        check(true);
+    }
+}
+
+fn refresh_pending() -> bool {
+    if STATE.with_borrow_mut(|s| std::mem::take(&mut s.notice_pending)) {
+        check(true);
+        return true;
+    }
+    false
+}
+
 pub fn resume() {
     if !crate::VISIBLE.load(Ordering::Acquire) {
         return;
@@ -69,6 +114,7 @@ pub fn resume() {
         return;
     };
     let p = ui.global::<Prof>();
+    announcement::refresh(&ui, false);
     if !p.get_auto_check() || p.get_checking_update() || p.get_downloading() {
         return;
     }
@@ -100,6 +146,7 @@ fn clear_release(p: &Prof<'_>) {
         s.waiting_wifi = false;
     });
     p.set_update_version("".into());
+    p.set_available_glyphs(ModelRc::default());
     p.set_update_notes("".into());
     p.set_apk_size("".into());
     p.set_patch_size("".into());
@@ -113,6 +160,7 @@ fn check(manual: bool) {
     if p.get_checking_update() || p.get_downloading() {
         return;
     }
+    if manual { announcement::refresh(&ui, true); }
     let check_id = STATE.with_borrow_mut(|state| {
         state.checked = Some(Instant::now());
         state.check_id += 1;
@@ -128,7 +176,7 @@ fn check(manual: bool) {
     std::thread::spawn(move || {
         let app = AppInfo {
             name: "YandereMusic",
-            version: env!("ANDROID_VERSION_NAME"),
+            version: INSTALLED,
             repository: env!("CARGO_PKG_REPOSITORY"),
         };
         let result = check_android(app, env!("ANDROID_VERSION_CODE").parse().unwrap(), manual);
@@ -138,6 +186,10 @@ fn check(manual: bool) {
             }
             let p = ui.global::<Prof>();
             p.set_checking_update(false);
+            if !manual && refresh_pending() {
+                return;
+            }
+            STATE.with_borrow_mut(|s| s.notice_pending = false);
             let prepared = STATE.with_borrow(|state| state.prepared);
             event("Обновления", match &result {
                 Ok(Some(_)) => "Есть новая версия",
@@ -152,7 +204,13 @@ fn check(manual: bool) {
                     p.set_update_ready(true);
                 }
                 Ok(Some(release)) => {
+                    if p.get_auto_check() && p.get_release_alerts() {
+                        sys::notify_release(&release.version, release.build);
+                    }
                     let patch = release.patch.is_some();
+                    p.set_available_glyphs(ModelRc::new(VecModel::from(
+                        version::glyphs(INSTALLED, &release.version),
+                    )));
                     p.set_update_version(release.version.as_str().into());
                     p.set_update_status(format!("Доступна версия {}", release.version).into());
                     p.set_update_notes(release.notes.as_str().into());
@@ -325,6 +383,9 @@ pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_reportUpdate
             }
             p.set_update_progress(percent.clamp(0, 100));
             p.set_update_status(status.into());
+            if !busy && refresh_pending() {
+                return;
+            }
             if code == 6 || (code == 2 && STATE.with_borrow(|s| s.checked.is_none())) {
                 resume();
             }

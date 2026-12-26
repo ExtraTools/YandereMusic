@@ -84,6 +84,9 @@ pub struct Config {
     pub audio_cache_mb: u32,
     pub cache_audio: bool,
     pub update_on_wifi: bool,
+    /// Предпочтение пользователя. Системное разрешение Android проверяется отдельно.
+    #[cfg_attr(not(any(target_os = "android", test)), serde(skip))]
+    pub release_alerts: bool,
     /// Локальный журнал Android. Не отправляется по сети.
     #[cfg_attr(not(any(target_os = "android", test)), serde(skip))]
     pub diagnostics: bool,
@@ -157,6 +160,7 @@ impl Default for Config {
             audio_cache_mb: 256,
             cache_audio: cfg!(target_os = "android"),
             update_on_wifi: false,
+            release_alerts: true,
             diagnostics: true,
             power_saving: false,
             save_allow_art: false,
@@ -462,6 +466,19 @@ fn bad_value_resets_only_itself() {
     assert_eq!(c.crossfade_secs, 6);
     assert_eq!(c.volume, Config::default().volume);
     assert_eq!(c.eq_gains, Config::default().eq_gains);
+}
+
+#[cfg(test)]
+#[test]
+fn release_alerts_migrate_and_preserve_explicit_opt_out() {
+    let mut c = Config::parse(r#"{"theme":"dark","update_on_wifi":true}"#).unwrap();
+    assert!(c.release_alerts);
+    c.release_alerts = false;
+    let saved = serde_json::to_string(&c).unwrap();
+    let loaded = Config::parse(&saved).unwrap();
+    assert!(!loaded.release_alerts);
+    assert!(loaded.update_on_wifi);
+    assert_eq!(loaded.theme, "dark");
 }
 
 #[cfg(test)]

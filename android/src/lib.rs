@@ -172,6 +172,9 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
             ui.set_system_motion(sys::animations_enabled());
             profile::apply_theme(&ui);
             sys::set_light_bars(ui.get_light_status(), ui.get_light_navigation());
+            if matches!(event, PollEvent::Main(MainEvent::Resume { .. })) && ui.get_logged_in() {
+                profile::refresh_release_alerts(&ui);
+            }
         }
     }
     match event {
@@ -263,11 +266,12 @@ fn run() -> Result<(), slint::PlatformError> {
         let api = cfg.token.as_deref().map(|token| Arc::new(Api::new(token)));
         let staged = sys::cache_base().join("updates").read_dir()
             .is_ok_and(|mut entries| entries.next().is_some());
+        let previous = updates::previous_version();
         session.post(move || {
             let Some(ui) = weak.upgrade() else { return };
             profile::bind(&ui, player);
             navigation::bind(&ui, &cfg.android_tabs);
-            updates::bind(&ui, staged);
+            updates::bind(&ui, staged, previous);
             download::bind(&ui);
             api::QUALITY.store(cfg.quality, Ordering::Relaxed);
             ui.global::<Now>().set_quality(quality_index(cfg.quality));
@@ -329,10 +333,21 @@ fn run() -> Result<(), slint::PlatformError> {
         }
         sync(&ui, player, &state, &wave, &queue);
         update_position(&ui, state.position, state.duration, state.sleep_timer.as_ref());
+        // Ссылка из уведомления может прийти ещё до bind или входа по коду.
+        // Забираем её только здесь, когда окно видно и обработчики уже подключены.
         let target = LINK_TARGET.lock().ok().and_then(|mut slot| slot.take());
         if let Some(target) = target {
             ui.invoke_reveal_link();
-            pages::open(&target);
+            if target == "updates" {
+                let p = ui.global::<Prof>();
+                p.set_save_dialog(false);
+                ui.invoke_refocus();
+                p.set_shortcut(true);
+                p.set_screen(5);
+                updates::open_from_notice(&ui);
+            } else {
+                pages::open(&target);
+            }
         }
         if state.playing || state.sleep_timer.is_some() {
             let weak = ui.as_weak();

@@ -8,4 +8,6 @@ YandereMusic — независимая модификация открытог�
 
 Шестерёнка в историческом логотипе — знак Rust Foundation, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Лицензии сторонних компонентов и сведения об изменениях Slint сохранены в [vendor](../vendor/README.md).
 
+Цифры на экране обновлений набраны [Oswald Bold](https://fonts.google.com/specimen/Oswald), © 2016 The Oswald Project Authors. [Лицензия SIL OFL 1.1](../android/ui/credits/Oswald-OFL.txt). Для отрисовки используется [атлас цифр](../android/ui/update-digits.png), подготовленный [скриптом](../tools/update-digits.py).
+
 [Вернуться к описанию приложения](../README.md)

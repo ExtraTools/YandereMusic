@@ -1,10 +1,10 @@
 import { Nav } from "navigation.slint";
-import { ReleaseNote, ReleaseRow, UpdateArt, UpdateChoice, UpdateIcon } from "update-art.slint";
+import { VersionGlyph, ReleaseNote, ReleaseRow, UpdateArt, UpdateChoice, UpdateIcon } from "update-art.slint";
 // Экраны профиля, настроек и сведения о приложении.
 
 import { Icons, Now, Sheet, Toggle, QualityOption, AudioQualityList, WaveGlow, T, IconButton } from "common.slint";
 
-export { ReleaseNote }
+export { ReleaseNote, VersionGlyph }
 
 export global Prof {
     // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления, 6 память, 7 панель, 8 журнал, 9 настройки обновлений, 10 расширенные.
@@ -70,12 +70,24 @@ export global Prof {
     callback check-update();
     in property <bool> checking-update;
     in property <[ReleaseNote]> history;
+    in property <[VersionGlyph]> installed-glyphs;
+    in property <[VersionGlyph]> available-glyphs;
     in property <string> update-status;
     in property <string> update-version;
     in property <bool> update-hint;
     in property <string> update-notes;
     in property <string> apk-size;
     in property <string> patch-size;
+    in property <string> notice-title;
+    in property <string> notice-body;
+    in property <string> notice-action;
+    in property <string> notice-kind;
+    in-out property <bool> notice-open;
+    in-out property <bool> notice-history;
+    changed notice-title => { if root.notice-title == "" { root.notice-open = false; } }
+    callback dismiss-notice();
+    in-out property <bool> release-alerts;
+    callback set-release-alerts(bool);
     in-out property <bool> auto-check;
     in-out property <bool> auto-wifi;
     in-out property <bool> full-update;
@@ -129,6 +141,7 @@ export global Prof {
 }
 
 component BackArrow inherits Rectangle {
+    in property <color> ink: T.fg;
     callback clicked();
     width: 48px;
     height: 48px;
@@ -142,7 +155,7 @@ component BackArrow inherits Rectangle {
         height: 24px;
         viewbox-width: 24;
         viewbox-height: 24;
-        stroke: T.fg;
+        stroke: root.ink;
         stroke-width: 2px;
         commands: "M20 12H4 M10 5l-7 7 7 7";
     }
@@ -1211,6 +1224,95 @@ component NavigationPage inherits Screen {
     }
 }
 
+// С сервера приходят только строки и один из заранее известных вариантов.
+export component NoticeBar inherits Rectangle {
+    in property <bool> immersive;
+    private property <color> tone: Prof.notice-kind == "important" ? #ff986d
+        : Prof.notice-kind == "info" ? #8adfff : #ffe700;
+    height: 46px; border-radius: 23px;
+    background: root.immersive ? #161119de : T.card;
+    Rectangle {
+        border-radius: parent.border-radius;
+        background: @linear-gradient(115deg, root.tone.with-alpha(0.13), root.tone.with-alpha(0) 58%);
+    }
+    Rectangle {
+        x: 0; width: max(0px, parent.width - 46px);
+        accessible-role: button;
+        accessible-label: "Объявление. " + Prof.notice-title;
+        accessible-action-default => { Prof.notice-open = true; }
+        Rectangle {
+            x: 8px; width: 30px; height: 30px; border-radius: 15px;
+            background: root.tone;
+            Path {
+                width: 18px; height: 18px;
+                viewbox-width: 24; viewbox-height: 24;
+                stroke: #141414; stroke-width: 2.2px;
+                stroke-line-cap: round; stroke-line-join: round;
+                commands: "M3 9H8L19 4V20L8 15H3Z M8 9V15L10 20H6L4 15 M22 10V14";
+            }
+        }
+        Text {
+            x: 48px; width: max(0px, parent.width - self.x);
+            text: Prof.notice-title; font-size: 15px; font-weight: 700;
+            color: root.immersive ? #fff : T.fg;
+            overflow: elide; vertical-alignment: center;
+        }
+        TouchArea { clicked => { Prof.notice-open = true; } }
+    }
+    Rectangle {
+        x: parent.width - self.width;
+        width: 46px; height: 46px; border-radius: 23px;
+        background: hide.pressed ? T.pressed : transparent;
+        accessible-role: button; accessible-label: "Скрыть объявление";
+        accessible-action-default => { Prof.dismiss-notice(); }
+        Path {
+            width: 17px; height: 17px; viewbox-width: 20; viewbox-height: 20;
+            stroke: root.immersive ? #fffd : T.secondary;
+            stroke-width: 2px; stroke-line-cap: round;
+            commands: "M4 4L16 16M4 16L16 4";
+        }
+        hide := TouchArea { clicked => { Prof.dismiss-notice(); } }
+    }
+}
+
+export component NoticeSheet inherits Sheet {
+    open <=> Prof.notice-open;
+    panel-height: content.preferred-height + 46px;
+    VerticalLayout {
+        // Отступ от ручки шторки.
+        y: 28px; height: content.preferred-height;
+        content := VerticalLayout {
+            padding-left: 22px; padding-right: 22px; spacing: 12px;
+            Text {
+                text: Prof.notice-kind == "important" ? "Важное" : Prof.notice-kind == "info" ? "Информация" : "Новости";
+                font-size: 15px; font-weight: 700; color: T.mark;
+            }
+            Text {
+                text: Prof.notice-title; font-family: T.display-font;
+                font-size: 24px; font-weight: 800; color: T.fg; wrap: word-wrap;
+            }
+            if Prof.notice-body != "": Text {
+                text: Prof.notice-body;
+                font-size: 16px; color: T.strong; wrap: word-wrap;
+            }
+            if Prof.notice-action != "": UpdateButton {
+                title: Prof.notice-action == "history" ? "К истории версий" : "Открыть обновления";
+                primary: true;
+                clicked => {
+                    Prof.notice-open = false;
+                    if Prof.screen != 5 { Prof.shortcut = true; }
+                    Prof.notice-history = Prof.notice-action == "history";
+                    Prof.screen = 5;
+                }
+            }
+            UpdateButton {
+                title: "Больше не показывать"; flat: true;
+                clicked => { Prof.notice-open = false; Prof.dismiss-notice(); }
+            }
+        }
+    }
+}
+
 component UpdatePage inherits Rectangle {
     in property <length> bottom;
     in property <bool> motion;
@@ -1225,6 +1327,20 @@ component UpdatePage inherits Rectangle {
         || (Prof.downloading && !root.fetching) || (Prof.update-ready && !root.newer));
     private property <length> page-width: min(root.width, 600px);
     private property <length> available-height: root.height - root.bottom - T.top - 56px;
+    private property <length> expanded: min(root.page-width * 0.665, clamp(root.available-height * 0.415, 160px, 268px));
+    private property <length> compact: 64px;
+    private property <float> collapse: clamp(-body.content-y / max(1px, root.expanded - root.compact), 0, 1);
+    private property <float> shrink: root.collapse * root.collapse * (3 - 2 * root.collapse);
+    // При входе с главной высота истории становится известна только после разметки.
+    Timer {
+        running: Prof.notice-history;
+        interval: 1ms;
+        triggered => {
+            body.content-y = min(0px, max(body.height - body.content-height,
+                root.compact - 56px - sections.y - history-title.y));
+            Prof.notice-history = false;
+        }
+    }
     // Запрос можно запустить, даже пролистав историю до конца.
     changed idle => { body.content-y = 0px; }
     changed show-status => { if root.show-status { body.content-y = 0px; } }
@@ -1241,25 +1357,9 @@ component UpdatePage inherits Rectangle {
             y: 0; width: parent.width;
             height: self.preferred-height;
             alignment: start; padding-bottom: 12px;
-            HorizontalLayout {
-                padding-left: T.dark ? 0px : T.gutter;
-                padding-right: self.padding-left;
-                hero := UpdateArt {
-                    height: clamp(root.available-height * 0.335, 108px, 223px);
-                    version: root.newer ? Prof.update-version : Prof.version;
-                    current: Prof.update-current && root.idle && !Prof.update-error && !Prof.update-ready && !root.choose;
-                    failed: Prof.update-error;
-                    status: Prof.checking-update ? "Проверяем обновления…"
-                        : root.fetching ? "Загрузка · " + Prof.update-progress + "%"
-                        : Prof.downloading ? "Проверяем файл…"
-                        : Prof.update-ready && root.newer ? "Можно установить"
-                        : root.newer ? "Доступно обновление"
-                        : self.current ? "Всё актуально" : "На устройстве";
-                    active: !root.idle;
-                    motion: root.motion && body.content-y + self.height > 0;
-                }
-            }
-            VerticalLayout {
+            // Место под шапкой неизменно. Прокрутка не меняет высоту списка.
+            Rectangle { height: root.expanded - 56px; }
+            sections := VerticalLayout {
                 padding-left: T.gutter; padding-right: T.gutter;
                 alignment: start;
                 if root.show-status: VerticalLayout {
@@ -1271,7 +1371,11 @@ component UpdatePage inherits Rectangle {
                         wrap: word-wrap;
                     }
                 }
-                Section { text: "История версий"; }
+                if Prof.notice-title != "": VerticalLayout {
+                    padding-top: 12px; padding-bottom: 2px;
+                    NoticeBar { }
+                }
+                history-title := Section { text: "История версий"; }
                 if root.newer: ReleaseRow {
                     version: Prof.update-version;
                     notes: Prof.update-notes;
@@ -1292,6 +1396,34 @@ component UpdatePage inherits Rectangle {
                 }
             }
         }
+    }
+
+    // Шапка находится над списком, а жесты получает расположенный под ней Flickable.
+    hero := UpdateArt {
+        x: 0; y: 0; width: root.width;
+        expanded: root.expanded; shrink: root.shrink;
+        height: T.top + root.expanded + (root.compact - root.expanded) * root.collapse;
+        glyphs: root.newer ? Prof.available-glyphs : Prof.installed-glyphs;
+        version: root.newer ? Prof.update-version : Prof.version;
+        current: Prof.update-current && root.idle && !Prof.update-error && !Prof.update-ready && !root.choose;
+        newer: root.newer;
+        failed: Prof.update-error;
+        status: Prof.checking-update ? "Проверяем обновления…"
+            : root.fetching ? "Загрузка · " + Prof.update-progress + "%"
+            : Prof.downloading ? "Проверяем файл…"
+            : Prof.update-ready && root.newer ? "Можно установить"
+            : root.newer ? "Доступно обновление"
+            : self.current ? "Всё актуально" : "На устройстве";
+        checking: Prof.checking-update;
+        motion: root.motion;
+    }
+    Rectangle {
+        x: body.x; y: hero.y + hero.height; width: body.width;
+        height: 18px; background: @linear-gradient(180deg, T.bg, T.bg.with-alpha(0));
+    }
+    Rectangle {
+        y: 0; height: T.top + 14px;
+        background: @linear-gradient(180deg, #000000bf 0%, #00000000 100%);
     }
 
     // Действие остаётся под большим пальцем, даже если описание не влезает на экран.
@@ -1368,13 +1500,13 @@ component UpdatePage inherits Rectangle {
             }
         }
     }
-    BackArrow { x: 4px; y: T.top + 4px; clicked => { Prof.back(); } }
+    BackArrow { ink: #fff; x: 4px; y: T.top + 4px; clicked => { Prof.back(); } }
     Text {
-        x: root.refresh ? clamp(parent.width - 270px, 56px, 100px) : 56px;
-        y: T.top; height: 56px; width: parent.width - self.x - (root.refresh ? 100px : 56px);
-        text: "Обновления"; color: T.fg;
+        x: root.refresh ? clamp(parent.width - 268px, 56px, 100px) : 56px;
+        y: T.top - root.shrink * 9px; height: 56px; width: parent.width - self.x - (root.refresh ? 100px : 56px);
+        text: "Обновления"; color: #fff;
         font-family: T.display-font;
-        font-weight: 800; font-size: min(22px, parent.width / 16);
+        font-weight: 800; font-size: min(22px, parent.width / 16) - root.shrink * 2px;
         horizontal-alignment: center; vertical-alignment: center;
         overflow: elide;
     }
@@ -1400,10 +1532,17 @@ component UpdateSettings inherits Screen {
         Group {
             SetRow {
                 title: "Искать новые версии";
-                text: "При входе раз в 6 часов";
+                text: "При входе проверять версии и объявления";
                 kind: 1;
                 on: Prof.auto-check;
                 clicked => { Prof.auto-check = !Prof.auto-check; Prof.changed(); }
+            }
+            if Prof.auto-check: SetRow {
+                title: "Уведомления о выпусках";
+                text: "Проверять в фоне и сообщать о новой версии";
+                kind: 1; divider: true;
+                on: Prof.auto-check && Prof.release-alerts;
+                clicked => { Prof.set-release-alerts(!Prof.release-alerts); }
             }
             if Prof.auto-check: SetRow {
                 title: "Загружать по Wi-Fi";

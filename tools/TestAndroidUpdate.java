@@ -39,6 +39,8 @@ public final class TestAndroidUpdate extends Instrumentation {
     @Override public void onStart() {
         Bundle report = new Bundle();
         try {
+            TestReleaseInfo.main(new String[0]);
+            report.putString("metadata", "ok");
             Context context = getTargetContext();
             File valid = extract(context, "next.apk");
             String hash = UpdateDownload.digest(valid);
