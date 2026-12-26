@@ -104,6 +104,8 @@ pub struct Shared {
     /// Пауза по воле слушателя, а не ожидание следующего трека.
     pub paused: bool,
     pub likes_revision: i32,
+    /// Доступно только после начальной загрузки списка, а не из фрагментов волны.
+    pub likes_count: Option<usize>,
     /// Текущий трек в «Не нравится».
     pub disliked: bool,
     pub loading: bool,

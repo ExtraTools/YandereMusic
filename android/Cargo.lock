@@ -409,6 +409,7 @@ dependencies = [
  "iana-time-zone",
  "js-sys",
  "num-traits",
+ "serde",
  "wasm-bindgen",
  "windows-link 0.2.1",
 ]
@@ -4819,7 +4820,7 @@ dependencies = [
 
 [[package]]
 name = "yanderemusic-android"
-version = "1.8.3"
+version = "1.9.0"
 dependencies = [
  "chrono",
  "glow",
@@ -4827,6 +4828,7 @@ dependencies = [
  "jni 0.22.5",
  "miniz_oxide 0.9.1",
  "reqwest",
+ "serde",
  "serde_json",
  "slint",
  "slint-build",

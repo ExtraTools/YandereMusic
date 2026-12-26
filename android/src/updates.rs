@@ -142,7 +142,7 @@ fn check(manual: bool) {
             event("Обновления", match &result {
                 Ok(Some(_)) => "Есть новая версия",
                 Ok(None) => "Последняя версия",
-                Err(_) => "Ошибка проверки",
+                Err(error) => error.label(),
             });
             p.set_update_error(result.is_err());
             match result {
@@ -202,11 +202,7 @@ fn check(manual: bool) {
                     // ссылкам. Проверенный файл можно установить и без GitHub.
                     clear_release(&p);
                     p.set_update_ready(prepared > 0);
-                    p.set_update_status(if error.starts_with("GitHub ограничил запросы") {
-                        error.into()
-                    } else {
-                        "Не удалось проверить обновления. Повтори позже".into()
-                    });
+                    p.set_update_status(error.message().into());
                 }
             }
         });

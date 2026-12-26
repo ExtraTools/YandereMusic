@@ -7,7 +7,7 @@ import { Icons, Now, Sheet, Toggle, QualityOption, AudioQualityList, WaveGlow, T
 export { ReleaseNote }
 
 export global Prof {
-    // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления, 6 память, 7 панель, 8 журнал, 9 настройки обновлений.
+    // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления, 6 память, 7 панель, 8 журнал, 9 настройки обновлений, 10 расширенные.
     in-out property <int> screen;
     // После перехода по ярлыку возвращаемся сразу в профиль.
     in-out property <bool> shortcut;
@@ -22,6 +22,7 @@ export global Prof {
     in-out property <bool> less-ai;
     in-out property <bool> to-end;
     in-out property <bool> wave-motion;
+    in-out property <bool> transitions: true;
     in-out property <bool> crossfade;
     in-out property <bool> auto-save;
     in-out property <bool> save-dialog;
@@ -35,6 +36,7 @@ export global Prof {
     in property <string> local-status;
     in property <string> queue-status;
     in property <bool> queue-active;
+    in property <bool> queue-paused;
     callback find-music();
     in-out property <int> cache-mb;
     in-out property <int> music-mb;
@@ -79,6 +81,7 @@ export global Prof {
     in property <bool> downloading;
     callback download-update(bool);
     callback cancel-download();
+    callback pause-download(bool);
     in-out property <bool> saving;
     in-out property <bool> allow-art;
     in-out property <bool> allow-preload;
@@ -645,7 +648,7 @@ component SettingsPage inherits Screen {
                 JumpLink { title: "Оформление"; jump => { root.jump(appearance.y); } }
                 JumpLink { title: "Загрузки"; jump => { root.jump(storage.y); } }
                 JumpLink { title: "Обновления"; jump => { root.jump(app-info.y); } }
-                JumpLink { title: "Батарея"; jump => { root.jump(battery.y); } }
+                JumpLink { title: "Расширенные"; jump => { Prof.screen = 10; } }
                 JumpLink { title: "Рекомендации"; jump => { root.jump(collection.y); } }
             }
         }
@@ -716,45 +719,26 @@ component SettingsPage inherits Screen {
             }
             if Prof.queue-status != "": SetRow {
                 icons: root.icons;
-                title: Prof.queue-active ? "Остановить скачивание" : "Последняя загрузка";
+                title: !Prof.queue-active ? "Последняя загрузка"
+                    : Prof.queue-paused ? "Продолжить скачивание" : "Приостановить скачивание";
                 kind: Prof.queue-active ? 0 : 4;
                 text: Prof.queue-status;
-                clicked => { if Prof.queue-active { Prof.cancel-download(); } }
+                clicked => { if Prof.queue-active { Prof.pause-download(!Prof.queue-paused); } }
+            }
+            if Prof.queue-active: SetRow {
+                icons: root.icons;
+                title: "Отменить скачивание";
+                text: "Готовые файлы останутся на устройстве";
+                clicked => { Prof.cancel-download(); }
             }
         }
-        battery := Section { text: "Батарея и сеть"; }
+        Section { text: "Расширенные"; }
         Group {
             SetRow {
                 icons: root.icons;
-                title: "Режим экономии";
-                text: "Ограничивает обложки, предзагрузку и анимацию";
-                kind: 1;
-                on: Prof.saving;
-                clicked => { Prof.saving = !Prof.saving; Prof.changed(); }
-            }
-            if Prof.saving: SetRow {
-                icons: root.icons;
-                title: "Разрешить обложки";
-                text: "В приложении, шторке и на экране блокировки";
-                kind: 1;
-                on: Prof.allow-art;
-                clicked => { Prof.allow-art = !Prof.allow-art; Prof.changed(); }
-            }
-            if Prof.saving: SetRow {
-                icons: root.icons;
-                title: "Разрешить предзагрузку";
-                text: "Заранее загружать следующий трек";
-                kind: 1;
-                on: Prof.allow-preload;
-                clicked => { Prof.allow-preload = !Prof.allow-preload; Prof.changed(); }
-            }
-            if Prof.saving: SetRow {
-                icons: root.icons;
-                title: "Разрешить анимацию";
-                text: "С учётом системных настроек Android";
-                kind: 1;
-                on: Prof.allow-motion;
-                clicked => { Prof.allow-motion = !Prof.allow-motion; Prof.changed(); }
+                title: "Батарея и анимация";
+                text: Prof.saving ? "Включён режим экономии" : "Экономия заряда и переходы между экранами";
+                clicked => { Prof.screen = 10; }
             }
         }
         collection := Section { text: "Коллекция и рекомендации"; }
@@ -812,17 +796,6 @@ component SettingsPage inherits Screen {
                 title: "Нижняя панель";
                 text: "Разделы и быстрый доступ к лайкам";
                 clicked => { Prof.screen = 7; }
-            }
-            SetRow {
-                icons: root.icons;
-                title: "Движение волны";
-                text: T.amoled ? "В теме AMOLED фон неподвижен" : "Анимированный фон расходует больше заряда";
-                kind: T.amoled ? 4 : 1;
-                on: Prof.wave-motion;
-                clicked => {
-                    Prof.wave-motion = !Prof.wave-motion;
-                    Prof.changed();
-                }
             }
         }
         app-info := Section { text: "Приложение и помощь"; }
@@ -912,6 +885,79 @@ component StorageMeter inherits Rectangle {
             animate width { duration: T.settle; easing: ease-out; }
             border-radius: 4px;
             background: T.mark;
+        }
+    }
+}
+
+component AdvancedPage inherits Screen {
+    in property <Icons> icons;
+    title: "Расширенные";
+    back => { Prof.back(); }
+    content-height: col.preferred-height;
+    col := VerticalLayout {
+        alignment: start;
+        padding-left: T.gutter;
+        padding-right: T.gutter;
+        padding-bottom: T.gutter;
+        Section { text: "Движение"; }
+        Group {
+            SetRow {
+                icons: root.icons;
+                title: "Переходы между экранами";
+                text: Prof.saving && !Prof.allow-motion ? "Приостановлены режимом экономии"
+                    : !T.motion ? "Анимация отключена в системе" : "При смене вкладки, открытии страницы и возврате";
+                kind: 1;
+                on: Prof.transitions;
+                clicked => { Prof.transitions = !Prof.transitions; Prof.changed(); }
+            }
+            SetRow {
+                icons: root.icons;
+                title: "Движение волны";
+                text: T.amoled ? "В теме AMOLED фон неподвижен"
+                    : Prof.saving && !Prof.allow-motion ? "Приостановлено режимом экономии"
+                    : !T.motion ? "Анимация отключена в системе" : "Анимированный фон расходует больше заряда";
+                kind: T.amoled ? 4 : 1;
+                on: Prof.wave-motion;
+                clicked => {
+                    Prof.wave-motion = !Prof.wave-motion;
+                    Prof.changed();
+                }
+            }
+        }
+        Section { text: "Батарея и сеть"; }
+        Group {
+            SetRow {
+                icons: root.icons;
+                title: "Режим экономии";
+                text: "Ограничивает обложки, предзагрузку и анимацию";
+                kind: 1;
+                on: Prof.saving;
+                clicked => { Prof.saving = !Prof.saving; Prof.changed(); }
+            }
+            if Prof.saving: SetRow {
+                icons: root.icons;
+                title: "Разрешить обложки";
+                text: "В приложении, шторке и на экране блокировки";
+                kind: 1;
+                on: Prof.allow-art;
+                clicked => { Prof.allow-art = !Prof.allow-art; Prof.changed(); }
+            }
+            if Prof.saving: SetRow {
+                icons: root.icons;
+                title: "Разрешить предзагрузку";
+                text: "Заранее загружать следующий трек";
+                kind: 1;
+                on: Prof.allow-preload;
+                clicked => { Prof.allow-preload = !Prof.allow-preload; Prof.changed(); }
+            }
+            if Prof.saving: SetRow {
+                icons: root.icons;
+                title: "Разрешить анимацию";
+                text: "С учётом системных настроек Android";
+                kind: 1;
+                on: Prof.allow-motion;
+                clicked => { Prof.allow-motion = !Prof.allow-motion; Prof.changed(); }
+            }
         }
     }
 }
@@ -1498,7 +1544,13 @@ export component ProfileScreens inherits Rectangle {
         icons: root.icons;
         bottom: root.bottom;
     }
-    if Prof.screen == 2: SettingsPage {
+    // Возврат из вложенной страницы сохраняет уже измеренную высоту и позицию.
+    if Prof.screen >= 2 && !Prof.shortcut: SettingsPage {
+        visible: Prof.screen == 2;
+        icons: root.icons;
+        bottom: root.bottom;
+    }
+    if Prof.screen == 10: AdvancedPage {
         icons: root.icons;
         bottom: root.bottom;
     }

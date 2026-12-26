@@ -184,8 +184,8 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
                 if let Some(p) = PLAYER.get() { p.send(Cmd::Visible(true)); }
                 updates::resume();
                 // При возврате из файлового менеджера музыка могла измениться.
-                if ui_weak().and_then(|weak| weak.upgrade()).is_some_and(|ui| ui.get_logged_in()) {
-                    download::refresh_on_return();
+                if let Some(ui) = ui_weak().and_then(|weak| weak.upgrade()).filter(|ui| ui.get_logged_in()) {
+                    download::refresh_on_return(&ui);
                 }
             }
             request_refresh();
@@ -207,10 +207,8 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
         }
         _ => {}
     }
-    if let PollEvent::Main(MainEvent::Stop | MainEvent::LowMemory) = event {
-        pages::trim();
-    }
     if let PollEvent::Main(MainEvent::LowMemory) = event {
+        pages::trim();
         diagnostics::event("Память", "Система запросила очистку");
         IMAGES.with(|i| i.clear());
         // Полную очистку аллокатора запрашиваем только при нехватке памяти.
@@ -261,6 +259,8 @@ fn run() -> Result<(), slint::PlatformError> {
         let cfg = settings::load();
         diagnostics::init(cfg.diagnostics);
         diagnostics::event("Запуск", concat!("Музыка ", env!("ANDROID_VERSION_NAME"), " · сборка ", env!("ANDROID_VERSION_CODE")));
+        // Первый запуск HTTP и TLS не должен блокировать касания в Slint.
+        let api = cfg.token.as_deref().map(|token| Arc::new(Api::new(token)));
         let staged = sys::cache_base().join("updates").read_dir()
             .is_ok_and(|mut entries| entries.next().is_some());
         session.post(move || {
@@ -271,12 +271,12 @@ fn run() -> Result<(), slint::PlatformError> {
             download::bind(&ui);
             api::QUALITY.store(cfg.quality, Ordering::Relaxed);
             ui.global::<Now>().set_quality(quality_index(cfg.quality));
-            if let Some(token) = cfg.token {
+            if let (Some(token), Some(api)) = (cfg.token, api) {
                 let state = player.state();
                 if state.status == Status::LoggedOut {
-                    player.send(Cmd::Login(token.clone()));
+                    player.send(Cmd::Login(token));
                 }
-                logged_in(&ui, &token, player);
+                logged_in(&ui, api, player);
                 if let Some(navigation) = navigation {
                     let link = LINK_TARGET.lock().map_or(true, |pending| pending.is_some());
                     navigation.restore(&ui, &state, link);
@@ -354,8 +354,7 @@ fn run() -> Result<(), slint::PlatformError> {
     ui.run()
 }
 
-fn logged_in(ui: &App, token: &str, player: &Player) {
-    let api = Arc::new(Api::new(token));
+fn logged_in(ui: &App, api: Arc<Api>, player: &Player) {
     let images = IMAGES.with(|i| i.clone());
     home::start(ui, api.clone(), images.clone());
     download::login(api.clone(), player.clone());
@@ -378,6 +377,8 @@ fn logged_in(ui: &App, token: &str, player: &Player) {
 }
 
 fn logout(ui: &App, player: &Player) {
+    Session::next();
+    pages::forget_library();
     download::logout(ui);
     settings::clear_audio(false);
     PLUS_WARNED.store(false, Ordering::Relaxed);
@@ -622,6 +623,9 @@ fn timer_text(sec: f32) -> String {
 /// Состояние плеера → свойства окна и сцена волны.
 fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wave>>, queue: &RefCell<Arc<[Track]>>) {
     now::set_uid(&s.uid);
+    if ui.global::<Prof>().get_login().as_str() != s.login {
+        ui.global::<Prof>().set_login(s.login.as_str().into());
+    }
     now::track_changed(s.track.as_ref());
     pages::source_changed(s);
     let now = ui.global::<Now>();
@@ -730,6 +734,7 @@ fn start_login(ui: &App, player: Player) {
                 auth::Poll::Pending => continue,
                 auth::Poll::Failed(e) => return set(String::new(), e),
                 auth::Poll::Done(token) => {
+                    let api = Arc::new(Api::new(&token.access));
                     session.post(move || {
                         let Some(ui) = weak.upgrade() else { return };
                         let mut c = settings::load();
@@ -740,8 +745,8 @@ fn start_login(ui: &App, player: Player) {
                         c.refresh_token = token.refresh;
                         c.token_expires = token.expires_in.map(|s| config::now_secs().saturating_add(s));
                         settings::save(c);
-                        player.send(Cmd::Login(token.access.clone()));
-                        logged_in(&ui, &token.access, &player);
+                        player.send(Cmd::Login(token.access));
+                        logged_in(&ui, api, &player);
                         ui.invoke_refresh();
                     });
                     return;
@@ -982,47 +987,70 @@ fn install_wave(ui: &App, fragment: Arc<OnceLock<String>>, wave: Rc<RefCell<Opti
         }
     });
     let weak = ui.as_weak();
-    let mut loaded = false;
+    // Сначала показываем элементы управления. Компиляция шейдера нужна,
+    // только когда фон действительно виден. Для восстановленной страницы
+    // она откладывается до первого перехода на волну.
+    let mut loaded = None;
+    let mut first_frame = true;
+    let mut cold_start = true;
     let res = ui.window().set_rendering_notifier(move |state, api| {
-        if matches!(state, slint::RenderingState::RenderingSetup)
-            || (matches!(state, slint::RenderingState::BeforeRendering) && !loaded && fragment.get().is_some()) {
-            loaded = fragment.get().is_some();
-            let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
-                log("волна: рендерер не на OpenGL");
-                return;
-            };
-            // SAFETY: Slint вызывает колбэк с текущим контекстом GL своего окна.
-            let gl = unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) };
-            match unsafe { wave_gl::Wave::new(gl, fragment.get().map(String::as_str)) } {
-                Ok(w) => *wave.borrow_mut() = Some(w),
-                Err(e) => log(format!("волна: {e}")),
-            }
-            if let Some(ui) = weak.upgrade() {
-                ui.set_wave_ready(wave.borrow().is_some());
-            }
-        }
         match state {
-        slint::RenderingState::BeforeRendering => {
-            let Some(ui) = weak.upgrade() else { return };
-            if !VISIBLE.load(Ordering::Acquire) || !ui.get_wave_visible() { return; }
-            if let Some(w) = wave.borrow_mut().as_mut() {
-                let size = ui.window().size();
-                let shift = (ui.get_wave_shift() * ui.window().scale_factor()).round() as i32;
-                let motion = if ui.get_wave_moving() { wave_gl::Motion::Moving } else { wave_gl::Motion::Still };
-                if !ui.get_wave_transitions() { w.finish_transitions(); }
-                unsafe { w.draw(size.width, size.height, shift, motion) };
-                if w.animating() {
+            slint::RenderingState::BeforeRendering => {
+                let Some(ui) = weak.upgrade() else { return };
+                if first_frame || !VISIBLE.load(Ordering::Acquire) || !ui.get_wave_visible() { return; }
+                let source = fragment.get().map(String::as_str);
+                if loaded != Some(source.is_some()) {
+                    // После ошибки повторяем попытку только при смене шейдера
+                    // или пересоздании поверхности.
+                    loaded = Some(source.is_some());
+                    let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
+                        log("волна: рендерер не на OpenGL");
+                        return;
+                    };
+                    // SAFETY: Slint вызывает колбэк с текущим контекстом GL своего окна.
+                    let gl = unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) };
+                    match unsafe { wave_gl::Wave::new(gl, source) } {
+                        Ok(mut w) => {
+                            let mood = PLAYER.get().and_then(|p| p.state().track.and_then(|t| t.mood));
+                            w.set_mood(mood);
+                            *wave.borrow_mut() = Some(w);
+                        }
+                        Err(e) => log(format!("волна: {e}")),
+                    }
+                    ui.set_wave_ready(wave.borrow().is_some());
+                }
+                if let Some(w) = wave.borrow_mut().as_mut() {
+                    let size = ui.window().size();
+                    let shift = (ui.get_wave_shift() * ui.window().scale_factor()).round() as i32;
+                    let motion = if ui.get_wave_moving() { wave_gl::Motion::Moving } else { wave_gl::Motion::Still };
+                    if !ui.get_wave_transitions() { w.finish_transitions(); }
+                    unsafe { w.draw(size.width, size.height, shift, motion) };
+                    if w.animating() {
+                        ui.window().request_redraw();
+                    }
+                }
+            }
+            slint::RenderingState::AfterRendering if first_frame => {
+                first_frame = false;
+                if cold_start {
+                    cold_start = false;
+                    sys::first_frame();
+                }
+                if let Some(ui) = weak.upgrade().filter(|ui| ui.get_wave_visible()) {
                     ui.window().request_redraw();
                 }
             }
-        }
-        slint::RenderingState::RenderingTeardown => {
-            if let Some(ui) = weak.upgrade() {
-                ui.set_wave_ready(false);
+            slint::RenderingState::RenderingTeardown => {
+                // Возврат из фона тоже создаёт новую поверхность. Сначала
+                // возвращаем управление, затем готовим фон для нового GL.
+                first_frame = true;
+                loaded = None;
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_wave_ready(false);
+                }
+                *wave.borrow_mut() = None;
             }
-            *wave.borrow_mut() = None;
-        }
-        _ => {}
+            _ => {}
         }
     });
     if let Err(e) = res {

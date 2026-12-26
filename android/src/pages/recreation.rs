@@ -99,6 +99,9 @@ impl Navigation {
             pages.set_query(self.query.as_str().into());
             for page in self.stack {
                 s.serial += 1;
+                if let Some(slot) = s.library.get_mut(&page.key) {
+                    slot.data.clone_from(&page.data);
+                }
                 s.stack.push(Entry {
                     id: s.serial,
                     key: page.key,
@@ -118,11 +121,13 @@ impl Navigation {
             profile.set_shortcut(self.shortcut);
             profile.set_screen(self.profile);
             // Ответы старой сессии отбрасываются. Возобновляем только прерванные запросы.
-            for page in s.stack.iter().filter(|page| needs_request(page)) {
-                if page.key == Key::Search && !self.query.trim().is_empty() {
-                    super::fetch_search(s.api.clone(), page.id, self.query.trim().to_owned());
+            let pending: Vec<_> = s.stack.iter().filter(|page| needs_request(page))
+                .map(|page| (page.id, page.key.clone())).collect();
+            for (id, key) in pending {
+                if key == Key::Search && !self.query.trim().is_empty() {
+                    super::fetch_search(s.api.clone(), id, self.query.trim().to_owned());
                 } else {
-                    s.fetch_page(page.id, page.key.clone());
+                    s.fetch_page(id, key);
                 }
             }
         });

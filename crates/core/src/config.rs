@@ -75,6 +75,8 @@ pub struct Config {
     pub add_to_end: bool,
     /// Пятно «Моей волны» движется. Выключено: анимация всё время тратит процессор.
     pub wave_motion: bool,
+    /// Короткие переходы навигации. Учитывают системный запрет анимаций и экономию.
+    pub android_transitions: bool,
     /// Кнопки навигации Android в порядке добавления. Идентификаторы не зависят от позиции.
     pub android_tabs: Vec<u8>,
     pub cover_cache_mb: u32,
@@ -149,6 +151,7 @@ impl Default for Config {
             allow_explicit: true,
             add_to_end: false,
             wave_motion: false,
+            android_transitions: true,
             android_tabs: vec![0, 1, 2, 3],
             cover_cache_mb: 128,
             audio_cache_mb: 256,

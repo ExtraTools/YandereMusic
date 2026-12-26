@@ -302,6 +302,26 @@ pub struct Api {
 
 impl Api {
     pub fn new(token: &str) -> Self {
+        // Клиенты не хранят авторизацию и cookie. Заголовок с токеном
+        // создаётся для конкретного запроса. Движок, страницы и новая
+        // Activity могут использовать одни пулы соединений в этом процессе.
+        #[cfg(target_os = "android")]
+        let (http, stream_http) = {
+            static POOLS: OnceLock<(Client, Client)> = OnceLock::new();
+            POOLS.get_or_init(Self::clients).clone()
+        };
+        #[cfg(not(target_os = "android"))]
+        let (http, stream_http) = Self::clients();
+        Api {
+            http,
+            stream_http,
+            token: token.trim().to_string(),
+            #[cfg(test)]
+            test_base: None,
+        }
+    }
+
+    fn clients() -> (Client, Client) {
         let http = crate::http_builder()
             .timeout(Duration::from_secs(120))
             .connect_timeout(Duration::from_secs(10))
@@ -315,13 +335,7 @@ impl Api {
             .user_agent("Yandex-Music-API")
             .build()
             .expect("stream http client");
-        Api {
-            http,
-            stream_http,
-            token: token.trim().to_string(),
-            #[cfg(test)]
-            test_base: None,
-        }
+        (http, stream_http)
     }
 
     #[cfg(test)]
@@ -409,10 +423,18 @@ impl Api {
     /// На телефоне блоки как у мобильного клиента: сервер собирает страницы по его версии.
     #[cfg(target_os = "android")]
     pub fn get_raw(&self, path: &str) -> Res<Value> {
-        let rb = self
-            .req_as(Method::GET, path, ANDROID_APP_CLIENT)
-            .header("X-Yandex-Music-Device", mobile_device_header());
-        self.send_raw(rb)
+        self.send_raw(self.mobile_get(path))
+    }
+
+    #[cfg(target_os = "android")]
+    fn mobile_get(&self, path: &str) -> RequestBuilder {
+        self.req_as(Method::GET, path, ANDROID_APP_CLIENT)
+            .header("X-Yandex-Music-Device", mobile_device_header())
+    }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn collection_get(&self, path: &str) -> Res<Value> {
+        self.send_raw(self.mobile_get(path).timeout(Duration::from_secs(10)))
     }
 
     pub fn post_raw(&self, path: &str, body: &Value) -> Res<Value> {
@@ -430,7 +452,7 @@ impl Api {
 
     /// Настройки аккаунта: `aiContentReductionEnabled` и прочее.
     pub fn account_settings(&self) -> Res<Value> {
-        self.get("/account/settings", &[])
+        self.send(self.req(Method::GET, "/account/settings").timeout(Duration::from_secs(12)))
     }
 
     pub fn set_account_setting(&self, key: &str, value: &str) -> Res<()> {
@@ -450,7 +472,7 @@ impl Api {
 
     /// Имя для показа и ссылка на аватар 100×100.
     pub fn about(&self) -> Res<(String, Option<String>)> {
-        let v = self.get("/account/about", &[])?;
+        let v = self.send(self.req(Method::GET, "/account/about").timeout(Duration::from_secs(12)))?;
         let name = s(v.get("publicName")).filter(|n| !n.is_empty()).unwrap_or_else(|| str_of(&v, "login"));
         let avatar = s(v.get("avatarId")).map(|id| format!("https://avatars.yandex.net/get-yapic/{id}/islands-retina-50"));
         Ok((name, avatar))

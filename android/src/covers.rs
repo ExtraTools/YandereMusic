@@ -10,6 +10,7 @@ use yamusic_core::data::images::{Ask, Loader};
 const BUDGET: usize = 16 << 20;
 
 enum Owner {
+    Portrait,
     Row(Weak<dyn Model<Data = crate::PRow>>),
     Card(Weak<dyn Model<Data = crate::PCard>>),
 }
@@ -24,7 +25,7 @@ impl Waiter {
         match &self.owner {
             Some(Owner::Row(row)) => row.strong_count() > 0,
             Some(Owner::Card(card)) => card.strong_count() > 0,
-            None => true,
+            Some(Owner::Portrait) | None => true,
         }
     }
 }
@@ -60,7 +61,12 @@ impl Images {
         static LOADER: std::sync::OnceLock<Loader> = std::sync::OnceLock::new();
         let loader = LOADER.get_or_init(|| Loader::new(|key, img| {
             // Копируем пиксели на рабочем потоке. На кадр остаётся только обёртка Image.
-            let img = img.map(|img| SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&img.pixels, img.width, img.height));
+            let img = img.map(|mut img| {
+                if key.ends_with(":portrait") {
+                    fade_bottom(&mut img.pixels, img.width as usize, img.height as usize);
+                }
+                SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&img.pixels, img.width, img.height)
+            });
             let _ = slint::invoke_from_event_loop(move || {
                 CURRENT.with(|c| {
                     if let Some(images) = c.borrow().as_ref() {
@@ -84,12 +90,28 @@ impl Images {
         self.request(url, px, Ask::Page, None, f)
     }
 
+    pub fn get_portrait(&self, url: &str, px: u32, f: impl FnOnce(&Image) + 'static) {
+        self.request(url, px, Ask::Never, Some(Owner::Portrait), f)
+    }
+
     pub fn get_for_row(&self, url: &str, px: u32, owner: Weak<dyn Model<Data = crate::PRow>>, f: impl FnOnce(&Image) + 'static) {
         self.request(url, px, Ask::Shown, Some(Owner::Row(owner)), f)
     }
 
     pub fn get_for_card(&self, url: &str, px: u32, owner: Weak<dyn Model<Data = crate::PCard>>, f: impl FnOnce(&Image) + 'static) {
         self.request(url, px, Ask::Shown, Some(Owner::Card(owner)), f)
+    }
+
+    /// Общая обложка для строки и мини-плеера. На промахе не создаём
+    /// дополнительный сетевой запрос.
+    pub fn cached(&self, url: &str, px: u32) -> Option<Image> {
+        if !yamusic_core::data::images::artwork() { return None; }
+        let mut inner = self.inner.borrow_mut();
+        inner.tick += 1;
+        let tick = inner.tick;
+        let e = inner.cache.get_mut(&format!("{url}#{px}"))?;
+        e.tick = tick;
+        Some(e.image.clone())
     }
 
     pub fn prune_rows(&self) {
@@ -106,7 +128,11 @@ impl Images {
         if url.trim_start_matches("https://").is_empty() {
             return;
         }
-        let key = format!("{url}#{px}");
+        let key = if matches!(owner, Some(Owner::Portrait)) {
+            format!("{url}#{px}:portrait")
+        } else {
+            format!("{url}#{px}")
+        };
         let mut inner = self.inner.borrow_mut();
         inner.tick += 1;
         let tick = inner.tick;
@@ -177,4 +203,27 @@ impl Images {
             if w.alive() { (w.deliver)(&image); }
         }
     }
+}
+
+/// Портрет плавно исчезает у плашки трека. Меняем альфа-канал ещё до
+/// передачи пикселей в Slint, не копируем большой буфер на каждом показе.
+fn fade_bottom(pixels: &mut [u8], w: usize, h: usize) {
+    for y in h * 6 / 10..h {
+        let k = ((0.92 - y as f32 / h as f32) / 0.32).clamp(0.0, 1.0);
+        let k = k * k * (3.0 - 2.0 * k);
+        for alpha in pixels[y * w * 4..(y + 1) * w * 4].iter_mut().skip(3).step_by(4) {
+            *alpha = (f32::from(*alpha) * k) as u8;
+        }
+    }
+}
+
+#[test]
+fn portrait_fade_only_changes_alpha_below_the_face() {
+    let mut image = [18, 19, 20, 200].repeat(20);
+    fade_bottom(&mut image, 2, 10);
+    for (i, px) in image.as_chunks::<4>().0.iter().enumerate() {
+        assert_eq!(&px[..3], &[18, 19, 20]);
+        if i < 12 { assert_eq!(px[3], 200); }
+    }
+    assert!(image[19 * 4 + 3] < 5);
 }

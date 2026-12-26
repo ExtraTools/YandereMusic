@@ -14,7 +14,9 @@ pub(super) struct ReactionWrite {
 
 impl Engine {
     pub(super) fn likes_changed(&self) {
+        let count = self.likes.lock().unwrap().len();
         let mut s = self.sh();
+        if s.likes_count.is_some() { s.likes_count = Some(count); }
         s.likes_revision = s.likes_revision.wrapping_add(1);
     }
 

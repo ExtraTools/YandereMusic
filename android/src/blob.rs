@@ -13,19 +13,50 @@ const DENSITY: f32 = 2.0;
 #[derive(Default)]
 pub struct Blobs(HashMap<[u8; 3], Image>);
 
+#[cfg(target_os = "android")]
+pub type Pixels = HashMap<[u8; 3], SharedPixelBuffer<Rgba8Pixel>>;
+
 impl Blobs {
+    /// Готовим один буфер на цвет в том же потоке, который получил рекомендации.
+    #[cfg(target_os = "android")]
+    pub fn prepare(colors: impl Iterator<Item = [u8; 3]>) -> Pixels {
+        let mut pixels = Pixels::new();
+        for color in colors {
+            pixels.entry(color).or_insert_with(|| SharedPixelBuffer::new(W, H));
+        }
+        let mut outputs = pixels.iter_mut().map(|(color, buf)| (*color, buf.make_mut_slice())).collect::<Vec<_>>();
+        paint(&mut outputs);
+        pixels
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn ready(pixels: Pixels) -> Self {
+        Self(pixels.into_iter().map(|(color, buf)| (color, Image::from_rgba8(buf))).collect())
+    }
+
     pub fn get(&mut self, color: [u8; 3]) -> Image {
-        self.0.entry(color).or_insert_with(|| render(color)).clone()
+        self.0.entry(color).or_insert_with(|| Image::from_rgba8(render(color))).clone()
     }
 }
 
-fn render(color: [u8; 3]) -> Image {
-    let (w, h) = ((WIDTH * DENSITY) as u32, (HEIGHT * DENSITY) as u32);
+const W: u32 = (WIDTH * DENSITY) as u32;
+const H: u32 = (HEIGHT * DENSITY) as u32;
+
+fn render(color: [u8; 3]) -> SharedPixelBuffer<Rgba8Pixel> {
+    let mut buffer = SharedPixelBuffer::new(W, H);
+    paint(&mut [(color, buffer.make_mut_slice())]);
+    buffer
+}
+
+/// Освещение, контур и прозрачность одинаковы для всех карточек.
+/// Вычисляем их один раз на пиксель без промежуточного растра маски.
+fn paint(outputs: &mut [([u8; 3], &mut [Rgba8Pixel])]) {
+    if outputs.is_empty() { return; }
+    let w = W;
     let r = w as f32 / 2.0;
     // Свет падает сверху справа.
     let (lx, ly) = (0.6f32, -0.8f32);
-    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
-    for (i, px) in buf.make_mut_slice().iter_mut().enumerate() {
+    for i in 0..(W * H) as usize {
         let x = (i as u32 % w) as f32 + 0.5;
         let y = (i as u32 / w) as f32 + 0.5;
         let dx = x - r;
@@ -49,9 +80,20 @@ fn render(color: [u8; 3]) -> Image {
         let fade = 1.0 - ((y / DENSITY - 15.0) / 140.0).clamp(0.0, 1.0);
         let fade = fade * fade * (3.0 - 2.0 * fade);
         let channel = |c: u8| ((c as f32 * body + 255.0 * 0.12 * rim).min(255.0)) as u8;
-        *px = Rgba8Pixel { r: channel(color[0]), g: channel(color[1]), b: channel(color[2]), a: (cover * fade * 255.0) as u8 };
+        let a = (cover * fade * 255.0) as u8;
+        for (color, pixels) in outputs.iter_mut() {
+            pixels[i] = Rgba8Pixel { r: channel(color[0]), g: channel(color[1]), b: channel(color[2]), a };
+        }
     }
-    Image::from_rgba8(buf)
+}
+
+#[cfg(all(test, target_os = "android"))]
+#[test]
+fn shared_geometry_has_identical_pixels_and_one_buffer_per_color() {
+    let colors = [[248, 47, 98], [20, 107, 233], [248, 47, 98]];
+    let items = Blobs::prepare(colors.into_iter());
+    assert_eq!(items.len(), 2);
+    for color in colors { assert_eq!(items[&color].as_bytes(), render(color).as_bytes()); }
 }
 
 /// Цвет подложки — корзина палитры «Моей волны» по оттенку обложки, серые по светлоте.

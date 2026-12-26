@@ -17,6 +17,8 @@ const SUPPORT_CHAT: &str =
 
 thread_local! {
     static API: RefCell<Option<Arc<Api>>> = const { RefCell::new(None) };
+    static AVATAR: RefCell<Option<String>> = const { RefCell::new(None) };
+    static LESS_AI_EDIT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn apply_saving(ui: &App, config: &yamusic_core::config::Config) {
@@ -31,6 +33,8 @@ fn apply_saving(ui: &App, config: &yamusic_core::config::Config) {
         ui.global::<crate::Now>().set_queue(slint::ModelRc::default());
         crate::request_refresh();
         if art {
+            refresh_avatar(ui);
+            crate::home::refresh_art();
             crate::now::refresh_art();
             crate::pages::refresh_art();
         } else {
@@ -71,6 +75,7 @@ fn bind_diagnostics(ui: &App, enabled: bool) {
             7 => "Нижняя панель",
             8 => "Журнал",
             9 => "Настройки обновлений",
+            10 => "Расширенные настройки",
             _ => "Профиль закрыт",
         });
     });
@@ -124,6 +129,7 @@ pub fn bind(ui: &App, player: &Player) {
     p.set_kids(!c.allow_explicit);
     p.set_to_end(c.add_to_end);
     p.set_wave_motion(c.wave_motion);
+    p.set_transitions(c.android_transitions);
     p.set_cache_mb(c.cover_cache_mb.min(512) as i32);
     p.set_music_mb(c.audio_cache_mb.clamp(128, 2048) as i32);
     p.set_cache_music(c.cache_audio);
@@ -175,6 +181,7 @@ pub fn bind(ui: &App, player: &Player) {
         c.allow_explicit = allow;
         c.add_to_end = p.get_to_end();
         c.wave_motion = p.get_wave_motion();
+        c.android_transitions = p.get_transitions();
         c.cover_cache_mb = p.get_cache_mb().clamp(0, 512) as u32;
         c.audio_cache_mb = p.get_music_mb().clamp(128, 2048) as u32;
         c.cache_audio = p.get_cache_music();
@@ -204,6 +211,7 @@ pub fn bind(ui: &App, player: &Player) {
     p.on_less_ai_changed(move || {
         let Some(ui) = weak.upgrade() else { return };
         let on = ui.global::<Prof>().get_less_ai();
+        LESS_AI_EDIT.set(LESS_AI_EDIT.get().wrapping_add(1));
         api::LESS_AI.store(on, Relaxed);
         let Some(api) = API.with(|a| a.borrow().clone()) else { return };
         std::thread::spawn(move || {
@@ -271,46 +279,57 @@ pub fn bind(ui: &App, player: &Player) {
     });
 }
 
-/// Имя, логин, аватар и «Меньше ИИ» вошедшего аккаунта.
+fn refresh_avatar(ui: &App) {
+    if ui.global::<Prof>().get_avatar().size().width != 0 { return; }
+    let Some(url) = AVATAR.with_borrow(Clone::clone) else { return };
+    let weak = ui.as_weak();
+    let session = crate::Session::current();
+    crate::IMAGES.with(|images| images.get(&url, 160, move |img| {
+        if let Some(ui) = weak.upgrade().filter(|_| session.active()) {
+            ui.global::<Prof>().set_avatar(img.clone());
+        }
+    }));
+}
+
+/// Логин уже приходит от плеера. Показываем имя и фото сразу после ответа
+/// профиля, без повторного /account/status и ожидания /account/settings.
 pub fn start(ui: &App, api: Arc<Api>) {
     API.with(|a| *a.borrow_mut() = Some(api.clone()));
+    AVATAR.set(None);
+    let version = LESS_AI_EDIT.get();
     let weak = ui.as_weak();
     crate::Session::spawn(move |session| {
+        let target = weak.clone();
         let about = api.about();
-        let login = api.account().map(|a| a.login).unwrap_or_default();
-        let less_ai = api.account_settings().ok().and_then(|v| v.get("aiContentReductionEnabled").and_then(|b| b.as_bool()));
         session.post(move || {
-            let Some(ui) = weak.upgrade() else { return };
-            let p = ui.global::<Prof>();
-            p.set_login(login.into());
-            if let Some(on) = less_ai {
-                api::LESS_AI.store(on, Relaxed);
-                p.set_less_ai(on);
-            }
+            let Some(ui) = target.upgrade() else { return };
             match about {
                 Ok((name, avatar)) => {
-                    p.set_name(name.into());
-                    if let Some(url) = avatar {
-                        let url = url.replace("islands-retina-50", "islands-200");
-                        let weak = ui.as_weak();
-                        crate::IMAGES.with(|i| {
-                            i.get(&url, 160, move |img| {
-                                if let Some(ui) = weak.upgrade() {
-                                    ui.global::<Prof>().set_avatar(img.clone());
-                                }
-                            })
-                        });
-                    }
+                    ui.global::<Prof>().set_name(name.into());
+                    AVATAR.set(avatar.map(|url| url.replace("islands-retina-50", "islands-200")));
+                    refresh_avatar(&ui);
                 }
                 Err(e) => log(format!("профиль: {e}")),
             }
         });
+        if !session.active() { return; }
+        let less_ai = api.account_settings().ok().and_then(|v| v.get("aiContentReductionEnabled").and_then(|b| b.as_bool()));
+        if let Some(on) = less_ai {
+            session.post(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                if version == LESS_AI_EDIT.get() {
+                    api::LESS_AI.store(on, Relaxed);
+                    ui.global::<Prof>().set_less_ai(on);
+                }
+            });
+        }
     });
 }
 
 /// Забыть аккаунт: профиль пустой до следующего входа.
 pub fn clear(ui: &App) {
     API.with(|a| *a.borrow_mut() = None);
+    AVATAR.set(None);
     let p = ui.global::<Prof>();
     p.set_screen(0);
     p.set_less_ai(false);
@@ -348,4 +367,15 @@ fn theme_survives_config_roundtrip() {
     }
     assert_eq!(theme_index("unknown"), 0);
     assert_eq!(theme_name(-1), "system");
+}
+
+#[test]
+fn transition_preference_is_independent_from_older_motion_settings() {
+    use yamusic_core::config::Config;
+    let mut c: Config = serde_json::from_str(r#"{"wave_motion":false,"power_saving":true}"#).unwrap();
+    assert!(c.android_transitions);
+    c.android_transitions = false;
+    c.wave_motion = true;
+    let restored: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+    assert!(restored.power_saving && restored.wave_motion && !restored.android_transitions);
 }

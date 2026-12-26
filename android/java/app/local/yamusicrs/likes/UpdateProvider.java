@@ -80,10 +80,14 @@ public final class UpdateProvider extends ContentProvider {
 
         boolean unmeteredWifi() {
             if (manager == null) return false;
-            NetworkCapabilities caps = wifi == null ? null : manager.getNetworkCapabilities(wifi);
-            return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            try {
+                NetworkCapabilities caps = wifi == null ? null : manager.getNetworkCapabilities(wifi);
+                return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                        && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
         }
 
         boolean bindWifi() {
@@ -192,7 +196,15 @@ public final class UpdateProvider extends ContentProvider {
             } catch (IOException | RuntimeException | PackageManager.NameNotFoundException e) {
                 if (job.cancelled) job.finish("Загрузка отменена", CANCELLED);
                 else if (patch && applying) job.finish("Патч не подошёл. Выбран полный APK", FULL);
-                else if (patch) job.finish("Не удалось получить патч. Повтори или скачай APK", IDLE);
+                else if (!applying && automatic && job.wifi != null && !job.unmeteredWifi()) {
+                    job.finish("Соединение прервалось. Ждём безлимитный Wi-Fi", WAIT_WIFI);
+                } else if (e instanceof java.net.SocketTimeoutException) {
+                    job.finish("GitHub не ответил вовремя. Повтори загрузку", IDLE);
+                } else if (e instanceof javax.net.ssl.SSLException) {
+                    job.finish("Не удалось установить защищённое соединение с GitHub", IDLE);
+                } else if (e instanceof java.net.UnknownHostException || e instanceof java.net.SocketException) {
+                    job.finish("Нет соединения с GitHub. Проверь сеть", IDLE);
+                } else if (patch) job.finish("Не удалось получить патч. Повтори или скачай APK", IDLE);
                 else job.finish(applying ? "APK не прошёл проверку" : "Не удалось скачать APK. Повтори позже", IDLE);
             } finally {
                 if (source != null) source.delete();

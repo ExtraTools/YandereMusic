@@ -58,6 +58,9 @@ fn main() {
         return check_controls(&ui, w, h);
     }
     pages.set_shown(true);
+    if std::env::args().nth(3).as_deref() == Some("stability") {
+        return check_stability(&ui, w, h);
+    }
     if std::env::args().nth(3).as_deref() == Some("panel") {
         return check_panel(&ui, w, h);
     }
@@ -474,6 +477,14 @@ fn check_updates(ui: &App, w: u32, h: u32) {
 
 // Проверяем действия по координатам в настоящем дереве Slint. В тесте нет
 // служебных свойств, которые могли бы открыть экран в обход касания.
+// Панель трека сохраняет один якорь до и после прихода рекомендаций.
+fn track_y(h: u32, playing: bool) -> f32 {
+    let area = h as f32 - 64.;
+    let free = area - 24.;
+    let wheel = area - (free * 0.26).clamp(142., 202.);
+    wheel - (free * 0.16).clamp(if playing { 106. } else { 68. }, 138.)
+}
+
 fn check_controls(ui: &App, w: u32, h: u32) {
     ui.set_wave_ready(true);
     ui.set_tab(0);
@@ -534,7 +545,7 @@ fn check_controls(ui: &App, w: u32, h: u32) {
         let win = ui.window();
         let _ = win.take_snapshot().unwrap();
         let tap = |x, y| gesture(win, (x, y), (x, y));
-        let row = (y - 64.) * 0.64 + 28.;
+        let row = track_y(h, ui.get_started() && now.get_has_track()) + 28.;
         let margin = (x * 0.055).clamp(16., 24.);
         let top = 24. + ((y - 600.) * 0.32).clamp(60., 104.);
         let base = top + (x - 2. * margin).min(y - top - 304.);
@@ -688,8 +699,8 @@ fn check_wave(ui: &App, w: u32, h: u32) {
         let ui = weak.unwrap();
         let now = ui.global::<Now>();
         let win = ui.window();
-        let row = ((h - 64) as f32 * 0.64).round() as u32 + 28;
         for started in [false, true] {
+            let row = track_y(h, started).round() as u32 + 28;
             ui.set_started(started);
             for (name, local, explicit) in [
                 ("ИИИ", "", false),
@@ -744,7 +755,18 @@ fn check_wave(ui: &App, w: u32, h: u32) {
             blob: blobs.get(blob::tint(Some([243, 14, 86]))),
             ..Default::default()
         };
-        ui.set_wheel(ModelRc::new(VecModel::from(vec![card; 4])));
+        // Сравниваем область заголовка, кнопки и названия песни до и
+        // после загрузки нижнего ряда. Картинка самого ряда в область не входит.
+        for started in [false, true] {
+            ui.set_started(started);
+            ui.set_wheel(ModelRc::default());
+            let before = win.take_snapshot().unwrap();
+            ui.set_wheel(ModelRc::new(VecModel::from(vec![card.clone(); 4])));
+            let after = win.take_snapshot().unwrap();
+            let end = (track_y(h, started).round() as usize + 56) * w as usize;
+            assert!(before.as_slice()[..end] == after.as_slice()[..end],
+                "при появлении рекомендаций сместился верх главной");
+        }
         assert!(ui.get_wheel_spacing() * 3. <= w as f32 + 0.01);
         for motion in [false, true] {
             ui.set_system_motion(motion);
@@ -808,7 +830,6 @@ fn check_signal(ui: &App, w: u32, h: u32) {
             let _ = win.take_snapshot().unwrap();
             let tap = |x, y| gesture(win, (x, y), (x, y));
             let x = w as f32;
-            let y = h as f32;
             let count = requests.replace(0);
             match tick {
                 0 => {
@@ -837,11 +858,7 @@ fn check_signal(ui: &App, w: u32, h: u32) {
                     );
                     assert!(pixel(w / 2 - 80, 49).a >= 136, "свет попадает под шапку");
                     // На узком экране проверяем, что метка не исчезла из-за карусели.
-                    let label_y = if w == 320 {
-                        y - 64. - ((y - 64. - 24.) * 0.26).clamp(142., 202.) - 24.
-                    } else {
-                        (y - 64.) * 0.64 + 82.
-                    };
+                    let label_y = track_y(h, true) + 82.;
                     tap(x / 2., label_y);
                     assert!(!ui.get_wave_transitions(), "шторка качества не открылась");
                 }
@@ -903,5 +920,124 @@ fn check_signal(ui: &App, w: u32, h: u32) {
             tick += 1;
         },
     );
+    slint::run_event_loop().unwrap();
+}
+
+fn check_stability(ui: &App, w: u32, h: u32) {
+    ui.set_system_motion(false);
+    let pages = ui.global::<Pages>();
+    let now = ui.global::<Now>();
+    now.set_has_track(true);
+    now.set_title("Ночная музыка".into());
+    now.set_artists("Артист".into());
+    let blocks = vec![
+        PBlock { kind: 22, title: "Мне нравится".into(), ..Default::default() },
+        PBlock { kind: 3, rows: ModelRc::new(VecModel::from(vec![PRow::default(); 3])), ..Default::default() },
+        PBlock { kind: 2, title: "Любимые исполнители".into(), ..Default::default() },
+        PBlock { kind: 12, title: "Разделы коллекции".into(),
+            cards: ModelRc::new(VecModel::from(vec![PCard::default(); 8])), ..Default::default() },
+        PBlock { kind: 25, title: "Дизлайки".into(), ..Default::default() },
+    ];
+    pages.set_page(PPage { title: "Коллекция".into(), blocks: ModelRc::new(VecModel::from(blocks)), ..Default::default() });
+    let requests = Rc::new(Cell::new(0));
+    let calls = requests.clone();
+    pages.on_appeared(move |_| calls.set(calls.get() + 1));
+    let action = Rc::new(Cell::new(0));
+    let last = action.clone();
+    pages.on_action(move |_, code| last.set(code));
+    ui.show().unwrap();
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(32), move || {
+        let ui = weak.unwrap();
+        let pages = ui.global::<Pages>();
+        let prof = ui.global::<Prof>();
+        let win = ui.window();
+        let draw = || { let _ = win.take_snapshot().unwrap(); };
+        draw();
+        draw();
+        requests.set(0);
+        for i in 0..62 {
+            let target = -4. * (i as f32);
+            pages.set_scroll(target);
+            draw();
+            assert!((target - pages.get_scroll()).abs() < 0.1, "скачок коллекции на шаге {i}");
+        }
+        assert_eq!(requests.get(), 0, "повторное создание блоков при прокрутке");
+        let pos = pages.invoke_remember_scroll();
+        pages.invoke_restore_scroll(Default::default());
+        draw();
+        pages.invoke_restore_scroll(pos);
+        draw();
+        assert_eq!(pages.get_scroll(), -244.);
+        prof.set_screen(2);
+        draw();
+        prof.set_settings_y(-212.);
+        draw();
+        prof.set_cache_mb(128);
+        prof.set_music_mb(256);
+        prof.set_cache_music(true);
+        prof.set_screen(6);
+        draw();
+        for _ in 0..4 {
+            gesture(win, (w as f32 / 2., h as f32 - 176.), (w as f32 / 2., 90.));
+            draw();
+        }
+        // Находим реальную плашку активного лимита, затем нажимаем рядом.
+        // Под мини-плеером или при перехвате жестов лимит не изменится.
+        let snap = win.take_snapshot().unwrap();
+        let cover_x = w * 3 / 8;
+        let active = |y: u32| {
+            let yellow = |x: u32| {
+                let px = snap.as_slice()[(y * w + x) as usize];
+                px.r > 210 && px.g > 180 && px.b < 75
+            };
+            yellow(cover_x - 17) && yellow(cover_x + 17) && !yellow(w * 5 / 8)
+        };
+        let row = (110..h - 156).rev().find(|&y| active(y) && active(y - 32))
+            .expect("кнопки лимита обложек перекрыты") - 16;
+        let point = ((w * 5 / 8) as f32, row as f32);
+        gesture(win, point, point);
+        draw();
+        assert_eq!(prof.get_cache_mb(), 256, "не сработал выбор лимита обложек");
+        prof.invoke_back();
+        draw();
+        assert_eq!(prof.get_screen(), 2);
+        assert_eq!(prof.get_settings_y(), -212., "сброс при возврате из памяти");
+        prof.set_screen(10);
+        draw();
+        ui.invoke_navigate(true);
+        assert_eq!(ui.get_page_shift(), 0., "системный запрет движения");
+        ui.set_system_motion(true);
+        prof.set_transitions(false);
+        ui.invoke_navigate(true);
+        assert_eq!(ui.get_page_shift(), 0., "переходы отключены");
+        prof.set_transitions(true);
+        prof.set_saving(true);
+        ui.invoke_navigate(true);
+        assert_eq!(ui.get_page_shift(), 0., "режим экономии");
+        prof.set_screen(0);
+        pages.set_page(PPage {
+            title: "Мне нравится".into(),
+            blocks: ModelRc::new(VecModel::from(vec![PBlock { kind: 18, text: "likes".into(), ..Default::default() }])),
+            ..Default::default()
+        });
+        pages.invoke_restore_scroll(Default::default());
+        draw();
+        let tap = |x, code| {
+            let point = (x, ui.global::<T>().get_top() + 90.);
+            gesture(win, point, point);
+            assert_eq!(action.take(), code, "не сработала кнопка очереди");
+        };
+        tap(150., 6);
+        pages.set_saving_likes(true);
+        draw();
+        tap(150., 8);
+        pages.set_download_paused(true);
+        draw();
+        tap(150., 9);
+        tap(w as f32 - 40., 7);
+        println!("{w}×{h} · 62 шага коллекции, возврат из кэша, экономия, пауза, продолжение и отмена");
+        slint::quit_event_loop().unwrap();
+    });
     slint::run_event_loop().unwrap();
 }

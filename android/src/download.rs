@@ -3,7 +3,8 @@
 mod catalog;
 pub use catalog::local_key;
 mod queue;
-pub use queue::{cancel, login, on_like, safe_id};
+pub use queue::{cancel, login, pause, safe_id};
+pub(crate) use queue::Progress;
 use queue::{busy, enqueue, Request};
 use crate::{sys, toast, ui_weak, App, Pages, Prof};
 use slint::ComponentHandle;
@@ -19,14 +20,27 @@ thread_local! {
     static PENDING: RefCell<Option<Request>> = const { RefCell::new(None) };
 }
 
+/// Сверяем библиотеку только после ответа сервера. Автоскачивание имеет
+/// собственную привязку к аккаунту и работает также из уведомления.
+pub fn on_like() -> Option<yamusic_core::player::LikeCompleted> {
+    let auto = queue::on_like();
+    let session = crate::Session::current();
+    Some(Box::new(move |track, added, result| {
+        if result.is_ok() { session.post(crate::pages::like_confirmed); }
+        if let Some(done) = auto { done(track, added, result); }
+    }))
+}
+
 fn show_progress(ui: &App) {
     let progress = queue::progress();
     let pages = ui.global::<Pages>();
     pages.set_saving_likes(progress.active);
+    pages.set_download_paused(progress.paused);
     pages.set_likes_fraction(progress.fraction);
     let prof = ui.global::<Prof>();
     prof.set_queue_status(progress.text.clone().into());
     prof.set_queue_active(progress.active);
+    prof.set_queue_paused(progress.paused);
     pages.set_likes_status(progress.text.into());
 }
 
@@ -45,7 +59,10 @@ struct Scan {
 
 static SCAN: Mutex<Scan> = Mutex::new(Scan { running: false, repeat: false, last: None });
 
-pub fn refresh_on_return() {
+pub fn refresh_on_return(ui: &App) {
+    // Пока окно скрыто, счётчик рисует только системное уведомление.
+    show_progress(ui);
+    update_checks(ui);
     scan(false);
 }
 
@@ -101,6 +118,7 @@ pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_rescan(
 
 fn progress_changed(finished: bool) {
     if finished { refresh_catalog(); }
+    if !crate::VISIBLE.load(Ordering::Acquire) { return; }
     let (weak, pending) = {
         let window = crate::UI.lock().unwrap();
         let Some(window) = window.as_ref() else { return };
@@ -135,6 +153,7 @@ pub fn bind(ui: &App) {
     let p = ui.global::<Prof>();
     p.on_find_music(sys::find_music);
     p.on_cancel_download(cancel);
+    p.on_pause_download(pause);
     p.set_save_quality(quality as i32);
     p.set_auto_save(auto);
     queue::configure(quality, auto);
@@ -146,6 +165,7 @@ pub fn bind(ui: &App) {
             toast("Разрешите доступ к музыке и включите ещё раз");
             return;
         }
+        if on { sys::request_download_notifications(); }
         ui.global::<Prof>().set_auto_save(on);
         persist(&ui);
     });
@@ -161,6 +181,7 @@ pub fn bind(ui: &App) {
             persist(&ui);
         } else if let Some(req) = pending {
             if sys::storage_permission() {
+                sys::request_download_notifications();
                 enqueue(req, q as usize);
             } else {
                 toast("Разрешите доступ к файлам и нажмите ещё раз");
@@ -226,4 +247,22 @@ pub fn likes(api: Arc<Api>, tracks: Vec<Track>) {
 pub fn start(api: Arc<Api>, folder: &Path, naming: Naming, tracks: Vec<Track>) {
     let dir = if folder.as_os_str().is_empty() { PathBuf::from("Tracks") } else { folder.to_owned() };
     ask(api, dir, naming, tracks, false);
+}
+
+/// Явные действия вместо переключателя, чтобы повторное нажатие в старой
+/// шторке не сняло паузу с другой очереди.
+#[no_mangle]
+pub extern "system" fn Java_app_local_yamusicrs_likes_DownloadService_command(
+    _: jni::EnvUnowned, _: jni::objects::JClass, job: i64, action: i32,
+) {
+    use queue::Command;
+    let cmd = match action {
+        1 => Command::Pause,
+        2 => Command::Resume,
+        3 => Command::Cancel,
+        4 => Command::Timeout,
+        5 => Command::Unavailable,
+        _ => return,
+    };
+    queue::command(Some(job as u64), cmd);
 }

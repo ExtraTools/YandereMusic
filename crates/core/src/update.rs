@@ -80,27 +80,77 @@ pub fn next_check() -> Duration {
     POLL.max(Duration::from_secs(RETRY_AT.load(Ordering::Relaxed).saturating_sub(unix_now())))
 }
 
-fn latest(app: AppInfo<'_>) -> Result<serde_json::Value, String> {
-    // Пока лимит не сброшен, GitHub всё равно ответит 403: запрос не тратим.
+/// Ни адрес запроса, ни текст ответа сервера не передаются в интерфейс и журнал.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckProblem {
+    Timeout,
+    Connect,
+    Tls,
+    Limited(u64),
+    Http(u16),
+    Interrupted,
+    Invalid,
+}
+
+impl CheckProblem {
+    fn request(err: reqwest::Error) -> Self {
+        if err.is_timeout() { return Self::Timeout; }
+        #[cfg(target_os = "android")]
+        {
+            let mut cause: &(dyn std::error::Error + 'static) = &err;
+            loop {
+                if cause.is::<rustls::Error>() || cause.downcast_ref::<std::io::Error>()
+                    .and_then(|e| e.get_ref()).is_some_and(|e| e.is::<rustls::Error>()) {
+                    return Self::Tls;
+                }
+                let Some(next) = cause.source() else { break };
+                cause = next;
+            }
+        }
+        if err.is_connect() { Self::Connect } else { Self::Interrupted }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Timeout => "GitHub не ответил вовремя",
+            Self::Connect => "Нет соединения с GitHub",
+            Self::Tls => "Ошибка защищённого соединения с GitHub",
+            Self::Limited(_) | Self::Http(429) => "GitHub ограничил запросы",
+            Self::Http(401 | 403) => "GitHub отклонил запрос",
+            Self::Http(404) => "Выпуск не найден на GitHub",
+            Self::Http(500..=599) => "Сбой сервера GitHub",
+            Self::Http(_) => "Ошибка ответа GitHub",
+            Self::Interrupted => "Связь с GitHub прервалась",
+            Self::Invalid => "Не удалось проверить данные выпуска",
+        }
+    }
+
+    pub fn message(self) -> String {
+        match self {
+            Self::Limited(at) => limited(at),
+            Self::Http(code) => format!("{} · HTTP {code}", self.label()),
+            Self::Connect => "Не удалось подключиться к GitHub. Проверь сеть".into(),
+            Self::Tls => "Не удалось установить защищённое соединение с GitHub".into(),
+            _ => self.label().into(),
+        }
+    }
+}
+
+fn latest(app: AppInfo<'_>) -> Result<serde_json::Value, CheckProblem> {
     let at = RETRY_AT.load(Ordering::Relaxed);
-    if at > unix_now() {
-        return Err(limited(at));
-    }
+    if at > unix_now() { return Err(CheckProblem::Limited(at)); }
     let api = app.repository.replace("https://github.com/", "https://api.github.com/repos/");
-    let resp = http_client(app)?.get(format!("{api}/releases/latest")).send().map_err(|e| crate::config::chain(&e))?;
-    // Для закрытого репозитория GitHub также возвращает 404 без доступа к выпускам.
-    if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Err("выпуски не найдены или репозиторий недоступен без входа".into());
-    }
+    let resp = http_client(app).map_err(|_| CheckProblem::Connect)?
+        .get(format!("{api}/releases/latest")).send().map_err(CheckProblem::request)?;
     if !resp.status().is_success() {
         if let Some(at) = retry_at(resp.headers(), unix_now()) {
             RETRY_AT.store(at, Ordering::Relaxed);
-            return Err(format!("{} (HTTP {})", limited(at), resp.status().as_u16()));
+            return Err(CheckProblem::Limited(at));
         }
-        return Err(format!("GitHub: HTTP {}", resp.status()));
+        return Err(CheckProblem::Http(resp.status().as_u16()));
     }
-    let body = crate::api::client::read_text(resp, 2 << 20)?;
-    serde_json::from_str(&body).map_err(|_| "Неверный ответ GitHub".into())
+    let body = crate::api::client::read_text(resp, 2 << 20).map_err(|_| CheckProblem::Interrupted)?;
+    serde_json::from_str(&body).map_err(|_| CheckProblem::Invalid)
 }
 
 #[derive(Debug)]
@@ -123,7 +173,7 @@ const ANDROID_INTERVAL: u64 = 6 * 3600;
 
 /// Проверяем при запуске и возврате в приложение, без таймера и без фонового сервиса.
 /// Принудительная проверка пропускает кэш, но соблюдает ограничение GitHub.
-pub fn check_android(app: AppInfo<'_>, installed: u32, manual: bool) -> Result<Option<AndroidRelease>, String> {
+pub fn check_android(app: AppInfo<'_>, installed: u32, manual: bool) -> Result<Option<AndroidRelease>, CheckProblem> {
     let dir = crate::config::cache_dir();
     let path = dir.join("release-v1.json");
     if !manual {
@@ -138,7 +188,7 @@ pub fn check_android(app: AppInfo<'_>, installed: u32, manual: bool) -> Result<O
         }
     }
     let data = latest(app)?;
-    let found = android_release(app, installed, &data)?;
+    let found = android_release(app, installed, &data).map_err(|_| CheckProblem::Invalid)?;
     let assets = data["assets"].as_array().into_iter().flatten().map(|a| {
         serde_json::json!({"name":a["name"], "size":a["size"], "digest":a["digest"]})
     }).collect::<Vec<_>>();
@@ -228,7 +278,7 @@ fn android_release(app: AppInfo<'_>, installed: u32, data: &serde_json::Value) -
 
 /// Последний релиз, если он новее запущенной версии.
 pub fn check(app: AppInfo<'_>) -> Result<Option<Release>, String> {
-    let v = latest(app)?;
+    let v = latest(app).map_err(CheckProblem::message)?;
     let tag = v.get("tag_name").and_then(|t| t.as_str()).ok_or("в релизе нет версии")?;
     let (Some(latest), Some(current)) = (parse_version(tag), parse_version(app.version)) else {
         return Err(format!("непонятная версия {tag}"));
@@ -381,6 +431,18 @@ mod tests {
         assert_eq!(parse_version("1.10"), Some((1, 10, 0)));
         assert!(parse_version("v0.10.0") > parse_version("0.9.9"));
         assert_eq!(parse_version("latest"), None);
+    }
+
+    #[test]
+    fn github_status_contains_only_public_diagnostics() {
+        for code in [403, 404, 429, 502] {
+            let problem = CheckProblem::Http(code);
+            assert!(problem.message().ends_with(&code.to_string()));
+            assert!(!problem.label().contains("://"));
+        }
+        assert!(CheckProblem::Limited(1234).message().contains("до "));
+        assert_ne!(CheckProblem::Timeout.message(), CheckProblem::Connect.message());
+        assert_ne!(CheckProblem::Tls.label(), CheckProblem::Connect.label());
     }
 
     #[test]

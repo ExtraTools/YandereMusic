@@ -252,10 +252,33 @@ export component App inherits EdgeSwipeGuard {
     private property <bool> effects: root.foreground && root.system-motion && (!Prof.saving || Prof.allow-motion);
     init => { root.previous-step = root.wheel-spacing; T.top = root.safe-top; T.bottom = root.safe-bottom; T.motion = root.effects; }
     changed effects => { T.motion = root.effects; }
+
+    // Короткое движение входящей страницы без копирования кадров и полупрозрачных
+    // слоёв на весь экран. При быстрой смене вкладок амплитуда не накапливается.
+    private property <bool> transitions: root.effects && Prof.transitions;
+    private property <int> navigation-id;
+    private property <float> arrival: root.navigation-id;
+    animate arrival { duration: root.transitions ? 170ms : 0ms; easing: ease-out; }
+    private property <length> direction;
+    out property <length> page-shift: root.transitions
+        ? root.direction * clamp(root.navigation-id - root.arrival, 0, 1) : 0px;
+    public function navigate(forward: bool) {
+        if root.logged-in && root.transitions {
+            root.direction = forward ? 18px : -18px;
+            root.navigation-id += 1;
+        }
+    }
+    private property <int> profile-screen: Prof.screen;
+    private property <int> previous-screen;
+    changed profile-screen => {
+        root.navigate(root.profile-screen > root.previous-screen);
+        root.previous-screen = root.profile-screen;
+    }
+
     changed safe-bottom => { T.bottom = root.safe-bottom; }
     changed safe-top => { T.top = root.safe-top; }
     property <bool> rail: root.width >= 600px && root.height >= 300px;
-    property <bool> wide-wave: root.width >= 540px && root.width > root.height && root.wheel.length > 0;
+    property <bool> wide-wave: root.width >= 540px && root.width > root.height;
     // Лёжа на планшете заголовок волны в левой колонке, и пятно встаёт над ним, а не посреди экрана.
     // Пятно движется только на экране волны: под страницами и плеером его не видно.
     property <bool> on-page: Pages.shown || Prof.screen > 0;
@@ -345,10 +368,10 @@ export component App inherits EdgeSwipeGuard {
     }
 
     if root.logged-in: wave := Rectangle {
-        x: root.rail-width;
+        x: root.rail-width + root.page-shift;
         // Элемент без y Slint ставит по центру родителя (#256).
         y: 0;
-        width: root.width - self.x;
+        width: root.width - root.rail-width;
         height: root.height - root.nav-height;
         visible: !root.on-page;
         // Нижние карточки колеса не заходят на вкладки (#120).
@@ -360,7 +383,8 @@ export component App inherits EdgeSwipeGuard {
         // Карусель держим у навигации и оставляем место кнопкам на коротких экранах.
         property <length> wheel-y: root.wide-wave ? max(76px, (self.height - 176px) / 2)
             : max(self.header-y + 238px, self.height - clamp(self.usable * 0.26, 142px, 202px));
-        property <length> track-y: root.wide-wave || root.wheel.length == 0
+        // Место для рекомендаций оставляем до ответа сети, чтобы кнопка не уехала под пальцем.
+        property <length> track-y: root.wide-wave
             ? min(max(self.header-y + 180px, self.height * 0.64), self.height - 66px)
             : min(self.height - 66px, self.wheel-y - clamp(self.usable * 0.16,
                 self.current && self.wheel-y - self.header-y >= 280px ? 106px : 68px, 138px));
@@ -556,7 +580,7 @@ export component App inherits EdgeSwipeGuard {
 
             // На коротком экране шторка по-прежнему доступна из плеера.
             if wave.current && Now.audio-format != "" &&
-                    (root.wide-wave || root.wheel.length == 0 ? wave.height : wave.wheel-y) - wave.track-y >= 106px: Rectangle {
+                    (root.wide-wave ? wave.height : wave.wheel-y) - wave.track-y >= 106px: Rectangle {
                 y: wave.track-y + 58px;
                 width: min(parent.width, 184px); height: 48px;
                 accessible-role: button;
@@ -645,7 +669,7 @@ export component App inherits EdgeSwipeGuard {
                             width: min(self.preferred-width, max(0px, parent.width - 2 * parent.reserve));
                             x: (parent.width - self.width) / 2;
                             height: parent.height;
-                            text: Now.loading ? "Загрузка…" : Now.title;
+                            text: Now.loading && Now.title == "" ? "Загрузка…" : Now.title;
                             color: #fff;
                             font-family: T.display-font;
                             font-weight: 800;
@@ -918,10 +942,11 @@ export component App inherits EdgeSwipeGuard {
 
     }
 
+    if root.logged-in && root.on-page: Rectangle { background: T.bg; }
     if root.logged-in && Pages.shown: PageView {
         visible: Prof.screen == 0;
-        x: Pages.viewer-open ? 0px : root.rail-width;
-        width: root.width - self.x;
+        x: Pages.viewer-open ? 0px : root.rail-width + root.page-shift;
+        width: Pages.viewer-open ? root.width : root.width - root.rail-width;
         height: root.height;
         icons: root.icons;
         bottom: root.page-bottom;
@@ -929,8 +954,8 @@ export component App inherits EdgeSwipeGuard {
 
     if root.logged-in && Prof.screen > 0: ProfileScreens {
         animate-updates: root.effects && !player.open && !root.sheet-open && !Prof.about-open;
-        x: root.rail-width;
-        width: root.width - self.x;
+        x: root.rail-width + root.page-shift;
+        width: root.width - root.rail-width;
         height: root.height;
         icons: root.icons;
         bottom: root.page-bottom;

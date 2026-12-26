@@ -558,7 +558,11 @@ impl Engine {
             },
             Msg::Likes(session, _) if session != self.session => {}
             Msg::Likes(_, res) => match res {
-                Ok(ids) => self.merge_reactions(ids, Reaction::Like),
+                Ok(ids) => {
+                    self.merge_reactions(ids, Reaction::Like);
+                    let count = self.likes.lock().unwrap().len();
+                    self.sh().likes_count = Some(count);
+                }
                 Err(e) => log(format!("likes: {e}")),
             },
             Msg::Dislikes(session, _) if session != self.session => {}
@@ -696,6 +700,7 @@ impl Engine {
                 self.dislikes.lock().unwrap().clear();
                 self.sh().disliked = false;
                 self.likes.lock().unwrap().clear();
+                self.sh().likes_count = None;
                 self.likes_changed();
                 let api = Api::new(&token);
                 self.api = Some(api.clone());
@@ -715,6 +720,7 @@ impl Engine {
                 self.api = None;
                 self.uid.clear();
                 self.likes.lock().unwrap().clear();
+                self.sh().likes_count = None;
                 self.reaction_writes.clear();
                 self.dislikes.lock().unwrap().clear();
                 self.sh().disliked = false;

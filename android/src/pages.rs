@@ -1,6 +1,8 @@
 //! Светлые страницы: стек живёт в UI-потоке, данные качаются в фоне.
 
+mod library;
 pub(crate) mod recreation;
+mod snapshot;
 
 use crate::{now, sys, App, Icons, PBlock, PCard, PPage, PRow, Pages, ScrollPosition, IMAGES};
 use chrono::{Datelike, NaiveDate};
@@ -281,7 +283,9 @@ struct St {
     tab: i32,
     serial: u64,
     cache: PageCache,
+    library: library::Library,
     credits_seq: u64,
+    navigation: slint::Timer,
     search_timer: slint::Timer,
     art_timer: slint::Timer,
     waiting_parts: Vec<usize>,
@@ -297,8 +301,15 @@ fn with<R>(f: impl FnOnce(&mut St) -> R) -> Option<R> {
     ST.with(|s| s.borrow_mut().as_mut().map(f))
 }
 
+pub(crate) fn like_confirmed() { library::confirmed(); }
+
+pub(crate) fn forget_library() { snapshot::clear(); }
+
 pub fn trim() {
-    with(|s| s.cache.0.clear());
+    with(|s| {
+        s.cache.0.clear();
+        s.library.trim();
+    });
 }
 
 pub fn refresh_art() {
@@ -334,7 +345,9 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
             tab: 0,
             serial: 0,
             cache: PageCache::default(),
+            library: Default::default(),
             credits_seq: 0,
+            navigation: slint::Timer::default(),
             search_timer: slint::Timer::default(),
             art_timer: slint::Timer::default(),
             waiting_parts: Vec::new(),
@@ -342,7 +355,7 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
             menu_track: None,
         })
     });
-    ui.on_tab_clicked(tab);
+    ui.on_tab_clicked(|t| navigate_after_input(move || tab(t)));
     let p = ui.global::<Pages>();
     p.on_back(back);
     p.on_retry(|| {
@@ -424,9 +437,24 @@ pub fn open_artists(artists: &[api::Named]) {
     }
 }
 
+// Android ждёт подтверждения MotionEvent до выхода из обработчика касания.
+// Переходим после возврата в цикл Slint, без ожидания кадра по таймеру.
+// До этого момента новое нажатие заменяет предыдущее. Таймер живёт вместе с окном.
+fn navigate_after_input(action: impl Fn() + 'static) {
+    with(|s| s.navigation.start(slint::TimerMode::SingleShot, Duration::ZERO, action));
+}
+
 fn tab(t: i32) {
     with(|s| {
         let Some(ui) = s.ui.upgrade() else { return };
+        ui.invoke_refocus();
+        if s.tab != t || s.stack.len() > 1 || (t == 0 && !s.stack.is_empty()) {
+            // Порядок на панели задаёт пользователь. Дополнительные вкладки
+            // продолжают список после кнопки «Ещё».
+            let nav = ui.global::<crate::Nav>();
+            let position = |tab| nav.get_bar().iter().chain(nav.get_extra().iter()).position(|id| id == tab);
+            ui.invoke_navigate(position(t) > position(s.tab));
+        }
         if t == 0 {
             yamusic_core::diagnostics::event("Экран", "Моя волна");
             s.stack.clear();
@@ -435,9 +463,15 @@ fn tab(t: i32) {
             ui.global::<Pages>().set_shown(false);
             return;
         }
+        if s.tab == t && s.stack.len() == 1 && s.top().is_some_and(|e| e.error.is_empty()) {
+            ui.global::<Pages>().invoke_restore_scroll(Default::default());
+            s.refresh_library_top();
+            return;
+        }
         if s.tab == t && s.stack.len() > 1 {
             s.stack.truncate(1);
             s.show();
+            s.refresh_library_top();
             return;
         }
         s.tab = t;
@@ -464,13 +498,19 @@ fn push(key: Key) {
 
 fn back() {
     with(|s| {
+        if s.navigation.running() {
+            s.navigation.stop();
+            return;
+        }
         if let Some(ui) = s.ui.upgrade() {
             ui.invoke_refocus();
+            ui.invoke_navigate(false);
         }
         IMAGES.with(|images| images.cancel_pending());
         if s.stack.len() > 1 {
             s.stack.pop();
             s.show();
+            s.refresh_library_top();
         } else {
             s.stack.clear();
             s.tab = 0;
@@ -498,7 +538,11 @@ impl St {
             _ => "Подборка",
         });
         let Some(ui) = self.ui.upgrade() else { return };
+        if self.tab == 0 || !self.stack.is_empty() {
+            ui.invoke_navigate(true);
+        }
         if let Some(top) = self.stack.last_mut() {
+            if top.key == Key::Search { ui.invoke_refocus(); }
             top.scroll = ui.global::<Pages>().invoke_remember_scroll();
             // Модели и картинки закрытой страницы соберутся заново при возврате.
             top.blocks = Rc::new(VecModel::default());
@@ -511,14 +555,11 @@ impl St {
         }
         self.serial += 1;
         let id = self.serial;
-        let mut cached = self.cache.get(&key)
-            .filter(|d| key != Key::Likes || !d.tracks().is_empty())
-            .cloned();
-        if key == Key::Likes {
-            if let Some(header) = cached.as_mut().and_then(|d| d.head.first_mut()) {
-                header.text = "likes-refresh".into();
-            }
-        }
+        let cached = if let Some(slot) = self.library.get(&key) {
+            slot.visible(&key)
+        } else {
+            self.cache.get(&key).cloned()
+        };
         let hit = cached.is_some();
         self.stack.push(Entry { id, key: key.clone(), data: cached, error: String::new(), scroll: Default::default(), blocks: Rc::new(VecModel::default()), parts: Vec::new(), loaded: Vec::new() });
         self.show();
@@ -530,43 +571,22 @@ impl St {
         self.fetch_page(id, key);
     }
 
-    fn fetch_page(&self, id: u64, key: Key) {
+    fn fetch_page(&mut self, id: u64, key: Key) {
+        if self.library.get(&key).is_some() {
+            self.fetch_library(key);
+            return;
+        }
         let (api, uid) = (self.api.clone(), now::uid());
-        let previous = self.top().filter(|e| e.id == id && key == Key::Likes)
-            .and_then(|e| e.data.as_ref())
-            .and_then(|d| d.head.iter().find(|b| b.kind == TRACKS))
-            .map(|b| b.tracks.clone());
         crate::Session::spawn(move |session| {
             let res = fetch(&api, &uid, &key);
-            // Сравниваем длинный список вне UI. Совпавшие строки и картинки уже на экране.
-            let header = match (&previous, &res) {
-                (Some(old), Ok(new)) if old.as_slice() == new.tracks() => Some("likes"),
-                (Some(_), Err(_)) => Some("likes-retry"),
-                _ => None,
-            };
-            if let Some(text) = header {
-                session.post(move || { with(|s| s.likes_header(id, text)); });
-                return;
-            }
             session.post(move || {
                 with(|s| s.loaded(id, key, res));
             });
         });
     }
 
-    // До сверки с сервером кэш можно слушать, но нельзя отправлять в очередь загрузок.
-    fn likes_header(&mut self, id: u64, text: &str) {
-        let Some(entry) = self.stack.iter_mut().find(|e| e.id == id && e.key == Key::Likes) else { return };
-        let Some(header) = entry.data.as_mut().and_then(|d| d.head.first_mut()) else { return };
-        header.text = text.into();
-        if self.top().is_some_and(|e| e.id == id) {
-            self.rebuild_block(0);
-        }
-    }
-
     fn loaded(&mut self, id: u64, key: Key, res: Result<PageData, String>) {
         let Some(e) = self.stack.iter_mut().find(|e| e.id == id) else {
-            if key == Key::Likes { return; }
             if let Ok(d) = res {
                 self.cache.insert(key, &d);
             }
@@ -580,7 +600,7 @@ impl St {
                 e.error.clear();
             }
             Err(err) => {
-                log(format!("страница {key:?}: {err}"));
+                log(format!("страница {}: {err}", title_of(&key)));
                 if refreshing { return; }
                 yamusic_core::diagnostics::event("Экран", "Ошибка загрузки");
                 e.error = "Не удалось загрузить страницу".into();
@@ -635,8 +655,23 @@ impl St {
             error: e.error.clone().into(),
             blocks: ModelRc::from(e.blocks.clone()),
         });
-        if restore_scroll {
-            pages.invoke_restore_scroll(std::mem::take(&mut e.scroll));
+        let position = if restore_scroll {
+            let pos = std::mem::take(&mut e.scroll);
+            pages.invoke_restore_scroll(pos.clone());
+            pos
+        } else {
+            pages.invoke_remember_scroll()
+        };
+        // Возвращаем обложки из оперативной памяти в этом же кадре. Промахи
+        // запускают обычную фоновую загрузку. Длинный список остаётся ленивым.
+        let first = position.block.max(0) as usize;
+        let range = match e.key {
+            Key::Collection => 0..e.parts.len(),
+            Key::Likes => first..(first + 3).min(e.parts.len()),
+            _ => first..(first + 2).min(e.parts.len()),
+        };
+        for index in range.rev() {
+            self.load_part(index);
         }
         pages.set_shown(true);
         self.sync_here(&self.player.state());
@@ -675,7 +710,12 @@ impl St {
             with(|s| {
                 let pending = std::mem::take(&mut s.waiting_parts);
                 if s.top().is_none() { return; }
-                for index in pending { s.load_part(index); }
+                let Some(ui) = s.ui.upgrade() else { return };
+                let first = ui.global::<Pages>().invoke_remember_scroll().block.max(0) as usize;
+                for index in pending {
+                    // После резкого свайпа вызов от уже скрытой строки устарел.
+                    if index + 1 >= first { s.load_part(index); }
+                }
                 IMAGES.with(|images| images.prune_rows());
             });
         });
@@ -792,7 +832,10 @@ fn card(b: usize, i: usize) {
 
 /// Сменился трек или источник.
 pub fn source_changed(now: &Shared) {
-    with(|s| s.sync_here(now));
+    with(|s| {
+        s.library_changed(now);
+        s.sync_here(now);
+    });
 }
 
 /// «Сегодня», «Вчера», «24 ноября», у прошлых лет с годом.
@@ -1009,9 +1052,12 @@ fn pick(i: usize) {
 }
 
 fn more(b: usize) {
-    if let Some(key) = with(|s| s.block(b).and_then(|b| b.more.clone())).flatten() {
-        push(key);
-    }
+    let Some((id, key)) = with(|s| Some((s.top()?.id, s.block(b)?.more.clone()?))).flatten() else { return };
+    navigate_after_input(move || {
+        with(|s| {
+            if s.top().is_some_and(|e| e.id == id) { s.open(key.clone()); }
+        });
+    });
 }
 
 /// Порядок «Моих плейлистов» из шторки «Сортировка»; живёт до закрытия приложения.
@@ -1062,9 +1108,10 @@ fn chip(b: usize, i: usize) {
 }
 
 fn action(b: usize, n: i32) {
-    if n == 7 {
-        crate::download::cancel();
-        return;
+    match n {
+        7 => return crate::download::cancel(),
+        8 | 9 => return crate::download::pause(n == 8),
+        _ => {}
     }
     with(|s| {
         let Some(e) = s.top() else { return };
@@ -1163,9 +1210,7 @@ fn action(b: usize, n: i32) {
             (6, _) => {
                 if e.key == Key::Likes && block.text != "likes" {
                     if block.text == "likes-retry" {
-                        let id = e.id;
-                        s.likes_header(id, "likes-refresh");
-                        s.fetch_page(id, Key::Likes);
+                        s.retry_likes();
                     }
                     return;
                 }
@@ -1422,7 +1467,8 @@ fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Block, shown_
         if !shown_cards.is_empty() {
             let Ok(cards): Result<Rc<dyn Model<Data = PCard>>, _> = pb.cards.try_into() else { return };
             let size = px(card_dp(b.kind));
-            for (i, c) in shown_cards.iter().enumerate() {
+            // Загрузчик забирает последние запросы первыми.
+            for (i, c) in shown_cards.iter().enumerate().rev() {
                 if c.extra.starts_with("icon:") {
                     continue;
                 }
@@ -1447,8 +1493,18 @@ fn load_block_images(blocks: &Rc<VecModel<PBlock>>, bi: usize, b: &Block, shown_
         if b.kind == NUMBERED || shown_rows.is_empty() { return; }
         let Ok(rows): Result<Rc<dyn Model<Data = PRow>>, _> = pb.rows.try_into() else { return };
         let size = px(52.0).min(192);
-        for (i, t) in b.tracks[shown_rows].iter().enumerate() {
+        for (i, t) in b.tracks[shown_rows].iter().enumerate().rev() {
             let Some(uri) = &t.cover else { continue };
+            // Обложка из мини-плеера уже крупнее строки. Если она в памяти,
+            // используем тот же Image без запроса и повторного декодирования.
+            let mini = px(96.0);
+            if let Some(cover) = images.cached(&api::pic(uri, mini), mini) {
+                if let Some(mut row) = rows.row_data(i) {
+                    row.cover = cover;
+                    rows.set_row_data(i, row);
+                }
+                continue;
+            }
             let weak = Rc::downgrade(&rows);
             images.get_for_row(&api::pic(uri, size), size, weak.clone(), move |img| {
                 let Some(m) = weak.upgrade() else { return };
@@ -1620,7 +1676,7 @@ fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
             let b = landing::parse_block("CONCERTS_PERSONAL", &v);
             PageData { has_search: true, ..PageData::new("Концерты рядом", vec![Block::cards(CONCERTS, "Концерты для вас", b.cards)]) }
         }
-        Key::Collection => collection(api, uid)?,
+        Key::Collection | Key::Likes => return Err("Для библиотеки нужен контекст аккаунта".into()),
         Key::Search => {
             let sug = api.get_raw("/search/suggestions/q2v").unwrap_or_default();
             let suggest: Vec<LCard> = sug
@@ -1712,16 +1768,6 @@ fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
             let tracks = api.tracks(std::slice::from_ref(id))?;
             let title = tracks.first().map(|t| t.title.clone()).unwrap_or_else(|| "Трек недоступен".into());
             PageData::new(&title, vec![Block::tracks("", tracks)])
-        }
-        Key::Likes => {
-            let tracks = api.liked_tracks(uid)?;
-            let header = Block { text: "likes".into(), subtitle: tracks_word(tracks.len() as u64), ..Block::new(PLAY, "") };
-            let blocks = if tracks.is_empty() {
-                vec![Block { text: "Нажми на сердечко у трека, чтобы добавить его сюда".into(), ..Block::new(EMPTY, "") }]
-            } else {
-                vec![header, Block::tracks("", tracks)]
-            };
-            PageData::new("Мне нравится", blocks)
         }
         Key::LikedArtists => {
             let cards = api
@@ -1865,10 +1911,18 @@ fn likes_text(n: u64) -> String {
     }
 }
 
-fn collection(api: &Api, uid: &str) -> Result<PageData, String> {
-    let c = api.collection(uid, 8)?;
-    let likes = Block { subtitle: tracks_word(c.likes_count), more: Some(Key::Likes), ..Block::new(LIKES_HEAD, "Мне нравится") };
-    let preview = Block::tracks("", c.likes_preview.into_iter().take(3).collect());
+fn likes_page(tracks: Arc<Vec<Track>>) -> PageData {
+    let count = tracks.len() as u64;
+    let header = Block { text: "likes".into(), subtitle: tracks_word(count), ..Block::new(PLAY, "") };
+    let blocks = if tracks.is_empty() {
+        vec![Block { text: "Нажми на сердечко у трека, чтобы добавить его сюда".into(), ..Block::new(EMPTY, "") }]
+    } else {
+        vec![header, Block { tracks, ..Block::new(TRACKS, "") }]
+    };
+    PageData::new("Мне нравится", blocks)
+}
+
+fn collection(c: api::Collection) -> PageData {
     let first_names = |names: Vec<String>| names.into_iter().take(3).collect::<Vec<_>>().join(", ");
     let pls: Vec<_> = c.playlist_tabs.first().map(|t| t.1.clone()).unwrap_or_default();
     let als: Vec<_> = c.album_tabs.first().map(|t| t.1.clone()).unwrap_or_default();
@@ -1892,25 +1946,27 @@ fn collection(api: &Api, uid: &str) -> Result<PageData, String> {
         LCard { title: "Подкасты".into(), extra: "icon:podcast".into(), target: "landing:non_music:1".into(), ..Default::default() },
         LCard { title: "Детям".into(), extra: "icon:kids".into(), target: "landing:kids:0".into(), ..Default::default() },
     ];
-    let mut head = vec![likes, preview];
-    if !c.top_artists.is_empty() {
-        let cards = c
-            .top_artists
-            .iter()
-            .map(|t| LCard {
-                title: t.artist.name.clone(),
-                subtitle: format!("{} · {}", t.position, listened(t.seconds)),
-                covers: t.artist.cover.iter().cloned().collect(),
-                round: true,
-                target: format!("artist:{}", t.artist.id),
-                ..Default::default()
-            })
-            .collect();
-        head.push(Block::cards(ARTISTS, "Любимые исполнители", cards).more(Key::LikedArtists));
+    let artists = c.top_artists.iter().map(|t| LCard {
+        title: t.artist.name.clone(),
+        subtitle: format!("{} · {}", t.position, listened(t.seconds)),
+        covers: t.artist.cover.iter().cloned().collect(),
+        round: true,
+        target: format!("artist:{}", t.artist.id),
+        ..Default::default()
+    }).collect();
+    collection_blocks(tracks_word(c.likes_count), c.likes_preview, artists, tiles)
+}
+
+fn collection_blocks(count: String, preview: Vec<Track>, artists: Vec<LCard>, tiles: Vec<LCard>) -> PageData {
+    let likes = Block { subtitle: count, more: Some(Key::Likes), ..Block::new(LIKES_HEAD, "Мне нравится") };
+    let mut head = vec![likes];
+    if !preview.is_empty() { head.push(Block::tracks("", preview.into_iter().take(3).collect())); }
+    if !artists.is_empty() {
+        head.push(Block::cards(ARTISTS, "Любимые исполнители", artists).more(Key::LikedArtists));
     }
     head.push(Block::cards(TILES, "Разделы коллекции", tiles));
     head.push(Block::new(HEADING, "Ваши дизлайки").more(Key::Dislikes));
-    Ok(PageData { has_search: true, ..PageData::new("Коллекция", head) })
+    PageData { has_search: true, ..PageData::new("Коллекция", head) }
 }
 
 fn search(api: &Api, q: &str) -> Result<PageData, String> {

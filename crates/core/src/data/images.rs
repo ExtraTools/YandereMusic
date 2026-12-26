@@ -57,7 +57,14 @@ pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
         } else {
             ((px as u64 * img.width() as u64 / img.height() as u64).max(1) as u32, px)
         };
-        img = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
+        // Если сервер проигнорировал запрошенный размер, не создаём большой
+        // промежуточный буфер f32 ради миниатюры. На близких размерах и для
+        // крупной обложки плеера сохраняем исходный фильтр.
+        img = if px <= 192 && img.width() / w >= 3 && img.height() / h >= 3 {
+            image::imageops::thumbnail(&img, w, h)
+        } else {
+            image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle)
+        };
     }
     let (width, height) = (img.width(), img.height());
     Some(RgbaImage { pixels: img.into_raw(), width, height })
@@ -102,7 +109,14 @@ fn download(http: &Client, url: &str) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_BYTES && !bytes.is_empty()).then_some(bytes)
 }
 
-fn worker(http: Client, queue: Queue, on_done: OnDone) {
+fn worker(pool: Arc<Mutex<Option<Client>>>, queue: Queue, on_done: OnDone) {
+    // В Android нативный поток окна имеет повышенный приоритет. Не даём
+    // фоновым декодерам унаследовать его на время прокрутки и смены страниц.
+    #[cfg(target_os = "android")]
+    // SAFETY: nice меняет только приоритет текущего потока Linux. Ошибка
+    // безопасна, загрузчик в этом случае работает с унаследованным приоритетом.
+    unsafe { libc::nice(8); }
+    let mut client = None;
     loop {
         let (key, px) = {
             let (lock, cv) = &*queue;
@@ -114,7 +128,17 @@ fn worker(http: Client, queue: Queue, on_done: OnDone) {
             (key, px)
         };
         let src = key.rsplit_once('#').map_or(key.as_str(), |(u, _)| u);
-        let img = load_image(&http, src, px);
+        if client.is_none() {
+            // HTTP создаётся один раз при первом запросе, на рабочем потоке.
+            // Поток получает свой дескриптор общего пула и дальше не берёт этот замок.
+            let mut http = pool.lock().unwrap();
+            if http.is_none() {
+                *http = crate::http_builder().timeout(Duration::from_secs(30))
+                    .connect_timeout(Duration::from_secs(10)).build().ok();
+            }
+            client.clone_from(&http);
+        }
+        let img = client.as_ref().and_then(|http| load_image(http, src, px));
         on_done(key, img);
     }
 }
@@ -128,10 +152,14 @@ pub struct Loader {
 impl Loader {
     /// Запустить пул воркеров; `on_done` вызывается из рабочего потока.
     pub fn new(on_done: impl Fn(String, Option<RgbaImage>) + Send + Sync + 'static) -> Loader {
-        let http = crate::http_builder().timeout(Duration::from_secs(30)).build().expect("http client");
+        let http = Arc::new(Mutex::new(None));
         let queue: Queue = Default::default();
         let on_done: OnDone = Arc::new(on_done);
-        for i in 0..WORKERS {
+        #[cfg(target_os = "android")]
+        let workers = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, WORKERS));
+        #[cfg(not(target_os = "android"))]
+        let workers = WORKERS;
+        for i in 0..workers {
             let (http, queue, on_done) = (http.clone(), queue.clone(), on_done.clone());
             std::thread::Builder::new()
                 .name(format!("img{i}"))
@@ -195,6 +223,19 @@ mod tests {
         let mut bytes = Cursor::new(Vec::new());
         pixels.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
         assert!(decode(&bytes.into_inner(), 64).is_none());
+    }
+
+    #[test]
+    fn oversized_thumbnail_preserves_aspect_ratio_and_alpha() {
+        for (src, dst) in [((768, 384), (128, 64)), ((384, 768), (64, 128)), ((84, 106), (84, 106))] {
+            let rgba = [51, 35, 217, 115];
+            let pixels = image::RgbaImage::from_pixel(src.0, src.1, image::Rgba(rgba));
+            let mut buf = Cursor::new(Vec::new());
+            pixels.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+            let out = decode(buf.get_ref(), 128).unwrap();
+            assert_eq!((out.width, out.height), dst);
+            assert!(out.pixels.as_chunks::<4>().0.iter().all(|p| *p == rgba));
+        }
     }
 
     #[test]

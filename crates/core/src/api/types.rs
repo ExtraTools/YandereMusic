@@ -42,6 +42,7 @@ pub fn pic_wide(uri: &str) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(target_os = "android", derive(serde::Serialize, serde::Deserialize))]
 pub struct Named {
     pub id: String,
     pub name: String,
@@ -57,6 +58,7 @@ pub struct Named {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(target_os = "android", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct PlaylistSlot {
     pub(super) revision: u64,
     pub(super) index: usize,
@@ -64,6 +66,7 @@ pub(super) struct PlaylistSlot {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(target_os = "android", derive(serde::Serialize, serde::Deserialize))]
 pub struct Track {
     /// Позиция в исходном списке плеера до перемешивания. У добавленных вручную — `usize::MAX`.
     pub(crate) queue_index: usize,
@@ -111,6 +114,7 @@ pub struct Track {
 /// `trackParameters` из ответа API.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(target_os = "android", derive(serde::Serialize, serde::Deserialize))]
 pub struct Mood {
     pub hue: f32,
     pub energy: f32,

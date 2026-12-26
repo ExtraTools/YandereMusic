@@ -3,7 +3,7 @@ use super::{progress_changed, sys, toast};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use yamusic_core::api::{Api, Track, STOPPED};
 use yamusic_core::config::log;
 use yamusic_core::diagnostics::event;
@@ -15,8 +15,19 @@ pub(super) const PROFILES: [&str; 4] = ["Lossless", "MP3-320", "MP3-192", "Econo
 #[derive(Clone, Default)]
 pub struct Progress {
     pub active: bool,
+    pub paused: bool,
+    pub done: usize,
+    pub total: usize,
+    pub errors: usize,
     pub fraction: f32,
     pub text: String,
+}
+
+struct Active {
+    id: u64,
+    interrupt: Arc<AtomicBool>,
+    cancelled: bool,
+    time_limit: bool,
 }
 
 struct State {
@@ -26,13 +37,27 @@ struct State {
     auto: bool,
     quality: usize,
     backlog: VecDeque<Track>,
-    active: Option<Arc<AtomicBool>>,
+    active: Option<Active>,
+    revision: u64,
     progress: Option<Progress>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    generation: 0, account: None, auto_generation: 0, auto: false, quality: 0, backlog: VecDeque::new(), active: None, progress: None,
+    generation: 0, account: None, auto_generation: 0, auto: false, quality: 0, backlog: VecDeque::new(), active: None, progress: None, revision: 0,
 });
+
+static RESUME: Condvar = Condvar::new();
+
+/// Под одним замком меняются состояние очереди и номер уведомления. JNI и
+/// обновление Slint всегда идут после освобождения замка.
+fn publish(mut state: std::sync::MutexGuard<'_, State>, job: u64, finished: bool) {
+    state.revision = state.revision.wrapping_add(1);
+    let revision = state.revision;
+    let progress = state.progress.clone().unwrap_or_default();
+    drop(state);
+    sys::download_notice(job, revision, &progress);
+    progress_changed(finished);
+}
 
 pub struct Request {
     api: Arc<Api>,
@@ -85,7 +110,13 @@ pub fn logout() {
     state.auto = false;
     state.progress = None;
     state.backlog.clear();
-    if let Some(stop) = &state.active { stop.store(true, Ordering::Release); }
+    if let Some(active) = &mut state.active {
+        active.cancelled = true;
+        active.interrupt.store(true, Ordering::Release);
+        let id = active.id;
+        RESUME.notify_all();
+        publish(state, id, false);
+    }
 }
 
 pub fn on_like() -> Option<LikeCompleted> {
@@ -104,14 +135,77 @@ pub fn on_like() -> Option<LikeCompleted> {
     }))
 }
 
-pub fn cancel() {
+pub fn cancel() { command(None, Command::Cancel); }
+
+pub fn pause(paused: bool) {
+    command(None, if paused { Command::Pause } else { Command::Resume });
+}
+
+pub enum Command { Pause, Resume, Cancel, Timeout, Unavailable }
+
+/// Команды из шторки привязаны к конкретной партии. Повтор старого нажатия
+/// после смены аккаунта или после старта другой очереди не должен её затронуть.
+pub fn command(job: Option<u64>, command: Command) {
     let mut state = STATE.lock().unwrap();
-    if state.progress.as_ref().is_some_and(|p| p.active) {
-        state.backlog.clear();
-        if let Some(stop) = &state.active { stop.store(true, Ordering::Release); }
-        drop(state);
-        event("Загрузки", "Отмена");
-        toast("Останавливаем скачивание…");
+    let Some(active) = &mut state.active else { return };
+    let id = active.id;
+    if active.cancelled || job.is_some_and(|job| job != id) { return; }
+    match command {
+        Command::Pause | Command::Resume => {
+            let pause = matches!(command, Command::Pause);
+            let interrupt = active.interrupt.clone();
+            let Some(progress) = &mut state.progress else { return };
+            if progress.paused == pause || !progress.active { return; }
+            progress.paused = pause;
+            if pause {
+                // Сбрасывать флаг может только рабочий поток перед новой попыткой.
+                // Иначе быстрое «Продолжить» скроет отмену незавершённого файла.
+                interrupt.store(true, Ordering::Release);
+            } else {
+                RESUME.notify_all();
+            }
+            progress.text = status(progress);
+            publish(state, id, false);
+            event("Загрузки", if pause { "Пауза" } else { "Продолжение" });
+        }
+        Command::Cancel | Command::Timeout => {
+            active.cancelled = true;
+            active.time_limit = matches!(command, Command::Timeout);
+            active.interrupt.store(true, Ordering::Release);
+            state.backlog.clear();
+            RESUME.notify_all();
+            if let Some(progress) = &mut state.progress {
+                progress.paused = false;
+                progress.active = false;
+                progress.text = "Останавливаем скачивание…".into();
+            }
+            publish(state, id, false);
+            event("Загрузки", "Отмена");
+        }
+        Command::Unavailable => {
+            drop(state);
+            event("Загрузки", "Фоновый запуск недоступен");
+            toast("Android ограничил фоновую загрузку. Оставь приложение открытым");
+        }
+    }
+}
+
+fn status(p: &Progress) -> String {
+    let prefix = if p.paused { "Пауза · " } else { "" };
+    let errors = if p.errors == 0 { String::new() } else { format!(" · ошибок {}", p.errors) };
+    format!("{prefix}{} из {}{errors}", p.done, p.total)
+}
+
+fn ready(job: u64) -> bool {
+    let mut state = STATE.lock().unwrap();
+    loop {
+        let Some(active) = &state.active else { return false };
+        if active.id != job || active.cancelled { return false; }
+        if !state.progress.as_ref().is_some_and(|p| p.paused) {
+            active.interrupt.store(false, Ordering::Release);
+            return true;
+        }
+        state = RESUME.wait(state).unwrap();
     }
 }
 
@@ -144,58 +238,79 @@ pub fn enqueue(req: Request, quality: usize) {
 fn begin(mut state: std::sync::MutexGuard<'_, State>, req: Request, quality: usize) {
     let total = req.tracks.len();
     if total == 0 || quality >= PROFILES.len() { return; }
-    let generation = state.generation;
-    let stop = Arc::new(AtomicBool::new(false));
-    state.active = Some(stop.clone());
-
-    drop(state);
+    let job = state.revision.wrapping_add(1);
+    let interrupt = Arc::new(AtomicBool::new(false));
+    state.active = Some(Active { id: job, interrupt: interrupt.clone(), cancelled: false, time_limit: false });
+    state.progress = Some(Progress {
+        active: true,
+        total,
+        text: format!("Проверяем файлы · {total}"),
+        ..Progress::default()
+    });
+    publish(state, job, false);
     event("Загрузки", PROFILES[quality]);
-    report(generation, true, 0, total, format!("Проверяем файлы · {total}"));
     toast(format!("Скачиваем {}", crate::pages::tracks_word(total as u64)));
     let worker = std::thread::Builder::new().name("music-download".into()).spawn(move || {
-        let result = run(&req, quality, generation, &stop);
-        finish(generation, total, result);
+        let result = run(&req, quality, job, &interrupt);
+        finish(job, result);
     });
-    if worker.is_err() {
-        finish(generation, total, (0, "Не удалось запустить очередь".into()));
-    }
+    if worker.is_err() { finish(job, (0, 0, "Не удалось запустить очередь".into())); }
 }
 
-fn report(generation: u64, active: bool, done: usize, total: usize, text: String) {
+fn report(job: u64, done: usize, errors: usize) {
     let mut state = STATE.lock().unwrap();
-    if !active { state.active = None; }
-    if state.generation != generation { return; }
-    if !active { toast(text.clone()); }
-    state.progress = Some(Progress { active, fraction: done as f32 / total.max(1) as f32, text });
-    drop(state);
-    progress_changed(!active);
+    if state.active.as_ref().is_none_or(|a| a.id != job || a.cancelled) { return; }
+    let Some(p) = &mut state.progress else { return };
+    p.done = done;
+    p.errors = errors;
+    p.fraction = done as f32 / p.total.max(1) as f32;
+    p.text = status(p);
+    publish(state, job, false);
 }
 
-fn finish(generation: u64, total: usize, (done, text): (usize, String)) {
-    event("Загрузки", "Очередь завершена");
-    report(generation, false, done, total, text);
+fn finish(job: u64, (done, errors, text): (usize, usize, String)) {
+    let mut state = STATE.lock().unwrap();
+    if state.active.as_ref().is_none_or(|a| a.id != job) { return; }
+    let active = state.active.take().unwrap();
+    if let Some(p) = &mut state.progress {
+        p.active = false;
+        p.paused = false;
+        p.done = done;
+        p.errors = errors;
+        p.fraction = done as f32 / p.total.max(1) as f32;
+        p.text = if active.time_limit { format!("Лимит Android · обработано {done} из {}", p.total) } else { text };
+        let message = p.text.clone();
+        publish(state, job, true);
+        toast(message);
+        event("Загрузки", "Очередь завершена");
+    } else {
+        drop(state);
+    }
     pump();
 }
 
 pub fn safe_id(s: &str) -> String {
-    let key: String = s
-        .chars()
-        .take(80)
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if key.is_empty() {
-        "Unknown".into()
-    } else {
-        key
+    if s.is_empty() { return "Unknown".into(); }
+    if s.len() <= 80 && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+        return s.into();
     }
+    // Не сводим разные идентификаторы одинаковой длины к набору подчёркиваний.
+    // Длинным значениям оставляем компактный суффикс, чтобы уложиться в NAME_MAX.
+    use std::fmt::Write;
+    let mut key = String::from("~");
+    for byte in s.bytes().take(80) { let _ = write!(key, "{byte:02x}"); }
+    if s.len() > 80 {
+        let hash = s.bytes().fold(0xcbf29ce484222325u64, |h, c| (h ^ u64::from(c)).wrapping_mul(0x100000001b3));
+        let _ = write!(key, "-{hash:016x}");
+    }
+    key
 }
 
+/// До 1.9 нестандартные ID теряли часть символов. Старый ключ допустим
+/// только в сочетании с именем файла.
+pub(super) fn previous_id(s: &str) -> String {
+    s.chars().take(80).map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
+}
 
 /// В индексе только соответствие уже опубликованного имени и id внутри одной папки.
 /// Оно нужно для одноимённых треков из разных партий. Удалённый файл никогда не пропускаем по индексу.
@@ -248,12 +363,17 @@ impl Library {
         let stem = track_file_stem(t, naming).to_lowercase();
         let id = safe_id(&t.id);
         let sub = self.root.join(&id);
-        if self.subfolders.get(&id).is_some_and(|files| is_saved_in(files, t, naming))
-            || (sub.is_dir() && saved_already(&sub, t, naming)) { return None; }
+        let old = (id.starts_with('~') && t.version.is_empty()).then(|| previous_id(&t.id));
+        let exists = |key: &str| {
+            let dir = self.root.join(key);
+            self.subfolders.get(key).is_some_and(|files| is_saved_in(files, t, naming))
+                || (dir.is_dir() && saved_already(&dir, t, naming))
+        };
+        if exists(&id) || old.as_deref().is_some_and(exists) { return None; }
         let needs_id = !t.version.is_empty() || self.collisions.contains(&stem);
         if is_saved_in(&self.existing, t, naming) {
             return match self.owners.get(&stem) {
-                Some(id) if *id == safe_id(&t.id) => None,
+                Some(owner) if *owner == id || old.as_ref() == Some(owner) => None,
                 Some(_) => Some(sub),
                 None if needs_id => Some(sub),
                 None => None, // Непустой файл прежней версии без индекса.
@@ -277,9 +397,9 @@ impl Library {
     }
 }
 
-fn run(req: &Request, quality: usize, generation: u64, stop: &AtomicBool) -> (usize, String) {
-    if !sys::storage_permission() { return (0, "Нет доступа к папке «Музыка»".into()); }
-    let Some(music) = sys::music_dir() else { return (0, "Не нашлась папка «Музыка»".into()) };
+fn run(req: &Request, quality: usize, job: u64, stop: &AtomicBool) -> (usize, usize, String) {
+    if !sys::storage_permission() { return (0, 0, "Нет доступа к папке «Музыка»".into()); }
+    let Some(music) = sys::music_dir() else { return (0, 0, "Не нашлась папка «Музыка»".into()) };
     let relative = req.relative(quality);
     let mut library = Library::open(&music, &relative, req);
     if req.likes {
@@ -288,27 +408,42 @@ fn run(req: &Request, quality: usize, generation: u64, stop: &AtomicBool) -> (us
     // В этой папке только промежуточный файл текущей партии. Удаляем остатки после гибели процесса.
     let tmp = sys::cache_base().join("downloads").join("staging");
     if tmp.exists() && std::fs::remove_dir_all(&tmp).is_err() {
-        return (0, "Не удалось очистить временные файлы загрузки".into());
+        return (0, 0, "Не удалось очистить временные файлы загрузки".into());
     }
     let total = req.tracks.len();
     let (mut saved, mut skipped, mut failed) = (0, 0, 0);
     let mut reason = "Готово";
     let mut failed_in_row = 0;
-    for (index, t) in req.tracks.iter().enumerate() {
-        if stop.load(Ordering::Acquire) {
+    let mut reported = 0;
+    'tracks: for (index, t) in req.tracks.iter().enumerate() {
+        if !ready(job) {
             reason = "Остановлено";
             break;
         }
         let destination = library.destination(t, req.naming);
         if let Some(dir) = &destination {
-            let result = save_track_at_quality(
-                &req.api, &tmp, t, req.naming, quality == 0, [0, 0, 1, 2][quality],
-                concat!("YandereMusic ", env!("ANDROID_VERSION_NAME")), stop,
-            ).and_then(|file| {
-                let result = move_to(&file, &music, dir, stop);
-                let _ = std::fs::remove_file(file);
-                result
-            });
+            // Пропуски публикуем пачками, но перед долгим сетевым запросом
+            // счётчик уже должен учитывать все найденные файлы.
+            if index != reported {
+                report(job, index, failed);
+            }
+            let result = loop {
+                let result = save_track_at_quality(
+                    &req.api, &tmp, t, req.naming, quality == 0, [0, 0, 1, 2][quality],
+                    concat!("YandereMusic ", env!("ANDROID_VERSION_NAME")), stop,
+                ).and_then(|file| {
+                    let result = move_to(&file, &music, dir, stop);
+                    let _ = std::fs::remove_file(file);
+                    result
+                });
+                // Уже опубликованный файл учитываем ровно один раз. Временная
+                // копия при прерывании удалена, после паузы повторяем этот трек.
+                if result.is_ok() || !stop.load(Ordering::Acquire) { break result; }
+                if !ready(job) {
+                    reason = "Остановлено";
+                    break 'tracks;
+                }
+            };
             match result {
                 Ok(path) => {
                     library.record(dir, t, req.naming);
@@ -316,10 +451,6 @@ fn run(req: &Request, quality: usize, generation: u64, stop: &AtomicBool) -> (us
                     event("Загрузки", "Трек сохранён");
                     saved += 1;
                     failed_in_row = 0;
-                }
-                Err(_) if stop.load(Ordering::Acquire) => {
-                    reason = "Остановлено";
-                    break;
                 }
                 Err(e) => {
                     failed += 1;
@@ -341,12 +472,17 @@ fn run(req: &Request, quality: usize, generation: u64, stop: &AtomicBool) -> (us
             skipped += 1;
             failed_in_row = 0;
         }
-        if destination.is_some() || index % 25 == 0 || index + 1 == total {
-            report(generation, true, index + 1, total, format!("{} из {}  ·  ошибок {failed}", index + 1, total));
+        if destination.is_some() || index + 1 - reported >= 25 || index + 1 == total {
+            reported = index + 1;
+            report(job, reported, failed);
         }
     }
     let text = if req.likes {
-        format!("{reason} · новых {saved} · было {skipped} · ошибок {failed}")
+        // Не отрываем число от подписи при переносе на узких экранах.
+        let mut summary = format!("{reason} · новых {saved}");
+        if skipped > 0 { summary.push_str(&format!(" · было {skipped}")); }
+        if failed > 0 { summary.push_str(&format!(" · ошибок {failed}")); }
+        summary
     } else if reason != "Готово" {
         format!("{reason} · сохранено {} из {total}", saved + skipped)
     } else if total == 1 {
@@ -354,9 +490,10 @@ fn run(req: &Request, quality: usize, generation: u64, stop: &AtomicBool) -> (us
         else if skipped > 0 { "Трек уже сохранён".into() }
         else { "Трек сохранён в «Музыку»".into() }
     } else {
-        format!("Сохранено {} из {total}, ошибок {failed}", saved + skipped)
+        let text = format!("Сохранено {} из {total}", saved + skipped);
+        if failed > 0 { format!("{text} · ошибок {failed}") } else { text }
     };
-    (saved + skipped + failed, text)
+    (saved + skipped + failed, failed, text)
 }
 
 fn check_stop(stop: &AtomicBool) -> Result<(), String> {

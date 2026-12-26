@@ -42,6 +42,20 @@ public final class MusicActivity extends NativeActivity {
 
     public void installReady() { UpdateProvider.installReady(this); }
 
+    private static final int DOWNLOAD_NOTIFICATIONS = 14;
+    private static boolean askedForNotifications;
+
+    public void requestDownloadNotifications() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return;
+        runOnUiThread(() -> {
+            String permission = android.Manifest.permission.POST_NOTIFICATIONS;
+            if (askedForNotifications || !resumed || isFinishing() || isDestroyed()
+                    || checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+            askedForNotifications = true;
+            requestPermissions(new String[]{permission}, DOWNLOAD_NOTIFICATIONS);
+        });
+    }
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
@@ -164,10 +178,46 @@ public final class MusicActivity extends NativeActivity {
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
         if (code == 2) rescan();
+        if (code == DOWNLOAD_NOTIFICATIONS && (results.length == 0
+                || results[0] != android.content.pm.PackageManager.PERMISSION_GRANTED)) {
+            android.widget.Toast.makeText(this, "Уведомления выключены. Управлять очередью можно в настройках музыки",
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // NativeActivity получает поверхность раньше первого кадра Slint.
+    // Держим системную заставку до отрисовки окна, независимо от сети и входа.
+    private boolean presented;
+    private Runnable dismissSplash;
+
+    private static final class Splash {
+        static void install(MusicActivity activity) {
+            activity.getSplashScreen().setOnExitAnimationListener(view -> {
+                activity.dismissSplash = view::remove;
+                if (activity.presented) activity.finishSplash();
+                else view.postDelayed(activity::finishSplash, 2500);
+            });
+        }
+    }
+
+    private void finishSplash() {
+        Runnable remove = dismissSplash;
+        dismissSplash = null;
+        if (remove != null) remove.run();
+    }
+
+    // Вызывается один раз для каждого окна из потока Slint.
+    public void firstFrame() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return;
+        runOnUiThread(() -> {
+            presented = true;
+            if (dismissSplash != null) getWindow().getDecorView().postOnAnimation(this::finishSplash);
+        });
     }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (android.os.Build.VERSION.SDK_INT >= 31) Splash.install(this);
         if (state == null) accept(getIntent());
     }
 

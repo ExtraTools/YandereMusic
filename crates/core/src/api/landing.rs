@@ -46,7 +46,8 @@ pub struct Skeleton {
 }
 
 /// Карточка любого блока. Поля, которые блоку не нужны, пустые.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(target_os = "android", derive(serde::Serialize, serde::Deserialize))]
 pub struct LCard {
     pub title: String,
     pub subtitle: String,

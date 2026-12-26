@@ -25,6 +25,15 @@ pub enum Upload {
 /// «Добавлять треки в конец плейлиста».
 pub static ADD_TO_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Различаем успешный пустой блок и отсутствие ответа для каждого раздела.
+#[cfg(target_os = "android")]
+pub struct CollectionPreview {
+    pub data: Collection,
+    pub artists_loaded: bool,
+    pub playlists_loaded: bool,
+    pub albums_loaded: bool,
+}
+
 impl Api {
     /// Обложка «Мне нравится» — это плейлист kind 3.
     pub fn likes_cover(&self, uid: &str) -> Option<String> {
@@ -37,6 +46,105 @@ impl Api {
         let count = likes.pointer("/summary/count").and_then(|c| c.as_u64()).unwrap_or(0);
         let tracks = likes.get("tracks").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(parse_track).collect()).unwrap_or_default();
         Ok((count, tracks))
+    }
+
+    /// Карточка Android не показывает обложку плейлиста лайков, пропущенные лайки
+    /// и комнаты волны. Второстепенные блоки не задерживают первый список.
+    #[cfg(target_os = "android")]
+    pub fn mobile_collection(&self, preview: impl FnOnce(u64, &[Track])) -> Res<CollectionPreview> {
+        let likes = self.collection_get("/landing-blocks/collection/playlist-with-likes?count=8")?;
+        let count = likes.pointer("/summary/count").and_then(Value::as_u64)
+            .ok_or("Сервис не вернул число лайков")?;
+        let tracks: Vec<_> = likes.get("tracks").and_then(Value::as_array).into_iter().flatten()
+            .filter_map(parse_track).take(3).collect();
+        preview(count, &tracks);
+        let (top, pls, albums) = std::thread::scope(|scope| {
+            let playlists = std::thread::Builder::new().name("playlists-preview".into()).spawn_scoped(scope, || {
+                self.collection_get("/landing-blocks/collection/playlists-liked-and-playlists-created?count=8")
+            });
+            let albums = std::thread::Builder::new().name("albums-preview".into()).spawn_scoped(scope, || {
+                self.collection_get("/landing-blocks/collection/albums-liked-and-albums-presaved?count=8")
+            });
+            let top = self.collection_get("/personal/top/artists/month?count=5");
+            let pls = playlists.ok().and_then(|job| job.join().ok()).and_then(Result::ok);
+            let albums = albums.ok().and_then(|job| job.join().ok()).and_then(Result::ok);
+            (top.ok(), pls, albums)
+        });
+        Ok(CollectionPreview {
+            artists_loaded: top.is_some(),
+            playlists_loaded: pls.is_some(),
+            albums_loaded: albums.is_some(),
+            data: Collection {
+                likes_count: count,
+                likes_preview: tracks,
+                top_artists: top.as_ref().and_then(|v| v.get("artists")).and_then(Value::as_array)
+                    .into_iter().flatten().filter_map(parse_top_artist).collect(),
+                playlist_tabs: tabs(&pls.unwrap_or_default(), "playlist", parse_playlist).into(),
+                album_tabs: tabs(&albums.unwrap_or_default(), "album", parse_album).into(),
+                ..Default::default()
+            },
+        })
+    }
+
+    /// Сверяем порядок по библиотеке. При повторном входе запрашиваем описания
+    /// только новых записей. Уже открытый список не ждёт каждый пакет по 2 минуты.
+    pub fn sync_liked_tracks(
+        &self,
+        uid: &str,
+        previous: &Arc<Vec<Track>>,
+        refresh_all: bool,
+        active: impl Fn() -> bool,
+    ) -> Res<Arc<Vec<Track>>> {
+        use std::collections::{HashMap, HashSet};
+        use std::time::{Duration, Instant};
+
+        if uid.is_empty() { return Err("Ещё нет данных аккаунта".into()); }
+        let start = Instant::now();
+        let timeout = Duration::from_secs(12);
+        let value = self.send(self.req(Method::GET, &format!("/users/{uid}/likes/tracks")).timeout(timeout))?;
+        let rows = value.pointer("/library/tracks").and_then(Value::as_array).ok_or("Неполный ответ библиотеки")?;
+        let mut ids = Vec::with_capacity(rows.len());
+        let mut unique = HashSet::with_capacity(rows.len());
+        for row in rows {
+            let id = s(row.get("id")).filter(|id| !id.is_empty()).ok_or("Нет идентификатора лайка")?;
+            if unique.insert(id.clone()) { ids.push(id); }
+        }
+        if !refresh_all && ids.iter().eq(previous.iter().map(|t| &t.id)) {
+            return Ok(previous.clone());
+        }
+        let mut known = HashMap::new();
+        if !refresh_all {
+            known.extend(previous.iter().map(|track| (track.id.as_str(), track)));
+        }
+        let missing: Vec<_> = ids.iter().map(String::as_str).filter(|id| !known.contains_key(id)).collect();
+        let mut added = HashMap::with_capacity(missing.len());
+        for chunk in missing.chunks(250) {
+            if !active() { return Err("Аккаунт изменился".into()); }
+            // Первая загрузка большой библиотеки ограничена по запросам, фоновая
+            // сверка также имеет общий предел. При ошибке старый список сохраняется.
+            let wait = if previous.is_empty() {
+                timeout
+            } else {
+                let left = Duration::from_secs(30).saturating_sub(start.elapsed());
+                if left.is_zero() { return Err("Истекло время сверки лайков".into()); }
+                timeout.min(left)
+            };
+            let rows = self.send(self.req(Method::POST, "/tracks").timeout(wait).form(&[("track-ids", chunk.join(","))]))?;
+            // Пустой либо оборванный пакет с HTTP 200 нельзя принимать за
+            // удаление лайков. Недоступные записи с явным флагом учитываем отдельно.
+            let mut expected = chunk.iter().copied().collect::<HashSet<_>>();
+            for row in rows.as_array().ok_or("Неполный ответ о треках")? {
+                let id = s(row.get("id")).ok_or("Нет идентификатора трека")?;
+                if !expected.remove(id.as_str()) || row.get("available") == Some(&Value::Bool(false)) { continue; }
+                let track = parse_track(row).ok_or("Нет описания трека")?;
+                added.insert(id, track);
+            }
+            if !expected.is_empty() { return Err("Неполный ответ о треках".into()); }
+        }
+        let tracks: Vec<_> = ids.iter().filter_map(|id| {
+            added.remove(id).or_else(|| known.get(id.as_str()).map(|track| (*track).clone()))
+        }).collect();
+        if tracks == **previous { Ok(previous.clone()) } else { Ok(Arc::new(tracks)) }
     }
 
     /// `count` — сколько плейлистов и альбомов на вкладке.
@@ -199,10 +307,8 @@ impl Api {
 
     pub fn liked_ids(&self, uid: &str) -> Res<Vec<String>> {
         let v = self.get(&format!("/users/{uid}/likes/tracks"), &[])?;
-        Ok(v.pointer("/library/tracks")
-            .and_then(|t| t.as_array())
-            .map(|a| a.iter().filter_map(|x| s(x.get("id"))).collect())
-            .unwrap_or_default())
+        let items = v.pointer("/library/tracks").and_then(Value::as_array).ok_or("Неполный ответ библиотеки")?;
+        items.iter().map(|x| s(x.get("id")).filter(|id| !id.is_empty()).ok_or_else(|| "Нет идентификатора лайка".to_owned())).collect()
     }
 
     pub fn liked_tracks(&self, uid: &str) -> Res<Vec<Track>> {
@@ -426,5 +532,85 @@ fn audio_mime(name: &str) -> &'static str {
         "ogg" | "opus" => "audio/ogg",
         "wma" => "audio/x-ms-wma",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    // Только loopback. Вместе с результатом возвращаем размеры фактических запросов описаний.
+    fn sync(ids: &[u32], old: &Arc<Vec<Track>>, inactive: bool, fail: bool) -> (Res<Arc<Vec<Track>>>, Vec<usize>) {
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = server.local_addr().unwrap();
+        let api = Api::local_server(format!("http://{addr}"));
+        let library = json!({"library":{"tracks":ids.iter().map(|id|json!({"id":id})).collect::<Vec<_>>()}});
+        let worker = std::thread::spawn(move || {
+            let mut chunks = vec![];
+            for conn in server.incoming() {
+                let mut socket = conn.unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut request = String::new();
+                if reader.read_line(&mut request).unwrap() == 0 { break; }
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                    if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = size.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let result = if request.starts_with("GET /users/100/likes/tracks ") {
+                    library.clone()
+                } else {
+                    assert!(request.starts_with("POST /tracks "));
+                    let text = String::from_utf8(body).unwrap().replace("%2C", ",");
+                    let mut ids = text.strip_prefix("track-ids=").unwrap().split(',').collect::<Vec<_>>();
+                    chunks.push(ids.len());
+                    ids.reverse();
+                    ids.retain(|id| *id != "998");
+                    if fail { Value::Null } else {
+                        Value::Array(ids.iter().map(|&id| json!({"title":"Трек","id":id,"available":id!="999"})).collect())
+                    }
+                };
+                let response = json!({"result":result}).to_string();
+                write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}", response.len()).unwrap();
+            }
+            chunks
+        });
+        let result = api.sync_liked_tracks("100", old, false, || !inactive);
+        drop(TcpStream::connect(addr).unwrap());
+        (result, worker.join().unwrap())
+    }
+
+    #[test]
+    fn large_library_reuses_unchanged_tracks_and_preserves_order() {
+        let ids = (1..=509).collect::<Vec<_>>();
+        let (first, chunks) = sync(&ids, &Arc::default(), false, false);
+        assert_eq!(chunks, [250, 250, 9]);
+        let old = first.unwrap();
+        assert_eq!((old.len(), old[0].id.as_str(), old[508].id.as_str()), (509, "1", "509"));
+        let (second, chunks) = sync(&ids, &old, false, false);
+        assert!(chunks.is_empty());
+        assert!(Arc::ptr_eq(&old, &second.unwrap()));
+        let (updated, chunks) = sync(&[511, 2, 1, 2, 999], &old, false, false);
+        assert_eq!(chunks, [2]);
+        assert_eq!(updated.unwrap().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["511", "2", "1"]);
+        assert!(sync(&[], &old, false, false).0.unwrap().is_empty());
+    }
+
+    #[test]
+    fn malformed_reply_or_changed_account_never_replaces_good_data() {
+        let good = sync(&[1, 2], &Arc::default(), false, false).0.unwrap();
+        assert!(sync(&[1, 3], &good, false, true).0.is_err());
+        assert!(sync(&[1, 998], &good, false, false).0.is_err());
+        assert!(sync(&[2, 3, 998], &good, false, false).0.is_err());
+        let (cancelled, chunks) = sync(&[3], &good, true, false);
+        assert!(cancelled.is_err() && chunks.is_empty());
+        assert_eq!(good.len(), 2);
     }
 }

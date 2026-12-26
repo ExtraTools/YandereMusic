@@ -67,6 +67,7 @@ export struct ScrollPosition { block: int, offset: length }
 
 export global Pages {
     in property <bool> saving-likes;
+    in property <bool> download-paused;
     in property <string> likes-status;
     in property <float> likes-fraction;
     in property <PPage> page;
@@ -75,6 +76,9 @@ export global Pages {
     // Играет трек с этой страницы.
     in property <bool> here;
     in-out property <length> scroll;
+    // У короткой «Коллекции» высоты блоков различаются в несколько раз.
+    // Высчитываем их точно, не оценивая длину страницы по видимой части.
+    out property <bool> collection: self.page.blocks.length > 0 && self.page.blocks[0].kind == K.likes-head;
     in-out property <int> first-block;
     in-out property <length> first-base;
     in-out property <ScrollPosition> pending-scroll: { block: -1, offset: 0px };
@@ -91,8 +95,8 @@ export global Pages {
     public function restore-scroll(pos: ScrollPosition) {
         self.first-block = 0;
         self.first-base = 0px;
-        self.scroll = 0px;
-        self.pending-scroll = (pos.block > 0 || pos.offset < 0px) && pos.block < self.page.blocks.length
+        self.scroll = self.collection ? min(0px, pos.offset) : 0px;
+        self.pending-scroll = !self.collection && (pos.block > 0 || pos.offset < 0px) && pos.block < self.page.blocks.length
             ? pos : { block: -1, offset: 0px };
     }
 
@@ -894,8 +898,6 @@ component BlockView inherits Rectangle {
         : root.kind == K.likes-head ? 122px
         : 0;
     height: root.top + root.body;
-    init => { Pages.appeared(root.index); }
-    changed index => { Pages.appeared(root.index); }
 
     if root.has-heading: Heading {
         y: 0;
@@ -1556,49 +1558,58 @@ component BlockView inherits Rectangle {
         Rectangle {
             x: 84px;
             y: 6px;
-            width: parent.width - 100px;
+            width: parent.width - 100px - (Pages.saving-likes ? 64px : 0px);
             height: 56px;
             border-radius: 28px;
             background: dl-touch.pressed ? T.pressed : T.card;
             accessible-role: button;
             accessible-label: download-label.text;
             accessible-enabled: dl-touch.enabled;
-            accessible-action-default => { if dl-touch.enabled { Pages.action(root.index, Pages.saving-likes ? 7 : 6); } }
-            if Pages.saving-likes: Rectangle {
-                x: 8px;
-                width: 40px; height: 40px;
-                border-radius: 20px;
-                background: T.fg.with-alpha(0.08);
-                Rectangle {
-                    width: 13px; height: 13px;
-                    border-radius: 3px;
-                    background: T.fg;
-                }
-            }
+            property <int> action: !Pages.saving-likes ? 6 : Pages.download-paused ? 9 : 8;
+            accessible-action-default => { if dl-touch.enabled { Pages.action(root.index, self.action); } }
             HorizontalLayout {
                 alignment: center;
-                spacing: 9px;
-                if !Pages.saving-likes && root.block.text == "likes": Image {
-                    width: 21px;
-                    height: 21px;
-                    y: 17px;
-                    source: root.icons.download;
+                spacing: 8px;
+                if parent.width >= 180px && (Pages.saving-likes || root.block.text == "likes"): Image {
+                    width: 20px;
+                    height: 20px;
+                    y: 18px;
+                    source: !Pages.saving-likes ? root.icons.download : Pages.download-paused ? root.icons.play : root.icons.pause;
                     colorize: T.fg;
                 }
                 download-label := Text {
-                    text: Pages.saving-likes ? "Остановить"
+                    text: Pages.saving-likes ? (Pages.download-paused ? "Продолжить" : "Пауза")
                         : root.block.text == "likes-refresh" ? "Обновляем…"
                         : root.block.text == "likes-retry" ? "Повторить" : "Скачать всё";
                     font-weight: 700;
-                    font-size: 16px;
+                    font-size: parent.width < 144px ? 14px : 16px;
                     color: T.fg;
                     vertical-alignment: center;
+                    horizontal-alignment: center;
+                    overflow: elide;
                 }
             }
             dl-touch := TouchArea {
                 enabled: Pages.saving-likes || root.block.text != "likes-refresh";
-                clicked => { Pages.action(root.index, Pages.saving-likes ? 7 : 6); }
+                clicked => { Pages.action(root.index, parent.action); }
             }
+        }
+        if Pages.saving-likes: Rectangle {
+            x: parent.width - 72px;
+            y: 6px;
+            width: 56px;
+            height: 56px;
+            border-radius: 28px;
+            background: stop-touch.pressed ? T.pressed : T.card;
+            accessible-role: button;
+            accessible-label: "Отменить скачивание";
+            accessible-action-default => { Pages.action(root.index, 7); }
+            Rectangle {
+                width: 16px; height: 16px;
+                border-radius: 4px;
+                background: T.fg;
+            }
+            stop-touch := TouchArea { clicked => { Pages.action(root.index, 7); } }
         }
         Text {
             x: 16px;
@@ -1606,7 +1617,7 @@ component BlockView inherits Rectangle {
             width: parent.width - 32px;
             height: 23px;
             color: T.fg.with-alpha(0.68);
-            text: Pages.likes-status == "" ? root.block.subtitle : Pages.likes-status;
+            text: Pages.saving-likes ? Pages.likes-status : root.block.subtitle;
             font-size: T.caption;
             horizontal-alignment: center;
             overflow: elide;
@@ -1780,55 +1791,144 @@ export component PageView inherits Rectangle {
     property <length> bar-h: 56px;
     TouchArea { }
 
-    // У ListView координата content-y зависит от средней высоты видимых блоков.
-    // Сначала показываем нужный блок, затем один раз уточняем смещение после раскладки.
-    if Pages.pending-scroll.block >= 0: Rectangle {
-        width: 0px;
-        height: 0px;
-        init => { list.ensure-row-visible(Pages.pending-scroll.block, ScrollBehavior.instant); }
-    }
-
-    list := ListView {
-        y: root.page.overlay ? 0 : root.bar-y + root.bar-h;
-        height: root.height - self.y;
+    property <length> list-y: root.page.overlay ? 0px : root.bar-y + root.bar-h;
+    property <length> list-height: max(0px, root.height - root.list-y - root.bottom);
+    if Pages.collection: Flickable {
+        y: root.list-y;
+        height: root.list-height;
+        width: root.width;
+        content-width: self.width;
+        content-height: sections.preferred-height + 8px;
         content-y <=> Pages.scroll;
-        mouse-drag-pan-enabled: true;
-        for b[i] in root.page.blocks: Rectangle {
-            height: blk.height + (i == root.page.blocks.length - 1 ? root.bottom : 0);
-            property <length> top: self.y + list.content-y;
-            property <length> first: self.top <= 0px && self.top + self.height > 0px ? self.y : -1px;
-            changed first => {
-                if self.first >= 0px {
-                    Pages.first-block = i;
-                    Pages.first-base = self.y;
-                }
-            }
-            Timer {
-                interval: 1ms;
-                running: Pages.pending-scroll.block == i;
-                triggered => {
-                    if Pages.pending-scroll.block == i {
-                        Pages.first-block = i;
-                        Pages.first-base = parent.y;
-                        list.content-y = max(1px - parent.height, Pages.pending-scroll.offset) - parent.y;
-                        Pages.pending-scroll = { block: -1, offset: 0px };
-                    }
-                }
-            }
-
-            blk := BlockView {
-                x: (parent.width - self.width) / 2;
-                y: 0;
-                width: min(parent.width, 1120px);
+        interactive: self.content-height > self.height;
+        sections := VerticalLayout {
+            x: (parent.width - self.width) / 2;
+            y: 0px;
+            width: min(parent.width, 1120px);
+            height: self.preferred-height;
+            alignment: start;
+            for b[i] in root.page.blocks: BlockView {
                 block: b;
                 index: i;
                 icons: root.icons;
                 artist-h: root.artist-h;
+                init => { Pages.appeared(i); }
             }
         }
     }
-    if root.page.loading || root.page.error != "": Flickable {
-        y: list.y;
+    if !Pages.collection: Rectangle {
+        y: root.list-y;
+        height: root.list-height;
+        width: root.width;
+        // У ListView координата content-y зависит от средней высоты видимых блоков.
+        // Сначала показываем нужный блок, затем один раз уточняем смещение после раскладки.
+        if Pages.pending-scroll.block >= 0: Rectangle {
+            width: 0px;
+            height: 0px;
+            init => { list.ensure-row-visible(Pages.pending-scroll.block, ScrollBehavior.instant); }
+        }
+
+        list := ListView {
+            y: 0px;
+            height: parent.height;
+            content-y <=> Pages.scroll;
+            mouse-drag-pan-enabled: true;
+            for b[i] in root.page.blocks: Rectangle {
+                height: blk.height + (i == root.page.blocks.length - 1 ? 8px : 0);
+                property <length> top: self.y + list.content-y;
+                // Делегат может получить временный индекс 0, пока идёт раскладка.
+                // Далёкие блоки не должны выталкивать видимые обложки из моделей.
+                property <int> demand: self.top < list.height && self.top + self.height > 0px ? i + 1 : 0;
+                init => { if self.demand > 0 { Pages.appeared(self.demand - 1); } }
+                changed demand => { if self.demand > 0 { Pages.appeared(self.demand - 1); } }
+                property <length> first: self.top <= 0px && self.top + self.height > 0px ? self.y : -1px;
+                changed first => {
+                    if self.first >= 0px {
+                        Pages.first-block = i;
+                        Pages.first-base = self.y;
+                    }
+                }
+                Timer {
+                    interval: 1ms;
+                    running: Pages.pending-scroll.block == i;
+                    triggered => {
+                        if Pages.pending-scroll.block == i {
+                            Pages.first-block = i;
+                            Pages.first-base = parent.y;
+                            list.content-y = max(1px - parent.height, Pages.pending-scroll.offset) - parent.y;
+                            Pages.pending-scroll = { block: -1, offset: 0px };
+                        }
+                    }
+                }
+
+                blk := BlockView {
+                    x: (parent.width - self.width) / 2;
+                    y: 0;
+                    width: min(parent.width, 1120px);
+                    block: b;
+                    index: i;
+                    icons: root.icons;
+                    artist-h: root.artist-h;
+                }
+            }
+        }
+    }
+    // Только первый запуск без снимка. Неподвижные контуры сразу дают
+    // ориентир, пока сеть отвечает. Нет ни фиктивных данных, ни таймера.
+    property <bool> waiting-library: root.page.loading && (root.page.title == "Коллекция" || root.page.title == "Мне нравится");
+    if root.waiting-library: Rectangle {
+        y: root.list-y;
+        height: root.list-height;
+        width: min(1120px, root.width);
+        x: (root.width - self.width) / 2;
+        clip: true;
+        head := Rectangle {
+            x: 16px;
+            y: 6px;
+            width: parent.width - 32px;
+            height: root.page.title == "Коллекция" ? 108px : 72px;
+            border-radius: 20px;
+            background: T.card;
+            Text {
+                x: 16px;
+                width: parent.width - 32px;
+                text: root.page.title == "Коллекция" ? "Загружаем коллекцию…" : "Загружаем треки…";
+                color: T.secondary;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+        for i in (root.page.title == "Коллекция" ? 3 : 6): Rectangle {
+            x: 16px;
+            y: head.y + head.height + 16px + i * 64px;
+            width: parent.width - 32px;
+            height: 48px;
+            Rectangle {
+                x: 0px;
+                width: 48px;
+                border-radius: 8px;
+                background: T.card;
+            }
+            Rectangle {
+                x: 62px; y: 8px;
+                width: (parent.width - self.x) * (i == 1 || i == 3 ? 0.55 : 0.72);
+                height: 12px;
+                border-radius: 6px;
+                background: T.line;
+            }
+            Rectangle {
+                x: 62px; y: 29px;
+                width: (parent.width - self.x) * 0.38;
+                height: 9px;
+                border-radius: 5px;
+                background: T.line;
+            }
+        }
+    }
+    if (root.page.loading && !root.waiting-library) || root.page.error != "": Flickable {
+        y: root.list-y;
         height: max(0px, root.height - self.y - root.bottom);
         content-width: self.width;
         content-height: max(self.height, state.preferred-height + 24px);
@@ -1883,14 +1983,14 @@ export component PageView inherits Rectangle {
     // Лёжа на планшете фото не выше трёх четвертей экрана.
     property <length> artist-h: Now.artwork ? max(288px, min(root.width * 1.39, 580px, root.height * 0.72)) : 288px;
     property <length> head-h: root.page.blocks.length > 0 && root.page.blocks[0].kind == K.album-head ? K.album-height : root.artist-h;
-    property <bool> solid: !root.page.overlay || -list.content-y > root.head-h - root.bar-y - root.bar-h - 40px;
+    property <bool> solid: !root.page.overlay || -Pages.scroll > root.head-h - root.bar-y - root.bar-h - 40px;
     init => { Pages.solid-header = root.solid; }
     changed solid => { Pages.solid-header = root.solid; }
     Rectangle {
         y: 0;
         height: root.bar-y + root.bar-h;
         background: root.solid ? T.bg : @linear-gradient(180deg, #000000a6, #00000000);
-        if root.solid && list.content-y < -1px: Rectangle {
+        if root.solid && Pages.scroll < -1px: Rectangle {
             y: parent.height - 1px;
             height: 1px;
             background: T.line;
@@ -2019,7 +2119,7 @@ export component PageView inherits Rectangle {
                 commands: "M15 4l-8 8 8 8";
             }
             TouchArea {
-                clicked => { Pages.back(); }
+                clicked => { query-input.clear-focus(); Pages.back(); }
             }
         }
         // До пробела Android держит слово в preedit, не в text. Без этой проверки подсказка
@@ -2042,6 +2142,7 @@ export component PageView inherits Rectangle {
             height: parent.height;
             capture-key-pressed(e) => {
                 if e.text == Key.Back {
+                    query-input.clear-focus();
                     Pages.back();
                     return accept;
                 }

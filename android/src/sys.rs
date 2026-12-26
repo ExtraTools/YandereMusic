@@ -438,3 +438,37 @@ pub fn app_class<'a>(env: &mut Env<'a>, context: &JObject, name: &str) -> jni::e
     let class = env.call_method(loader, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"), &[(&name).into()])?.l()?;
     env.cast_local::<JClass>(class)
 }
+
+pub fn first_frame() {
+    with_env(|env, activity| {
+        env.call_method(activity, jni_str!("firstFrame"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+}
+
+/// Запрос только после явного выбора скачивания пользователем. На Android 13+
+/// отсутствие разрешения не мешает передаче, но скрывает уведомление в шторке.
+pub fn request_download_notifications() {
+    if ACTIVITY.with(|a| a.get().is_none()) { return; }
+    with_env(|env, activity| {
+        env.call_method(activity, jni_str!("requestDownloadNotifications"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+}
+
+/// Никаких имён файлов, треков, URL и данных аккаунта в уведомлении.
+pub fn download_notice(id: u64, revision: u64, p: &crate::download::Progress) {
+    let result = with_env(|env, context| {
+        let class = app_class(env, context, "app.local.yamusicrs.likes.DownloadService")?;
+        let state = if !p.active { 0 } else if p.paused { 2 } else { 1 };
+        env.call_static_method(
+            class, jni_str!("update"), jni_sig!("(Landroid/content/Context;JJIIII)V"),
+            &[JValue::Object(context), JValue::Long(id as i64), JValue::Long(revision as i64),
+                JValue::Int(state), JValue::Int(p.done as i32), JValue::Int(p.total as i32), JValue::Int(p.errors as i32)],
+        )?;
+        Ok(())
+    });
+    if result.is_none() {
+        yamusic_core::diagnostics::event("Загрузки", "Ошибка связи с уведомлением");
+    }
+}

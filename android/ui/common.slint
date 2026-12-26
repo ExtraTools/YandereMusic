@@ -469,16 +469,16 @@ export component MiniPlayer inherits Rectangle {
                 font-weight: 700;
                 overflow: elide;
             }
-            if Now.downloaded && !Now.loading: Image {
+            if Now.downloaded: Image {
                 x: root.text-left; y: 35px;
                 width: 15px; height: 15px;
                 source: Now.icons.check; colorize: root.accent;
             }
             Text {
-                x: root.text-left + (Now.downloaded && !Now.loading ? 18px : 0px);
+                x: root.text-left + (Now.downloaded ? 18px : 0px);
                 y: 33px;
                 width: max(0px, parent.width - self.x);
-                text: Now.loading ? "Загрузка…" : Now.artists;
+                text: Now.artists != "" ? Now.artists : Now.artist;
                 color: root.ink.with-alpha(0.76);
                 font-size: T.caption;
                 overflow: elide;

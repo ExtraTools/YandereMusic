@@ -15,6 +15,7 @@ mod catalog;
 use api::{Api, Track};
 use names::Naming;
 
+static NOTICES: Mutex<Vec<(u64, u64, queue::Progress)>> = Mutex::new(Vec::new());
 static ORDER: AtomicUsize = AtomicUsize::new(0);
 static REQUESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static STORE: AtomicUsize = AtomicUsize::new(0);
@@ -61,6 +62,9 @@ pub mod config {
 }
 mod sys {
     use super::*;
+    pub fn download_notice(id: u64, revision: u64, progress: &queue::Progress) {
+        NOTICES.lock().unwrap().push((id, revision, progress.clone()));
+    }
     pub fn music_dir() -> Option<PathBuf> { Some("Music".into()) }
     pub fn open_audio(_: &Path) -> Option<std::fs::File> { None }
     pub fn storage_permission() -> bool { true }
@@ -159,6 +163,7 @@ fn run(ids: &[&str]) -> Vec<String> {
 fn reset() {
     wait_for(|| !queue::busy());
     queue::logout();
+    NOTICES.lock().unwrap().clear();
     STORE.store(0, Ordering::Release);
     ORDER.store(0, Ordering::Release);
     HOLD.store(false, Ordering::Release);
@@ -207,6 +212,8 @@ fn empty_duplicate_cancel_resume_and_consecutive_errors() {
     assert_eq!(run(&["1","4"]),["4"]);
     assert_eq!(run(&["err1","5"]),["err1","5"]);
     assert_eq!(run(&["err1","err2","err3","err4","err5","6"]).len(),5);
+    let p = queue::progress();
+    assert_eq!((p.done, p.total, p.errors, p.active), (5, 6, 5, false));
     assert_eq!(run(&["err1","err2","err3","err4","1","err5","6"]).len(),6);
     assert_eq!(queue::progress().fraction, 1.0);
     assert!(!queue::progress().active);
@@ -329,6 +336,7 @@ fn storage_cancel_disk_full_and_no_overwrite() {
     assert_eq!(run(&["full","not-saved"]), ["full"]);
     assert!(!dir.join(".pending").exists());
     assert!(queue::progress().text.contains("Не хватает места"));
+    assert_eq!(queue::progress().errors, 1);
     STORE.store(1, Ordering::Release);
     assert_eq!(run(&["normal"]), ["normal"]);
     assert_eq!(std::fs::read(dir.join("Артист - normal.mp3")).unwrap(), b"normal");
@@ -388,4 +396,137 @@ fn provider_timeout_keeps_the_last_index_until_success() {
     STORE.store(0, Ordering::Release);
     assert!(catalog::refresh().1);
     assert!(!catalog::contains(&known));
+}
+
+
+#[test]
+fn pause_retries_only_the_incomplete_file_and_rejects_stale_actions() {
+    reset();
+    enqueue(&["до", "hold", "после"]);
+    wait_for(|| HOLD.load(Ordering::Acquire));
+    let job = NOTICES.lock().unwrap().last().unwrap().0;
+    queue::command(Some(job.wrapping_sub(1)), queue::Command::Cancel);
+    queue::command(Some(job), queue::Command::Unavailable);
+    queue::pause(true);
+    queue::pause(true);
+    RELEASE.store(true, Ordering::Release);
+    let p = queue::progress();
+    assert!(p.active && p.paused);
+    assert_eq!((p.done, p.total, p.errors), (1, 3, 0));
+    assert_eq!(REQUESTS.lock().unwrap().as_slice(), ["до", "hold"]);
+    queue::command(Some(job), queue::Command::Resume);
+    assert_eq!(finish(), ["до", "hold", "hold", "после"]);
+    let p = queue::progress();
+    assert!(!p.active && !p.paused);
+    assert_eq!((p.done, p.total, p.errors), (3, 3, 0));
+    assert!(run(&["до", "hold", "после"]).is_empty());
+    let _ = std::fs::remove_file("Music/YandexMusic/Likes/Lossless/Артист - hold.mp3");
+}
+
+#[test]
+fn cancel_or_android_timeout_unblocks_paused_worker() {
+    for timeout in [false, true] {
+        reset();
+        enqueue(&["hold", "запрещено"]);
+        wait_for(|| HOLD.load(Ordering::Acquire));
+        let job = NOTICES.lock().unwrap().last().unwrap().0;
+        queue::command(Some(job), queue::Command::Pause);
+        RELEASE.store(true, Ordering::Release);
+        if timeout {
+            queue::command(Some(job), queue::Command::Timeout);
+        } else {
+            queue::cancel();
+        }
+        queue::pause(false);
+        assert_eq!(finish(), ["hold"]);
+        assert!(!queue::progress().active);
+        assert_eq!(queue::progress().text.contains("Лимит Android"), timeout);
+        assert!(!Path::new("Music/YandexMusic/Likes/Lossless/Артист - hold.mp3").exists());
+    }
+}
+
+#[test]
+fn logout_during_pause_cannot_resume_an_old_account() {
+    reset();
+    enqueue(&["hold", "чужой"]);
+    wait_for(|| HOLD.load(Ordering::Acquire));
+    let job = NOTICES.lock().unwrap().last().unwrap().0;
+    queue::pause(true);
+    queue::logout();
+    queue::login(Arc::new(Api), player::Player(true));
+    RELEASE.store(true, Ordering::Release);
+    queue::command(Some(job), queue::Command::Resume);
+    assert_eq!(finish(), ["hold"]);
+    assert!(queue::progress().text.is_empty());
+    assert_eq!(run(&["новый"]), ["новый"]);
+}
+
+#[test]
+fn saved_files_count_before_the_first_network_request_finishes() {
+    reset();
+    let saved = ["пропуск1", "пропуск2", "пропуск3"];
+    assert_eq!(run(&saved), saved);
+    assert!(!queue::progress().text.contains("ошибок"));
+    reset();
+    enqueue(&["пропуск1", "пропуск2", "пропуск3", "hold"]);
+    wait_for(|| HOLD.load(Ordering::Acquire));
+    queue::pause(true);
+    let status = queue::progress();
+    let notice = NOTICES.lock().unwrap().last().unwrap().2.clone();
+    queue::cancel();
+    RELEASE.store(true, Ordering::Release);
+    assert_eq!(finish(), ["hold"]);
+    for p in [status, notice] {
+        assert!(p.active && p.paused);
+        assert_eq!((p.done, p.total, p.errors), (3, 4, 0));
+    }
+}
+
+#[test]
+fn rapid_resume_keeps_interrupt_until_the_worker_restarts_the_same_track() {
+    reset();
+    enqueue(&["hold", "rapid-end"]);
+    wait_for(|| HOLD.load(Ordering::Acquire));
+    let job = NOTICES.lock().unwrap().last().unwrap().0;
+    for _ in 0..3 {
+        queue::command(Some(job), queue::Command::Pause);
+        queue::command(Some(job), queue::Command::Resume);
+    }
+    RELEASE.store(true, Ordering::Release);
+    assert_eq!(finish(), ["hold", "hold", "rapid-end"]);
+    let p = queue::progress();
+    assert_eq!((p.done, p.total, p.errors, p.active, p.paused), (2, 2, 0, false, false));
+    wait_for(|| NOTICES.lock().unwrap().iter().any(|(id, _, p)| *id == job && !p.active));
+    let notices = NOTICES.lock().unwrap();
+    let mut group: Vec<_> = notices.iter().filter(|(id, _, _)| *id == job).collect();
+    group.sort_by_key(|(_, revision, _)| revision);
+    assert_eq!(group.iter().filter(|(_, _, p)| p.paused).count(), 3);
+    assert!(group.windows(2).all(|pair| pair[0].1 < pair[1].1 && pair[0].2.done <= pair[1].2.done));
+    let last = &group.last().unwrap().2;
+    assert_eq!((last.done, last.total, last.errors, last.active), (2, 2, 0, false));
+    std::fs::remove_file("Music/YandexMusic/Likes/Lossless/Артист - hold.mp3").unwrap();
+}
+
+#[test]
+fn legacy_non_ascii_id_requires_the_matching_filename() {
+    reset();
+    let id = "тепло";
+    let other = "север";
+    assert_ne!(queue::safe_id(id), queue::safe_id(other));
+    assert_eq!(queue::previous_id(id), queue::previous_id(other));
+    let folder = Path::new("Music/YandexMusic/Likes/Lossless").join(queue::previous_id(id));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("Артист - тепло.mp3"), b"legacy").unwrap();
+    catalog::refresh();
+    let saved = |t: &Track| {
+        let present = catalog::contains(&catalog::local_key(t));
+        assert_eq!(catalog::open(t).next().is_some(), present);
+        present
+    };
+    assert!(saved(&track(id)));
+    assert!(!saved(&track(other)));
+    assert!(!saved(&Track { version: "live".into(), ..track(id) }));
+    assert_eq!(run(&[id, other]), [other]);
+    assert!(run(&[id, other]).is_empty());
+    assert!(saved(&track(other)));
 }

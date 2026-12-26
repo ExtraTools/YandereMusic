@@ -1,5 +1,5 @@
 //! Индекс читаемых загрузок. Идентификатор важнее имени, в том числе в «Моей волне».
-use super::{queue::{safe_id, PROFILES}, sys};
+use super::{queue::{previous_id, safe_id, PROFILES}, sys};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -57,6 +57,10 @@ fn legacy_stems(t: &Track) -> impl Iterator<Item = String> {
 pub fn local_key(t: &Track) -> String {
     let mut key = safe_id(&t.id);
     if t.version.is_empty() {
+        if key.starts_with('~') {
+            key.push('\t');
+            key.push_str(&previous_id(&t.id));
+        }
         for stem in legacy_stems(t) {
             key.push('\t');
             key.push_str(&stem.to_lowercase());
@@ -72,8 +76,17 @@ pub fn contains(key: &str) -> bool {
     let id = keys.next().unwrap_or_default();
     if index.pending.contains_key(id) { return true; }
     let Some(catalog) = &index.current else { return false };
-    catalog.by_id.contains_key(id)
-        || keys.any(|stem| catalog.legacy.contains_key(stem))
+    if catalog.by_id.contains_key(id) { return true; }
+    if id.starts_with('~') {
+        let Some(old) = keys.next() else { return false };
+        if let Some(paths) = catalog.by_id.get(old) {
+            if paths.iter().filter_map(|path| path.file_stem()?.to_str())
+                .any(|stem| keys.clone().any(|key| key == stem.to_lowercase())) {
+                return true;
+            }
+        }
+    }
+    keys.any(|stem| catalog.legacy.contains_key(stem))
 }
 
 impl Catalog {
@@ -130,6 +143,14 @@ impl Catalog {
     fn candidates(&self, t: &Track, id: &str, mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
         if let Some(known) = self.by_id.get(id) {
             paths.extend_from_slice(known);
+        }
+        if id.starts_with('~') && t.version.is_empty() && paths.is_empty() {
+            if let Some(known) = self.by_id.get(&previous_id(&t.id)) {
+                paths.extend(known.iter().filter(|path| {
+                    let Some(stem) = path.file_stem().and_then(|v| v.to_str()) else { return false };
+                    legacy_stems(t).any(|s| s.to_lowercase() == stem.to_lowercase())
+                }).cloned());
+            }
         }
         // В старых именах отсутствует версия. Для ремиксов и live нужен точный ID.
         let rank = |path: &PathBuf| (priority(path), path.extension().is_none_or(|ext| ext != "flac"), path.clone());

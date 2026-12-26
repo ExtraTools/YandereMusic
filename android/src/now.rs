@@ -3,7 +3,7 @@
 
 use crate::covers::Images;
 use crate::{App, ArtistCard, DeviceRow, Now, Row};
-use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -60,8 +60,9 @@ struct State {
 
 thread_local! {
     static NOW: RefCell<Option<State>> = const { RefCell::new(None) };
-    // id трека отдельно от NOW: картинка из кэша приходит прямо внутри with().
-    static PLAYING: RefCell<String> = const { RefCell::new(String::new()) };
+    // Обложка может измениться при том же ID. Колбэк из кэша вызывается
+    // прямо внутри with(), поэтому номер запроса хранится отдельно от NOW.
+    static ART_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, Copy)]
@@ -77,7 +78,7 @@ fn set_pic(now: &Now, pic: Pic, img: Image) {
         Pic::Cover => now.set_cover(img),
         Pic::CoverBig => now.set_cover_big(img),
         Pic::Avatar => now.set_avatar(img),
-        Pic::Cutout => now.set_cutout(fade_bottom(&img)),
+        Pic::Cutout => now.set_cutout(img),
     }
 }
 
@@ -102,7 +103,7 @@ fn deliver<T: Send + 'static>(session: crate::Session, id: String, res: api::Res
 
 pub fn clear(ui: &App) {
     NOW.with(|n| n.take());
-    PLAYING.with(|p| p.borrow_mut().clear());
+    ART_GENERATION.set(ART_GENERATION.get().wrapping_add(1));
     let now = ui.global::<Now>();
     now.set_has_track(false);
     now.set_track_id("".into());
@@ -191,18 +192,34 @@ pub fn refresh_art() {
 }
 
 fn load_art(s: &State, ui: &App, t: &Track) {
+    let generation = ART_GENERATION.get().wrapping_add(1);
+    ART_GENERATION.set(generation);
     let px = |dp: f32| (dp * ui.window().scale_factor()).round() as u32;
     let image = |s: &State, uri: Option<&String>, size: u32, pic: Pic| {
         let Some(uri) = uri else { return };
-        let (weak, id) = (s.ui.clone(), t.id.clone());
-        s.images.get(&api::pic(uri, size), size, move |img| {
+        let weak = s.ui.clone();
+        let deliver = move |img: &Image| {
+            if ART_GENERATION.get() != generation { return; }
             let Some(ui) = weak.upgrade() else { return };
-            if PLAYING.with(|p| *p.borrow() == id) {
-                set_pic(&ui.global::<Now>(), pic, img.clone());
-            }
-        });
+            set_pic(&ui.global::<Now>(), pic, img.clone());
+        };
+        let url = api::pic(uri, size);
+        if matches!(pic, Pic::Cutout) {
+            s.images.get_portrait(&url, size, deliver);
+        } else {
+            s.images.get(&url, size, deliver);
+        }
     };
     let first = t.artist_list.first();
+    if let Some(uri) = &t.cover {
+        let size = px(52.0).clamp(1, 192);
+        let now = ui.global::<Now>();
+        if now.get_cover().size().width == 0 {
+            if let Some(row) = s.images.cached(&api::pic(uri, size), size) {
+                set_pic(&now, Pic::Cover, row);
+            }
+        }
+    }
     image(s, t.cover.as_ref(), px(96.0), Pic::Cover);
     image(s, t.cover.as_ref(), px(355.0), Pic::CoverBig);
     image(s, first.and_then(|a| a.cover.as_ref()), px(52.0), Pic::Avatar);
@@ -212,11 +229,15 @@ fn load_art(s: &State, ui: &App, t: &Track) {
 /// Заиграл другой трек: всё про старый убрать, про новый — запросить.
 pub fn track_changed(track: Option<&Track>) {
     with(|s| {
-        if s.track.as_ref().map(|t| &t.id) == track.map(|t| &t.id) {
-            return;
-        }
+        let same = s.track.as_ref().zip(track).filter(|(old, t)| old.id == t.id);
+        let keep_art = same.is_some_and(|(old, t)| old.cover == t.cover);
+        let keep_artist = same.is_some_and(|(old, t)| old.artist_list.first() == t.artist_list.first());
+        if (s.track.is_none() && track.is_none()) || same.is_some_and(|(old, t)| {
+            keep_art && keep_artist && old.artists == t.artists && old.title == t.title
+                && old.version == t.version && old.lyrics == t.lyrics && old.explicit == t.explicit
+        }) { return; }
         s.track = track.cloned();
-        PLAYING.with(|p| *p.borrow_mut() = track.map(|t| t.id.clone()).unwrap_or_default());
+        if track.is_none() { ART_GENERATION.set(ART_GENERATION.get().wrapping_add(1)); }
         s.synced.clear();
         s.artists.clear();
         s.similar.clear();
@@ -226,7 +247,6 @@ pub fn track_changed(track: Option<&Track>) {
             now.set_has_track(false);
             return;
         };
-        now.set_has_track(true);
         now.set_local_key(crate::download::local_key(t).into());
         now.set_title(t.title.clone().into());
         now.set_version(t.version.clone().into());
@@ -240,11 +260,16 @@ pub fn track_changed(track: Option<&Track>) {
         now.set_lyric(-1);
         now.set_artist_cards(ModelRc::default());
         now.set_similar(ModelRc::default());
-        for pic in [Pic::Cover, Pic::CoverBig, Pic::Avatar, Pic::Cutout] {
-            set_pic(&now, pic, Image::default());
+        if !keep_art {
+            set_pic(&now, Pic::Cover, Image::default());
+            set_pic(&now, Pic::CoverBig, Image::default());
         }
-
+        if !keep_artist {
+            set_pic(&now, Pic::Avatar, Image::default());
+            set_pic(&now, Pic::Cutout, Image::default());
+        }
         load_art(s, &ui, t);
+        now.set_has_track(true);
 
         if t.lyrics {
             let (api, id) = (s.api.clone(), t.id.clone());
@@ -517,21 +542,6 @@ pub fn track_row(t: &Track) -> Row {
         cover: Image::default(),
         explicit: t.explicit,
     }
-}
-
-/// Фото исполнителя тает книзу, к плашке трека, как у оригинала.
-fn fade_bottom(img: &Image) -> Image {
-    let Some(mut buf): Option<SharedPixelBuffer<Rgba8Pixel>> = img.to_rgba8() else { return img.clone() };
-    let (w, h) = (buf.width() as usize, buf.height() as usize);
-    let pixels = buf.make_mut_slice();
-    for y in h * 6 / 10..h {
-        let k = ((0.92 - y as f32 / h as f32) / 0.32).clamp(0.0, 1.0);
-        let k = k * k * (3.0 - 2.0 * k);
-        for p in &mut pixels[y * w..(y + 1) * w] {
-            p.a = (p.a as f32 * k) as u8;
-        }
-    }
-    Image::from_rgba8(buf)
 }
 
 pub fn time(sec: f32) -> String {
