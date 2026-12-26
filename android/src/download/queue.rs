@@ -1,6 +1,9 @@
-//! Очередь принадлежит процессу. Данные разных входов не смешиваются, у каждой партии свой флаг отмены.
+//! Одна активная партия. Снимки отправляем в поток настроек под замком
+//! состояния, чтобы выход из аккаунта всегда следовал за последней записью.
+use super::journal::{Batch, Book, Disk, Live};
+use std::net::IpAddr;
 use super::{progress_changed, sys, toast};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -16,6 +19,7 @@ pub(super) const PROFILES: [&str; 4] = ["Lossless", "MP3-320", "MP3-192", "Econo
 pub struct Progress {
     pub active: bool,
     pub paused: bool,
+    pub waiting: Wait,
     pub done: usize,
     pub total: usize,
     pub errors: usize,
@@ -23,7 +27,33 @@ pub struct Progress {
     pub text: String,
 }
 
+#[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
+pub enum Wait {
+    #[default]
+    None,
+    Network,
+    Wifi,
+}
+
+#[derive(Copy, Clone, Default, PartialEq, Eq)]
+pub enum Network {
+    #[default]
+    Offline,
+    Online,
+    Wifi(IpAddr),
+}
+
+impl Network {
+    fn waiting(self, wifi: bool) -> Wait {
+        if wifi && !matches!(self, Self::Wifi(_)) { Wait::Wifi }
+        else if self == Self::Offline { Wait::Network }
+        else { Wait::None }
+    }
+}
+
 struct Active {
+    generation: u64,
+    network: Network,
     id: u64,
     interrupt: Arc<AtomicBool>,
     cancelled: bool,
@@ -36,14 +66,16 @@ struct State {
     auto_generation: u64,
     auto: bool,
     quality: usize,
-    backlog: VecDeque<Track>,
+    wifi_only: bool,
+    restoring: bool,
+    book: Book,
     active: Option<Active>,
     revision: u64,
     progress: Option<Progress>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    generation: 0, account: None, auto_generation: 0, auto: false, quality: 0, backlog: VecDeque::new(), active: None, progress: None, revision: 0,
+    generation: 0, account: None, auto_generation: 0, auto: false, quality: 0, wifi_only: false, restoring: false, book: Book::EMPTY, active: None, progress: None, revision: 0,
 });
 
 static RESUME: Condvar = Condvar::new();
@@ -61,10 +93,10 @@ fn publish(mut state: std::sync::MutexGuard<'_, State>, job: u64, finished: bool
 
 pub struct Request {
     api: Arc<Api>,
-    folder: PathBuf,
-    naming: Naming,
+    pub(super) folder: PathBuf,
+    pub(super) naming: Naming,
     pub tracks: Vec<Track>,
-    likes: bool,
+    pub(super) likes: bool,
 }
 
 impl Request {
@@ -81,26 +113,150 @@ impl Request {
 }
 
 pub fn busy() -> bool {
-    STATE.lock().unwrap().active.is_some()
+    let state = STATE.lock().unwrap();
+    state.active.is_some() || state.restoring
 }
 
 pub fn progress() -> Progress {
     STATE.lock().unwrap().progress.clone().unwrap_or_default()
 }
 
-pub fn configure(quality: usize, auto: bool) {
+/// Во время ожидания сеть будит рабочий поток через Condvar, без таймера.
+fn route_changed(mut state: std::sync::MutexGuard<'_, State>, interrupt: bool) {
+    let Some(active) = &state.active else { return };
+    if active.cancelled { return; }
+    let id = active.id;
+    let wait = active.network.waiting(state.wifi_only);
+    if interrupt || wait != Wait::None { active.interrupt.store(true, Ordering::Release); }
+    RESUME.notify_all();
+    let Some(p) = &mut state.progress else { return };
+    if p.waiting != wait {
+        p.waiting = wait;
+        p.text = status(p);
+        publish(state, id, false);
+    }
+}
+
+pub fn network(job: u64, net: Network) {
+    let mut state = STATE.lock().unwrap();
+    let wifi_only = state.wifi_only;
+    let Some(active) = state.active.as_mut() else { return };
+    if active.id != job || active.cancelled { return; }
+    let previous = std::mem::replace(&mut active.network, net);
+    route_changed(state, wifi_only && previous != net);
+}
+
+pub fn configure(quality: usize, auto: bool, wifi_only: bool) {
     let mut state = STATE.lock().unwrap();
     state.quality = quality.min(3);
     state.auto = auto;
     if !auto {
         state.auto_generation = state.auto_generation.wrapping_add(1);
-        state.backlog.clear();
+        if !state.book.backlog.is_empty() {
+            state.book.backlog.clear();
+            if !state.restoring { state.book.save(); }
+        }
+    }
+    if state.wifi_only != wifi_only {
+        state.wifi_only = wifi_only;
+        route_changed(state, wifi_only);
     }
 }
 
 pub fn login(api: Arc<Api>, player: Player) {
-    STATE.lock().unwrap().account = Some((api, player));
+    let owner = api.download_scope();
+    let mut state = STATE.lock().unwrap();
+    state.account = Some((api, player));
+    if state.book.owner != owner {
+        state.generation = state.generation.wrapping_add(1);
+        state.book = Book { owner: owner.clone(), ..Book::EMPTY };
+        state.progress = None;
+        state.restoring = owner.is_some();
+        if let Some(owner) = owner {
+            super::post_disk(Disk::Restore { owner, generation: state.generation });
+        }
+        if let Some(active) = state.active.as_mut() {
+            active.cancelled = true;
+            active.interrupt.store(true, Ordering::Release);
+            let id = active.id;
+            RESUME.notify_all();
+            publish(state, id, false);
+            return;
+        }
+    }
+    drop(state);
     pump();
+}
+
+pub(super) fn restored(generation: u64, book: Option<Book>) {
+    let mut state = STATE.lock().unwrap();
+    if state.generation != generation || !state.restoring { return; }
+    state.restoring = false;
+    if let Some(mut book) = book {
+        // После гибели процесса начинаем только по нажатию. Неподтверждённых
+        // лайков здесь нет, повторного запроса коллекции не делаем.
+        if state.auto && !book.backlog.is_empty() {
+            let Some((api, _)) = &state.account else { return };
+            let tracks = book.backlog.drain(..).map(Arc::unwrap_or_clone).collect();
+            let req = Request::new(api.clone(), "Likes".into(), Naming::Plain, tracks, true);
+            book.pending.push_back(Arc::new(Batch::from_request(req, state.quality)));
+        }
+        book.backlog = std::mem::take(&mut state.book.backlog);
+        state.book = book;
+        state.book.save();
+    }
+    let saved = !state.book.pending.is_empty();
+    drop(state);
+    if saved { toast("Очередь сохранена. Продолжи в настройках загрузок"); }
+    progress_changed(false);
+    pump();
+}
+
+/// Действия применяются к одной партии с её собственной папкой и качеством.
+pub fn saved_batches() -> (String, String) {
+    let state = STATE.lock().unwrap();
+    let label = |batch: Option<&Arc<Batch>>| batch.map(|b| {
+        let folder = match b.folder.components().next().and_then(|c| c.as_os_str().to_str()) {
+            Some("Likes") => "Лайки",
+            Some("Albums") => "Альбом",
+            Some("Playlists") => "Плейлист",
+            _ => "Треки",
+        };
+        format!("{folder} · {} · {}", crate::pages::tracks_word(b.tracks.len() as u64), PROFILES[b.quality])
+    }).unwrap_or_default();
+    (label(state.book.pending.front()), label(state.book.failed.front()))
+}
+
+pub fn saved_likes() -> (String, bool) {
+    let state = STATE.lock().unwrap();
+    for (errors, list) in [(false, &state.book.pending), (true, &state.book.failed)] {
+        if let Some(batch) = list.iter().find(|b| b.likes) {
+            let action = if errors { "Повторить ошибки" } else { "Продолжить" };
+            return (format!("{action} · {} · {}", batch.tracks.len(), PROFILES[batch.quality]), errors);
+        }
+    }
+    Default::default()
+}
+
+pub fn continue_saved(errors: bool, only_likes: bool) {
+    let mut state = STATE.lock().unwrap();
+    if state.active.is_some() || state.restoring { return; }
+    let Some((api, _)) = state.account.clone() else { return };
+    let list = if errors { &mut state.book.failed } else { &mut state.book.pending };
+    let Some(index) = list.iter().position(|b| !only_likes || b.likes) else { return };
+    let Some(batch) = list.remove(index) else { return };
+    launch(state, api, batch);
+}
+
+pub fn forget_saved() {
+    let mut state = STATE.lock().unwrap();
+    if state.active.is_some() || state.restoring { return; }
+    state.book.pending.clear();
+    state.book.failed.clear();
+    state.book.save();
+    state.progress = None;
+    drop(state);
+    progress_changed(false);
 }
 
 pub fn logout() {
@@ -109,7 +265,9 @@ pub fn logout() {
     state.account = None;
     state.auto = false;
     state.progress = None;
-    state.backlog.clear();
+    state.restoring = false;
+    state.book = Book::EMPTY;
+    super::post_disk(Disk::Clear);
     if let Some(active) = &mut state.active {
         active.cancelled = true;
         active.interrupt.store(true, Ordering::Release);
@@ -128,8 +286,9 @@ pub fn on_like() -> Option<LikeCompleted> {
         if res.is_err() { return; }
         let mut state = STATE.lock().unwrap();
         if generation != state.generation || auto_generation != state.auto_generation || !state.auto { return; }
-        state.backlog.retain(|prev| prev.id != t.id);
-        if added { state.backlog.push_back(t.clone()); }
+        state.book.backlog.retain(|prev| prev.id != t.id);
+        if added { state.book.backlog.push_back(Arc::new(t.clone())); }
+        if !state.restoring && state.active.is_some() { state.book.save(); }
         drop(state);
         pump();
     }))
@@ -172,7 +331,11 @@ pub fn command(job: Option<u64>, command: Command) {
             active.cancelled = true;
             active.time_limit = matches!(command, Command::Timeout);
             active.interrupt.store(true, Ordering::Release);
-            state.backlog.clear();
+            if matches!(command, Command::Cancel) {
+                state.book.live = None;
+                state.book.backlog.clear();
+                state.book.save();
+            }
             RESUME.notify_all();
             if let Some(progress) = &mut state.progress {
                 progress.paused = false;
@@ -191,19 +354,29 @@ pub fn command(job: Option<u64>, command: Command) {
 }
 
 fn status(p: &Progress) -> String {
-    let prefix = if p.paused { "Пауза · " } else { "" };
+    let prefix = if p.paused { "Пауза · " } else {
+        match p.waiting {
+            Wait::None => "",
+            Wait::Wifi => "Ждём Wi-Fi · ",
+            Wait::Network => "Ждём сеть · ",
+        }
+    };
     let errors = if p.errors == 0 { String::new() } else { format!(" · ошибок {}", p.errors) };
     format!("{prefix}{} из {}{errors}", p.done, p.total)
 }
 
-fn ready(job: u64) -> bool {
+// Локальные файлы проверяем и без интернета. Перед каждым сетевым
+// запросом снова сверяем ограничение и текущий адрес Wi-Fi.
+fn ready(job: u64, transfer: bool) -> Option<Network> {
     let mut state = STATE.lock().unwrap();
     loop {
-        let Some(active) = &state.active else { return false };
-        if active.id != job || active.cancelled { return false; }
-        if !state.progress.as_ref().is_some_and(|p| p.paused) {
+        let active = state.active.as_ref()?;
+        if active.id != job || active.cancelled { return None; }
+        let net = active.network;
+        let allowed = !transfer || net.waiting(state.wifi_only) == Wait::None;
+        if allowed && !state.progress.as_ref().is_some_and(|p| p.paused) {
             active.interrupt.store(false, Ordering::Release);
-            return true;
+            return Some(if state.wifi_only { net } else { Network::Online });
         }
         state = RESUME.wait(state).unwrap();
     }
@@ -212,14 +385,15 @@ fn ready(job: u64) -> bool {
 /// Выделение очереди и извлечение из backlog выполняются в одной критической секции.
 fn pump() {
     let mut state = STATE.lock().unwrap();
-    if state.active.is_some() || !state.auto || state.backlog.is_empty() { return; }
+    if state.restoring || state.active.is_some() || !state.auto || state.book.backlog.is_empty() { return; }
     let Some((api, player)) = state.account.clone() else { return };
     let st = player.state();
     if st.status == Status::Ready && !st.has_plus {
-        state.backlog.clear();
+        state.book.backlog.clear();
+        state.book.save();
         return;
     }
-    let tracks = state.backlog.drain(..).filter(|t| player.is_liked(&t.id)).collect();
+    let tracks = state.book.backlog.drain(..).filter(|t| player.is_liked(&t.id)).map(Arc::unwrap_or_clone).collect();
     let req = Request::new(api, "Likes".into(), Naming::Plain, tracks, true);
     let quality = state.quality;
     begin(state, req, quality);
@@ -227,20 +401,35 @@ fn pump() {
 
 pub fn enqueue(req: Request, quality: usize) {
     let state = STATE.lock().unwrap();
-    if state.active.is_some() {
+    if state.active.is_some() || state.restoring {
+        let message = if state.restoring { "Восстанавливаем очередь. Повтори через несколько секунд" } else { "Скачивание уже идёт" };
         drop(state);
-        toast("Скачивание уже идёт");
+        toast(message);
         return;
     }
     begin(state, req, quality);
 }
 
 fn begin(mut state: std::sync::MutexGuard<'_, State>, req: Request, quality: usize) {
-    let total = req.tracks.len();
-    if total == 0 || quality >= PROFILES.len() { return; }
+    if req.tracks.is_empty() || quality >= PROFILES.len() {
+        state.book.save();
+        return;
+    }
+    if state.book.owner != req.api.download_scope() { return; }
+    let api = req.api.clone();
+    let mut batch = Batch::from_request(req, quality);
+    state.book.replace_overlaps(&mut batch);
+    launch(state, api, Arc::new(batch));
+}
+
+fn launch(mut state: std::sync::MutexGuard<'_, State>, api: Arc<Api>, batch: Arc<Batch>) {
+    let quality = batch.quality;
+    let total = batch.tracks.len();
+    state.book.live = Some(Live { batch: batch.clone(), done: 0, errors: vec![] });
+    let checkpoint = state.book.checkpoint();
     let job = state.revision.wrapping_add(1);
     let interrupt = Arc::new(AtomicBool::new(false));
-    state.active = Some(Active { id: job, interrupt: interrupt.clone(), cancelled: false, time_limit: false });
+    state.active = Some(Active { generation: state.generation, network: Network::Offline, id: job, interrupt: interrupt.clone(), cancelled: false, time_limit: false });
     state.progress = Some(Progress {
         active: true,
         total,
@@ -251,7 +440,16 @@ fn begin(mut state: std::sync::MutexGuard<'_, State>, req: Request, quality: usi
     event("Загрузки", PROFILES[quality]);
     toast(format!("Скачиваем {}", crate::pages::tracks_word(total as u64)));
     let worker = std::thread::Builder::new().name("music-download".into()).spawn(move || {
-        let result = run(&req, quality, job, &interrupt);
+        if let Some(saved) = checkpoint { let _ = saved.recv(); }
+        let result = if ready(job, false).is_none() {
+            (0, 0, "Остановлено".into())
+        } else if sys::monitor_download(job, true) {
+            let result = run(&api, &batch, job, &interrupt);
+            sys::monitor_download(job, false);
+            result
+        } else {
+            (0, 0, "Не удалось проверить сеть".into())
+        };
         finish(job, result);
     });
     if worker.is_err() { finish(job, (0, 0, "Не удалось запустить очередь".into())); }
@@ -260,6 +458,7 @@ fn begin(mut state: std::sync::MutexGuard<'_, State>, req: Request, quality: usi
 fn report(job: u64, done: usize, errors: usize) {
     let mut state = STATE.lock().unwrap();
     if state.active.as_ref().is_none_or(|a| a.id != job || a.cancelled) { return; }
+    state.book.step(done, errors);
     let Some(p) = &mut state.progress else { return };
     p.done = done;
     p.errors = errors;
@@ -271,7 +470,21 @@ fn report(job: u64, done: usize, errors: usize) {
 fn finish(job: u64, (done, errors, text): (usize, usize, String)) {
     let mut state = STATE.lock().unwrap();
     if state.active.as_ref().is_none_or(|a| a.id != job) { return; }
+    let live = state.book.live.clone();
+    drop(state);
+    let rest = live.map(|v| v.split());
+    state = STATE.lock().unwrap();
     let active = state.active.take().unwrap();
+    if active.generation != state.generation {
+        drop(state);
+        progress_changed(false);
+        pump();
+        return;
+    }
+    if let Some(rest) = rest.filter(|_| !active.cancelled || active.time_limit) {
+        state.book.keep(rest);
+        state.book.save();
+    }
     if let Some(p) = &mut state.progress {
         p.active = false;
         p.paused = false;
@@ -324,7 +537,7 @@ struct Library {
 }
 
 impl Library {
-    fn open(music: &Path, relative: &Path, req: &Request) -> Self {
+    fn open(music: &Path, relative: &Path, req: &Batch) -> Self {
         let root = music.join(relative);
         let index = sys::config_base().join("download-index").join(relative).join("files.tsv");
         let mut owners = HashMap::new();
@@ -335,12 +548,7 @@ impl Library {
                 }
             }
         }
-        let mut names = HashSet::new();
-        let mut collisions = HashSet::new();
-        for t in &req.tracks {
-            let stem = track_file_stem(t, req.naming).to_lowercase();
-            if !names.insert(stem.clone()) { collisions.insert(stem); }
-        }
+        let collisions = req.collisions();
         let mut existing = HashSet::new();
         let mut subfolders: HashMap<String, HashSet<String>> = HashMap::new();
         if let Some(paths) = relative.to_str().and_then(|path| sys::saved_audio(path).ok()) {
@@ -397,10 +605,12 @@ impl Library {
     }
 }
 
-fn run(req: &Request, quality: usize, job: u64, stop: &AtomicBool) -> (usize, usize, String) {
+fn run(api: &Api, req: &Batch, job: u64, stop: &AtomicBool) -> (usize, usize, String) {
+    let quality = req.quality;
+    let mut bound: Option<(IpAddr, Api)> = None;
     if !sys::storage_permission() { return (0, 0, "Нет доступа к папке «Музыка»".into()); }
     let Some(music) = sys::music_dir() else { return (0, 0, "Не нашлась папка «Музыка»".into()) };
-    let relative = req.relative(quality);
+    let relative = req.relative();
     let mut library = Library::open(&music, &relative, req);
     if req.likes {
         library.existing.extend(super::catalog::old_likes(PROFILES[quality]));
@@ -416,11 +626,11 @@ fn run(req: &Request, quality: usize, job: u64, stop: &AtomicBool) -> (usize, us
     let mut failed_in_row = 0;
     let mut reported = 0;
     'tracks: for (index, t) in req.tracks.iter().enumerate() {
-        if !ready(job) {
+        if ready(job, false).is_none() {
             reason = "Остановлено";
             break;
         }
-        let destination = library.destination(t, req.naming);
+        let destination = library.destination(t, req.naming());
         if let Some(dir) = &destination {
             // Пропуски публикуем пачками, но перед долгим сетевым запросом
             // счётчик уже должен учитывать все найденные файлы.
@@ -428,8 +638,25 @@ fn run(req: &Request, quality: usize, job: u64, stop: &AtomicBool) -> (usize, us
                 report(job, index, failed);
             }
             let result = loop {
+                let Some(route) = ready(job, true) else {
+                    reason = "Остановлено";
+                    break 'tracks;
+                };
+                let client = if let Network::Wifi(ip) = route {
+                    if bound.as_ref().is_none_or(|(addr, _)| *addr != ip) {
+                        let Ok(client) = api.on_wifi(ip) else {
+                            reason = "Не удалось подключиться по Wi-Fi";
+                            break 'tracks;
+                        };
+                        bound = Some((ip, client));
+                    }
+                    &bound.as_ref().unwrap().1
+                } else {
+                    bound = None;
+                    api
+                };
                 let result = save_track_at_quality(
-                    &req.api, &tmp, t, req.naming, quality == 0, [0, 0, 1, 2][quality],
+                    client, &tmp, t, req.naming(), quality == 0, [0, 0, 1, 2][quality],
                     concat!("YandereMusic ", env!("ANDROID_VERSION_NAME")), stop,
                 ).and_then(|file| {
                     let result = move_to(&file, &music, dir, stop);
@@ -439,14 +666,10 @@ fn run(req: &Request, quality: usize, job: u64, stop: &AtomicBool) -> (usize, us
                 // Уже опубликованный файл учитываем ровно один раз. Временная
                 // копия при прерывании удалена, после паузы повторяем этот трек.
                 if result.is_ok() || !stop.load(Ordering::Acquire) { break result; }
-                if !ready(job) {
-                    reason = "Остановлено";
-                    break 'tracks;
-                }
             };
             match result {
                 Ok(path) => {
-                    library.record(dir, t, req.naming);
+                    library.record(dir, t, req.naming());
                     super::catalog::saved(t, path);
                     event("Загрузки", "Трек сохранён");
                     saved += 1;
@@ -456,6 +679,9 @@ fn run(req: &Request, quality: usize, job: u64, stop: &AtomicBool) -> (usize, us
                     failed += 1;
                     failed_in_row += 1;
                     event("Загрузки", "Не удалось сохранить трек");
+                    if e.contains("os error 28") || failed_in_row >= 5 {
+                        report(job, index + 1, failed);
+                    }
                     if e.contains("os error 28") {
                         event("Загрузки", "Недостаточно места");
                         reason = "Не хватает места";

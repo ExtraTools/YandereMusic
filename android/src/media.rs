@@ -64,14 +64,18 @@ pub fn start(player: Player) {
     let latest = Arc::new(Mutex::new(None::<(i64, String)>));
     let covers = latest.clone();
     std::thread::spawn(move || {
-        let Ok(http) = yamusic_core::http_builder()
-            .connect_timeout(Duration::from_secs(4))
-            .timeout(Duration::from_secs(10))
-            .build() else { return };
+        let mut http = None;
         while work.recv().is_ok() {
             let job = covers.lock().unwrap().take();
             if let Some((generation, url)) = job {
-                if let Some(bytes) = yamusic_core::data::images::fetch(&http, &url) {
+                let art = yamusic_core::data::images::fetch_with(&url, || {
+                    if http.is_none() {
+                        http = yamusic_core::http_builder().connect_timeout(Duration::from_secs(4))
+                            .timeout(Duration::from_secs(10)).build().ok();
+                    }
+                    http.clone()
+                });
+                if let Some(bytes) = art {
                     if yamusic_core::data::images::artwork() {
                         set_art(generation, &bytes);
                     }

@@ -83,17 +83,22 @@ pub fn artwork() -> bool {
 }
 
 pub fn fetch(http: &Client, url: &str) -> Option<Vec<u8>> {
-    if !artwork() { return None; }
-    disk::fetch(url, || download(http, url).filter(|bytes| original(bytes).is_some()))
+    fetch_with(url, || Some(http.clone()))
 }
 
-fn load_image(http: &Client, url: &str, px: u32) -> Option<RgbaImage> {
+/// При попадании в кэш не запускаем HTTP и его служебные потоки.
+pub fn fetch_with(url: &str, client: impl FnOnce() -> Option<Client>) -> Option<Vec<u8>> {
+    if !artwork() { return None; }
+    disk::fetch(url, || download(&client()?, url).filter(|bytes| original(bytes).is_some()))
+}
+
+fn load_image(url: &str, px: u32, client: impl FnOnce() -> Option<Client>) -> Option<RgbaImage> {
     if !artwork() { return None; }
     // В кэш попадают только полностью декодированные ответы. При промахе используем
     // результат проверки и для показа, чтобы не декодировать картинку второй раз.
     let mut fresh = None;
     let bytes = disk::fetch(url, || {
-        let bytes = download(http, url)?;
+        let bytes = download(&client()?, url)?;
         fresh = Some(decode(&bytes, px)?);
         Some(bytes)
     })?;
@@ -128,17 +133,19 @@ fn worker(pool: Arc<Mutex<Option<Client>>>, queue: Queue, on_done: OnDone) {
             (key, px)
         };
         let src = key.rsplit_once('#').map_or(key.as_str(), |(u, _)| u);
-        if client.is_none() {
-            // HTTP создаётся один раз при первом запросе, на рабочем потоке.
-            // Поток получает свой дескриптор общего пула и дальше не берёт этот замок.
-            let mut http = pool.lock().unwrap();
-            if http.is_none() {
-                *http = crate::http_builder().timeout(Duration::from_secs(30))
-                    .connect_timeout(Duration::from_secs(10)).build().ok();
+        let img = load_image(src, px, || {
+            if client.is_none() {
+                // HTTP создаётся один раз при первом запросе, на рабочем потоке.
+                // Поток получает свой дескриптор общего пула и дальше не берёт этот замок.
+                let mut http = pool.lock().unwrap();
+                if http.is_none() {
+                    *http = crate::http_builder().timeout(Duration::from_secs(30))
+                        .connect_timeout(Duration::from_secs(10)).build().ok();
+                }
+                client.clone_from(&http);
             }
-            client.clone_from(&http);
-        }
-        let img = client.as_ref().and_then(|http| load_image(http, src, px));
+            client.clone()
+        });
         on_done(key, img);
     }
 }

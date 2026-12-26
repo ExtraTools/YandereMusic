@@ -287,6 +287,7 @@ fn run() -> Result<(), slint::PlatformError> {
             }
         });
     });
+    ui.on_wheel_window(home::load_visible);
     {
         let p = player.clone();
         ui.on_play_wheel(move |i| {
@@ -769,10 +770,11 @@ fn load_assets(ui: &App, shader: Arc<OnceLock<String>>) {
         names.push(name.to_owned());
         icons::fallback(name)
     }));
+    let scale = ui.window().scale_factor();
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         // Сразу подготавливаем кнопки и для запуска без сети, до первого обращения к HTTP.
-        let buttons = icons::buttons(icons::fallback);
+        let buttons = icons::buttons(scale, icons::fallback);
         let target = weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = target.upgrade() else { return };
@@ -784,6 +786,10 @@ fn load_assets(ui: &App, shader: Arc<OnceLock<String>>) {
                     "ic_pause_32" => icons.pause = image,
                     "ic_like_unactive_24" => icons.like = image,
                     "ic_like_active_24" => icons.liked = image,
+                    "ic_more_24" => icons.more = image,
+                    "ui_kit_ic_done_24" => icons.check = image,
+                    "ui_kit_ic_explicit_16" => icons.explicit = image,
+                    "ic_android_my_wibe" => icons.tab_wave = image,
                     _ => {}
                 }
             }
@@ -807,7 +813,7 @@ fn load_assets(ui: &App, shader: Arc<OnceLock<String>>) {
         let needs_sprite = WEB_ICONS.iter().any(|(name, _)| !icons.contains_key(*name));
         let send = |icons: std::collections::HashMap<String, String>, sprite: Option<assets::Sprite>, fonts: Vec<Vec<u8>>| {
             let weak = weak.clone();
-            let mut buttons = icons::buttons(|name| {
+            let mut buttons = icons::buttons(scale, |name| {
                 icons.get(name).and_then(|svg| slint::Image::load_from_svg_data(svg.as_bytes()).ok())
                     .or_else(|| web_icon(sprite.as_ref()?, name))
                     .or_else(|| icons::fallback(name))

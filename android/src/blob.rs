@@ -8,7 +8,7 @@ use std::collections::HashMap;
 const WIDTH: f32 = 134.0;
 const HEIGHT: f32 = 160.0;
 /// Пикселей картинки на dp: подложка размытая, полной плотности экрана ей не нужно.
-const DENSITY: f32 = 2.0;
+const DENSITY: f32 = 1.5;
 
 #[derive(Default)]
 pub struct Blobs(HashMap<[u8; 3], Image>);

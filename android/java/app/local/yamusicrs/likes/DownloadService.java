@@ -20,7 +20,7 @@ public final class DownloadService extends Service {
     private static final String CHANNEL = "downloads";
     private static final int ID = 2;
     private static final int PAUSE = 1, RESUME = 2, CANCEL = 3, TIMEOUT = 4, UNAVAILABLE = 5;
-    private static final int STOPPED = 0, PAUSED = 2;
+    private static final int STOPPED = 0, TRANSFER = 1, PAUSED = 2, OFFLINE = 3, WIFI = 4;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final long PROCESS = SystemClock.elapsedRealtimeNanos();
     private static final long LEASE = 5 * 60_000L;
@@ -109,13 +109,15 @@ public final class DownloadService extends Service {
             manager.createNotificationChannel(channel);
         }
         boolean paused = work.state == PAUSED;
+        String title = paused ? "Загрузка приостановлена" : work.state == WIFI ? "Ждём Wi-Fi"
+                : work.state == OFFLINE ? "Ждём подключения к сети" : "Загрузка музыки";
         String progress = work.done + " из " + work.total;
         if (work.errors != 0) progress += "  ·  ошибок " + work.errors;
         Intent launch = new Intent(this, MusicActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_download)
-                .setContentTitle(paused ? "Загрузка приостановлена" : "Загрузка музыки")
+                .setContentTitle(title)
                 .setContentText("Обработано " + progress)
                 .setProgress(work.total, work.done, false)
                 .setOnlyAlertOnce(true).setOngoing(true).setShowWhen(false)
@@ -155,7 +157,7 @@ public final class DownloadService extends Service {
                 getSystemService(NotificationManager.class).notify(ID, notice);
             }
             lastShown = SystemClock.uptimeMillis();
-            keepAwake(work.state != PAUSED);
+            keepAwake(work.state == TRANSFER);
         } catch (RuntimeException denied) {
             reject(work.job);
             finish();

@@ -8,15 +8,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.9-build14/Music-1.9-build14-arm64.apk"><strong>↓ Скачать APK 1.9</strong></a>
-   · <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.9-build14/Music-1.8.3-to-1.9-arm64.ympatch">Патч с 1.8.3</a>
+  <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.1-build15/Music-1.9.1-build15-arm64.apk"><strong>↓ Скачать APK 1.9.1</strong></a>
+   · <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.1-build15/Music-1.9-to-1.9.1-arm64.ympatch">Патч с 1.9</a>
    · <a href="https://github.com/ExtraTools/YandereMusic/releases">Все версии</a>
 </p>
 
 ## Слушай по-своему
 
 - **Моя волна** — возвращайся к рекомендациям одним касанием.
-- **Коллекция** — скачивай лайки в MP3 или FLAC. В шторке можно поставить очередь на паузу и продолжить позже.
+- **Коллекция** — скачивай лайки в MP3 или FLAC. Можно ограничить загрузки сетью Wi-Fi и продолжить очередь после перезапуска.
 - **Звук** — смотри формат и источник трека, настраивай эквалайзер прямо в приложении.
 - **Оформление** — включи чёрную тему AMOLED и выбери разделы нижней панели.
 

@@ -2,13 +2,16 @@
 
 mod catalog;
 pub use catalog::local_key;
+mod journal;
 mod queue;
+pub(crate) use journal::Disk;
+use crate::settings::post_disk;
 pub use queue::{cancel, login, pause, safe_id};
-pub(crate) use queue::Progress;
+pub(crate) use queue::{Progress, Wait};
 use queue::{busy, enqueue, Request};
 use crate::{sys, toast, ui_weak, App, Pages, Prof};
 use slint::ComponentHandle;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
@@ -17,6 +20,7 @@ use yamusic_core::api::{Api, Track};
 use yamusic_core::data::save::Naming;
 
 thread_local! {
+    static DISPLAYED: Cell<u64> = const { Cell::new(0) };
     static PENDING: RefCell<Option<Request>> = const { RefCell::new(None) };
 }
 
@@ -40,11 +44,18 @@ fn show_progress(ui: &App) {
     let prof = ui.global::<Prof>();
     prof.set_queue_status(progress.text.clone().into());
     prof.set_queue_active(progress.active);
+    let (pending, failed) = if progress.active { Default::default() } else { queue::saved_batches() };
+    prof.set_queue_resume(pending.into());
+    prof.set_queue_retry(failed.into());
+    let (label, retry) = if progress.active { Default::default() } else { queue::saved_likes() };
+    prof.set_queue_likes(label.into());
+    prof.set_queue_likes_retry(retry);
     prof.set_queue_paused(progress.paused);
     pages.set_likes_status(progress.text.into());
 }
 
 fn update_checks(ui: &App) {
+    DISPLAYED.set(catalog::generation());
     let now = ui.global::<crate::Now>();
     now.set_catalog_revision(now.get_catalog_revision().wrapping_add(1));
 }
@@ -117,7 +128,13 @@ pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_rescan(
 }
 
 fn progress_changed(finished: bool) {
-    if finished { refresh_catalog(); }
+    // Ожидание сети, пауза и повторный проход по уже сохранённым файлам
+    // не меняют медиатеку. Не запускаем обход MediaStore на каждый такой проход.
+    if finished {
+        static SCANNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let generation = catalog::generation();
+        if SCANNED.swap(generation, Ordering::Relaxed) != generation { refresh_catalog(); }
+    }
     if !crate::VISIBLE.load(Ordering::Acquire) { return; }
     let (weak, pending) = {
         let window = crate::UI.lock().unwrap();
@@ -131,7 +148,7 @@ fn progress_changed(finished: bool) {
     if weak.upgrade_in_event_loop(move |ui| {
         queued.store(false, Ordering::Release);
         show_progress(&ui);
-        update_checks(&ui);
+        if DISPLAYED.get() != catalog::generation() { update_checks(&ui); }
     }).is_err() {
         pending.store(false, Ordering::Release);
     }
@@ -141,22 +158,39 @@ fn persist(ui: &App) {
     let p = ui.global::<Prof>();
     let quality = p.get_save_quality() as usize;
     let auto = p.get_auto_save();
-    queue::configure(quality, auto);
-    crate::settings::save_downloads(quality, auto);
+    let wifi = p.get_download_wifi();
+    queue::configure(quality, auto, wifi);
+    crate::settings::save_downloads(quality, auto, wifi);
 }
 
 pub fn bind(ui: &App) {
     let _ = yamusic_core::player::LOCAL_AUDIO.set(catalog::open);
     ui.global::<crate::Now>().on_saved(|key, _| catalog::contains(key.as_str()));
     refresh_catalog();
-    let (quality, auto) = crate::settings::downloads();
+    let (quality, auto, wifi) = crate::settings::downloads();
     let p = ui.global::<Prof>();
     p.on_find_music(sys::find_music);
     p.on_cancel_download(cancel);
     p.on_pause_download(pause);
     p.set_save_quality(quality as i32);
     p.set_auto_save(auto);
-    queue::configure(quality, auto);
+    p.set_download_wifi(wifi);
+    queue::configure(quality, auto, wifi);
+    let w = ui.as_weak();
+    p.on_set_download_wifi(move |enabled| {
+        let Some(ui) = w.upgrade() else { return };
+        ui.global::<Prof>().set_download_wifi(enabled);
+        persist(&ui);
+    });
+    p.on_continue_saved(|errors, only_likes| {
+        if !sys::storage_permission() {
+            toast("Разреши доступ к музыке и повтори");
+            return;
+        }
+        sys::request_download_notifications();
+        queue::continue_saved(errors, only_likes);
+    });
+    p.on_forget_saved(queue::forget_saved);
     show_progress(ui);
     let w = ui.as_weak();
     p.on_set_auto_save(move |on| {
@@ -265,4 +299,20 @@ pub extern "system" fn Java_app_local_yamusicrs_likes_DownloadService_command(
         _ => return,
     };
     queue::command(Some(job as u64), cmd);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_local_yamusicrs_likes_DownloadNetwork_changed(
+    mut env: jni::EnvUnowned, _: jni::objects::JClass, job: i64,
+    online: jni::sys::jboolean, address: jni::objects::JString,
+) {
+    use queue::Network;
+    let network = if !online {
+        Network::Offline
+    } else if let jni::Outcome::Ok(value) = env.with_env(|env| address.try_to_string(env)).into_outcome() {
+        value.parse().map(Network::Wifi).unwrap_or(Network::Online)
+    } else {
+        Network::Online
+    };
+    queue::network(job as u64, network);
 }

@@ -80,6 +80,9 @@ fn main() {
             ..Default::default()
         })
         .collect::<Vec<_>>();
+    if std::env::args().nth(3).as_deref() == Some("smart") {
+        return check_smart(&ui, w, h, blocks);
+    }
     if std::env::args().nth(3).as_deref() == Some("return") {
         return check_return(&ui, w, h, blocks);
     }
@@ -194,7 +197,7 @@ fn check_return(ui: &App, w: u32, h: u32, mut blocks: Vec<PBlock>) {
                     } else if block == 0 {
                         pages.invoke_restore_scroll(ScrollPosition { block, offset });
                     } else {
-                        pages.set_scroll(-(block as f32) * 608. + offset);
+                        pages.set_scroll(-100. - (block - 1) as f32 * 608. + offset);
                     }
                 }
                 1 => {
@@ -1038,6 +1041,124 @@ fn check_stability(ui: &App, w: u32, h: u32) {
         tap(w as f32 - 40., 7);
         println!("{w}×{h} · 62 шага коллекции, возврат из кэша, экономия, пауза, продолжение и отмена");
         slint::quit_event_loop().unwrap();
+    });
+    slint::run_event_loop().unwrap();
+}
+
+/// Строки с фиксированным шагом переиспользуются при резком переносе слота.
+/// Проверяем реальную цель нажатия после изменения позиции и высоты шапки.
+fn check_smart(ui: &App, w: u32, h: u32, mut blocks: Vec<PBlock>) {
+    let pages = ui.global::<Pages>();
+    let prof = ui.global::<Prof>();
+    let picked = Rc::new(Cell::new(None));
+    let event = picked.clone();
+    pages.on_track(move |b, i| event.set(Some((b, i, false))));
+    let event = picked.clone();
+    pages.on_menu(move |b, i| event.set(Some((b, i, true))));
+    let resumed = Rc::new(Cell::new(None));
+    let event = resumed.clone();
+    prof.on_continue_saved(move |errors, likes| event.set(Some((errors, likes))));
+    let window = Rc::new(Cell::new(None));
+    let range = window.clone();
+    ui.on_wheel_window(move |first, count| range.set(Some((first, count))));
+    blocks.insert(0, PBlock { kind: 18, text: "likes".into(), ..Default::default() });
+    blocks.push(PBlock {
+        kind: 3, rows: ModelRc::new(VecModel::from(vec![PRow::default(); 5])),
+        ..Default::default()
+    });
+    pages.set_page(PPage {
+        title: "Мне нравится".into(), blocks: ModelRc::new(VecModel::from(blocks)),
+        ..Default::default()
+    });
+    let weak = ui.as_weak();
+    ui.show().unwrap();
+    let mut tick = 0;
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(32), move || {
+        let ui = weak.unwrap();
+        let pages = ui.global::<Pages>();
+        let prof = ui.global::<Prof>();
+        let win = ui.window();
+        let _ = win.take_snapshot().unwrap();
+        let tap = |x, y| {
+            let at = (x, ui.global::<T>().get_top() + 56.0 + y);
+            gesture(win, at, at);
+        };
+        match tick {
+            0 => {
+                assert!(pages.get_fixed_likes());
+                assert_eq!(pages.get_like_count(), 805);
+                prof.set_queue_likes("Продолжить · 805 · MP3-320".into());
+            }
+            2 => {
+                tap(w as f32 * 0.5, 116.);
+                assert_eq!(resumed.take(), Some((false, true)));
+                prof.set_queue_likes_retry(true);
+                prof.set_queue_likes("Повторить ошибки · 5 · Lossless".into());
+            }
+            3 => {
+                tap(w as f32 * 0.5, 116.);
+                assert_eq!(resumed.take(), Some((true, true)));
+                pages.set_scroll(-152. - 421. * 76.);
+            }
+            5 => {
+                tap(130., 34.);
+                assert_eq!(picked.take(), Some((53, 5, false)));
+                tap(w as f32 - 24., 110.);
+                assert_eq!(picked.take(), Some((53, 6, true)));
+                prof.set_queue_likes("".into());
+            }
+            7 => {
+                assert_eq!(pages.get_scroll(), -100. - 421. * 76.);
+                tap(130., 34.);
+                assert_eq!(picked.take(), Some((53, 5, false)));
+                pages.set_scroll(-100. - 5. * 76.);
+            }
+            9 => {
+                tap(130., 34.);
+                assert_eq!(picked.take(), Some((1, 5, false)));
+                for offset in 0..62 {
+                    let y = -(offset * 15) as f32;
+                    pages.set_scroll(y);
+                    let _ = win.take_snapshot().unwrap();
+                    assert_eq!(pages.get_scroll(), y, "скачок лайков при переходе через шапку");
+                }
+                pages.set_scroll(0.);
+            }
+            11 => {
+                gesture(win, (164., 410.), (164., 188.));
+                assert!(pages.get_scroll() < -140.);
+                assert_eq!(picked.take(), None, "свайп открыл трек");
+                pages.set_shown(false);
+                ui.set_tab(0);
+                ui.global::<Now>().set_artwork(true);
+                ui.set_wheel(ModelRc::new(VecModel::from(vec![WheelCard::default(); 64])));
+                ui.set_wheel_offset(ui.get_wheel_home());
+            }
+            13 => {
+                let (start, count) = window.take().expect("видимая часть карусели не запрошена");
+                assert!((4..=8).contains(&count));
+                assert!(start <= 64 * 200 + 1 && start + count > 64 * 200 + 1);
+                ui.set_wheel_offset(ui.get_wheel_home() - 13. * ui.get_wheel_spacing());
+            }
+            15 => {
+                let (start, count) = window.take().expect("новые карточки не запрошены");
+                assert!(start <= 64 * 200 + 14 && start + count > 64 * 200 + 14);
+                ui.global::<Now>().set_artwork(false);
+                ui.set_wheel_offset(ui.get_wheel_home());
+            }
+            17 => {
+                assert_eq!(window.take(), None, "лишний запрос в режиме экономии");
+                ui.global::<Now>().set_artwork(true);
+            }
+            19 => {
+                let (_, count) = window.take().expect("не восстановлены обложки после экономии");
+                println!("{w}×{h} · очередь, 805 треков, выбор и меню после перемотки, {count} слотов из 64");
+                slint::quit_event_loop().unwrap();
+            }
+            _ => {}
+        }
+        tick += 1;
     });
     slint::run_event_loop().unwrap();
 }

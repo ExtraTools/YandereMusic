@@ -11,6 +11,7 @@ const BUDGET: usize = 16 << 20;
 
 enum Owner {
     Portrait,
+    Wheel(Weak<()>),
     Row(Weak<dyn Model<Data = crate::PRow>>),
     Card(Weak<dyn Model<Data = crate::PCard>>),
 }
@@ -23,6 +24,7 @@ struct Waiter {
 impl Waiter {
     fn alive(&self) -> bool {
         match &self.owner {
+            Some(Owner::Wheel(tile)) => tile.strong_count() > 0,
             Some(Owner::Row(row)) => row.strong_count() > 0,
             Some(Owner::Card(card)) => card.strong_count() > 0,
             Some(Owner::Portrait) | None => true,
@@ -92,6 +94,10 @@ impl Images {
 
     pub fn get_portrait(&self, url: &str, px: u32, f: impl FnOnce(&Image) + 'static) {
         self.request(url, px, Ask::Never, Some(Owner::Portrait), f)
+    }
+
+    pub fn get_for_wheel(&self, url: &str, px: u32, owner: Weak<()>, f: impl FnOnce(&Image) + 'static) {
+        self.request(url, px, Ask::Shown, Some(Owner::Wheel(owner)), f)
     }
 
     pub fn get_for_row(&self, url: &str, px: u32, owner: Weak<dyn Model<Data = crate::PRow>>, f: impl FnOnce(&Image) + 'static) {

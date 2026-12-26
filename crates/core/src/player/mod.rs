@@ -214,6 +214,7 @@ impl Reaction {
 
 enum Msg {
     Cmd(Cmd),
+    OutputFault,
     Ynison,
     Seek { seconds: f32, track_generation: u64, request: u64 },
     Account(u64, Res<Account>),

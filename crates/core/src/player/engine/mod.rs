@@ -165,7 +165,7 @@ impl Engine {
         loop {
             match rx.recv_timeout(self.next_tick()) {
                 // Уведомляем интерфейс после применения события в tick_ynison.
-                Ok(Msg::Ynison) | Err(RecvTimeoutError::Timeout) => {}
+                Ok(Msg::Ynison | Msg::OutputFault) | Err(RecvTimeoutError::Timeout) => {}
                 Ok(msg) => {
                     let leave = matches!(msg, Msg::Cmd(Cmd::Leave(_)));
                     self.handle(msg);
@@ -311,18 +311,31 @@ impl Engine {
     }
 
     fn next_tick(&self) -> Duration {
-        // Сокет будит нас сам. На паузе достаточно ближайшего срока отложенной операции.
-        if !self.paused {
-            return self.ynison.timeout();
-        }
-        let sleep = match self.sh().sleep_timer {
-            Some(SleepTimer::At(at)) => Some(at),
-            _ => None,
+        // Сокет, команды пользователя и ошибка вывода будят движок сообщением.
+        // В фоне у полностью загруженного трека реже проверяем позицию. Перед
+        // переходом, при перемотке и буферизации оставляем обычную частоту.
+        let (sleep, steady) = {
+            let s = self.sh();
+            let at = match s.sleep_timer {
+                Some(SleepTimer::At(at)) => Some(at),
+                _ => None,
+            };
+            let steady = !self.visible && self.loaded && self.fading.is_none() && !s.buffering
+                && s.seek_request == self.handled_seek && s.position >= 3.0
+                && s.duration - s.position > self.crossfade.as_secs_f32().max(10.0) + 2.0;
+            (at, steady)
         };
+        let cadence = if self.paused || self.retry_audio.is_some() {
+            Duration::from_secs(3600)
+        } else if steady && self.current_buf.as_ref().is_some_and(|buf| buf.done() && buf.error().is_none()) {
+            Duration::from_millis(800)
+        } else {
+            Duration::from_millis(200)
+        };
+        let account = self.account_retry.filter(|_| self.api.is_some() && (self.visible || !self.paused));
         let now = Instant::now();
-        [self.wave.retry_at, self.account_retry.filter(|_| self.visible).map(|(at, _)| at),
-            sleep, self.ynison.seek_due, self.ynison.volume_due]
-            .into_iter().flatten().map(|at| at.saturating_duration_since(now)).min().unwrap_or(Duration::from_secs(3600))
+        [self.wave.retry_at, self.retry_audio, account.map(|(at, _)| at), sleep, self.ynison.seek_due, self.ynison.volume_due]
+            .into_iter().flatten().map(|at| at.saturating_duration_since(now)).fold(cadence, Duration::min)
     }
 
     fn check_sleep(&mut self) {
@@ -350,6 +363,14 @@ impl Engine {
         #[cfg(windows)]
         self.check_output();
         if let Some(clock) = self.clock.as_ref().filter(|c| c.failed()) {
+            if self.current_buf.as_ref().is_some_and(|buf| buf.error().is_some()) {
+                // Перемотка попала в оборванный поток. Оставляем позицию запроса
+                // и применяем тот же ограниченный повтор, что и при обрыве чтения.
+                self.finish_track();
+                self.sync();
+                (self.notify)();
+                return;
+            }
             let at = clock.last_played().as_secs_f32();
             self.pause();
             self.held_pos = Some(at);
@@ -426,6 +447,7 @@ impl Engine {
                 self.resume_at = Some((track.id.clone(), self.pos()));
             }
             self.stop_audio();
+            self.current_buf = None;
             self.on_load_error(error);
             return;
         }
@@ -472,6 +494,7 @@ impl Engine {
         match msg {
             Msg::Cmd(c) => self.cmd(c),
             Msg::Ynison => self.tick_ynison(),
+            Msg::OutputFault => self.check_broken(),
             Msg::Remote { request, .. } if request != self.ynison.remote_request || self.ynison.session.is_none() => {}
             Msg::Remote { paused, res, .. } => {
                 self.ynison.remote_pending = false;

@@ -34,7 +34,6 @@ fn apply_saving(ui: &App, config: &yamusic_core::config::Config) {
         crate::request_refresh();
         if art {
             refresh_avatar(ui);
-            crate::home::refresh_art();
             crate::now::refresh_art();
             crate::pages::refresh_art();
         } else {

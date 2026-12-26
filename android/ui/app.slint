@@ -331,6 +331,7 @@ export component App inherits EdgeSwipeGuard {
     in property <int> tab;
     callback tab-clicked(int);
     callback play-wheel(int);
+    callback wheel-window(int, int);
     callback open-login();
     callback retry-login();
     // Плеер что-то поменял: перечитать его состояние.
@@ -838,6 +839,16 @@ export component App inherits EdgeSwipeGuard {
             property <int> n: root.wheel.length;
             property <int> slot-count: ceil(self.width / root.wheel-spacing) + 3;
             property <int> first: floor(-self.content-x / root.wheel-spacing) - ceil(self.slot-count / 2);
+            // Уже есть по запасному слоту за краями. При скрытом экране
+            // и отключённых обложках даже не ставим их в очередь.
+            property <bool> demand: root.wave-visible && self.visible && Now.artwork && self.n > 0;
+            function request-art() {
+                if self.demand { root.wheel-window(self.first, self.slot-count); }
+            }
+            init => { self.request-art(); }
+            changed demand => { self.request-art(); }
+            changed first => { self.request-art(); }
+            changed slot-count => { self.request-art(); }
 
             // Слотов столько, сколько влезает на экран. Слот держит свой номер, пока виден,
             // и уходя за край, перескакивает на другую сторону.

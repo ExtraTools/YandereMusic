@@ -9,6 +9,31 @@ use std::time::{Duration, Instant};
 pub mod names;
 #[path = "../android/src/download/queue.rs"]
 mod queue;
+#[path = "../android/src/download/journal.rs"]
+mod journal;
+
+static OWNER: AtomicUsize = AtomicUsize::new(0);
+static NETWORK: Mutex<queue::Network> = Mutex::new(queue::Network::Online);
+static BOUND: AtomicUsize = AtomicUsize::new(0);
+
+type Task = Box<dyn FnOnce() + Send>;
+fn disk(task: Task) {
+    use std::sync::{OnceLock, mpsc};
+    static TX: OnceLock<mpsc::Sender<Task>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Task>();
+        std::thread::spawn(move || {
+            while let Ok(f) = rx.recv() { f(); }
+        });
+        tx
+    }).send(task).unwrap();
+}
+fn post_disk(task: journal::Disk) { disk(Box::new(move || task.run())); }
+fn flush() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    disk(Box::new(move || tx.send(()).unwrap()));
+    rx.recv_timeout(Duration::from_secs(30)).unwrap();
+}
 #[path = "../android/src/download/catalog.rs"]
 mod catalog;
 
@@ -35,7 +60,17 @@ mod pages {
 pub mod api {
     pub const STOPPED: &str = "Остановлено";
     pub struct Api;
-    #[derive(Clone)]
+    impl Api {
+        pub fn download_scope(&self) -> Option<String> {
+            let id = super::OWNER.load(std::sync::atomic::Ordering::Acquire);
+            (id != 0).then(|| format!("test-owner-{id}"))
+        }
+        pub fn on_wifi(&self, _: std::net::IpAddr) -> Result<Self,String> {
+            super::BOUND.fetch_add(1, std::sync::atomic::Ordering::Release);
+            Ok(Api)
+        }
+    }
+    #[derive(Clone, serde::Serialize, serde::Deserialize)]
     pub struct Track {
         pub id: String,
         pub artists: String,
@@ -64,6 +99,10 @@ mod sys {
     use super::*;
     pub fn download_notice(id: u64, revision: u64, progress: &queue::Progress) {
         NOTICES.lock().unwrap().push((id, revision, progress.clone()));
+    }
+    pub fn monitor_download(id: u64, enable: bool) -> bool {
+        if enable { queue::network(id, *NETWORK.lock().unwrap()); }
+        true
     }
     pub fn music_dir() -> Option<PathBuf> { Some("Music".into()) }
     pub fn open_audio(_: &Path) -> Option<std::fs::File> { None }
@@ -163,6 +202,11 @@ fn run(ids: &[&str]) -> Vec<String> {
 fn reset() {
     wait_for(|| !queue::busy());
     queue::logout();
+    flush();
+    OWNER.store(0, Ordering::Release);
+    BOUND.store(0, Ordering::Release);
+    *NETWORK.lock().unwrap() = queue::Network::Online;
+    queue::configure(0, false, false);
     NOTICES.lock().unwrap().clear();
     STORE.store(0, Ordering::Release);
     ORDER.store(0, Ordering::Release);
@@ -251,7 +295,7 @@ fn auto_like_confirmed_repeated_removed_or_stale() {
     reset();
     let t = track("auto");
     assert!(queue::on_like().is_none());
-    queue::configure(0, true);
+    queue::configure(0, true, false);
     queue::on_like().unwrap()(&t, true, &Err("server".into()));
     queue::on_like().unwrap()(&t, true, &Ok(()));
     queue::on_like().unwrap()(&t, false, &Ok(()));
@@ -267,15 +311,15 @@ fn auto_like_confirmed_repeated_removed_or_stale() {
     assert!(Path::new("Music/YandexMusic/Likes/Lossless/Артист - auto.mp3").exists());
     let old = queue::on_like().unwrap();
     queue::logout();
-    queue::configure(0, true);
+    queue::configure(0, true, false);
     queue::login(Arc::new(Api), player::Player(true));
     old(&track("stale"), true, &Ok(()));
     let disabled = queue::on_like().unwrap();
     let reenabled = queue::on_like().unwrap();
-    queue::configure(0, false);
+    queue::configure(0, false, false);
     disabled(&track("disabled"), true, &Ok(()));
     assert_eq!(finish(), ["auto"]);
-    queue::configure(0, true);
+    queue::configure(0, true, false);
     reenabled(&track("old-setting"), true, &Ok(()));
     assert_eq!(finish(), ["auto"]);
     queue::login(Arc::new(Api), player::Player(false));
@@ -529,4 +573,307 @@ fn legacy_non_ascii_id_requires_the_matching_filename() {
     assert_eq!(run(&[id, other]), [other]);
     assert!(run(&[id, other]).is_empty());
     assert!(saved(&track(other)));
+}
+
+fn signed_in(id: usize) {
+    OWNER.store(id, Ordering::Release);
+    queue::login(Arc::new(Api), player::Player(true));
+    wait_for(|| !queue::busy());
+    flush();
+}
+
+fn manifest() -> PathBuf { sys::config_base().join("download-queue-v1.jsonl") }
+
+fn saved_state() -> Vec<u8> {
+    flush();
+    std::fs::read(manifest()).unwrap()
+}
+
+fn restore(snapshot: &[u8], id: usize) {
+    reset();
+    std::fs::create_dir_all(sys::config_base()).unwrap();
+    std::fs::write(manifest(), snapshot).unwrap();
+    signed_in(id);
+}
+
+fn job_id() -> u64 { NOTICES.lock().unwrap().last().unwrap().0 }
+fn wifi() -> queue::Network { queue::Network::Wifi("192.0.2.1".parse().unwrap()) }
+
+#[test]
+fn wifi_policy_gates_and_wakes_without_relying_on_a_timer() {
+    reset();
+    queue::configure(0, false, true);
+    enqueue(&["wifi-first","wifi-second"]);
+    wait_for(|| queue::progress().waiting == queue::Wait::Wifi);
+    let id = job_id();
+    queue::network(id.wrapping_add(1), wifi());
+    assert_eq!(queue::progress().waiting,queue::Wait::Wifi);
+    assert!(REQUESTS.lock().unwrap().is_empty());
+    queue::pause(true);
+    queue::network(id, wifi());
+    assert!(queue::progress().paused);
+    assert!(REQUESTS.lock().unwrap().is_empty());
+    queue::pause(false);
+    assert_eq!(finish(), ["wifi-first","wifi-second"]);
+    assert_eq!(BOUND.load(Ordering::Acquire), 1);
+    enqueue(&["wifi-disabled"]);
+    wait_for(|| queue::progress().waiting == queue::Wait::Wifi);
+    queue::configure(0, false, false);
+    assert_eq!(finish().last().unwrap(), "wifi-disabled");
+}
+
+#[test]
+fn connection_loss_and_fast_return_restart_the_same_track_without_errors() {
+    reset();
+    enqueue(&["before-outage","hold","after-outage"]);
+    wait_for(|| HOLD.load(Ordering::Acquire));
+    let job = job_id();
+    queue::network(job, queue::Network::Offline);
+    assert_eq!(queue::progress().waiting, queue::Wait::Network);
+    queue::network(job, queue::Network::Online);
+    RELEASE.store(true, Ordering::Release);
+    assert_eq!(finish(), ["before-outage","hold","hold","after-outage"]);
+    assert_eq!(queue::progress().errors,0);
+    std::fs::remove_file("Music/YandexMusic/Likes/Lossless/Артист - hold.mp3").unwrap();
+}
+
+#[test]
+fn wifi_change_interrupts_mobile_transfer_and_cancel_while_offline_clears_state() {
+    reset();
+    signed_in(1);
+    enqueue(&["hold","wifi-blocked"]);
+    wait_for(|| HOLD.load(Ordering::Acquire));
+    queue::configure(0, false, true);
+    RELEASE.store(true, Ordering::Release);
+    wait_for(|| queue::progress().waiting == queue::Wait::Wifi);
+    queue::cancel();
+    assert_eq!(finish(), ["hold"]);
+    flush();
+    assert!(!manifest().exists());
+    assert!(!Path::new("Music/YandexMusic/Likes/Lossless/Артист - hold.mp3").exists());
+    assert_eq!(queue::saved_batches(), Default::default());
+}
+
+#[test]
+fn journal_restores_incomplete_and_failed_separately_and_preserves_quality() {
+    reset();
+    signed_in(42);
+    ORDER.store(2,Ordering::Release);
+    let req = queue::Request::new(Arc::new(Api), "Albums/991".into(), Naming::Numbered,
+        ["complete-before","err-failed","hold","not-started"].into_iter().map(track).collect(),false);
+    assert_eq!(req.relative(2),Path::new("YandexMusic/Albums/991/MP3-192"));
+    queue::enqueue(req,2);
+    wait_for(|| HOLD.load(Ordering::Acquire));
+    let mut snapshot = saved_state();
+    let raw = std::str::from_utf8(&snapshot).unwrap();
+    assert!(raw.contains("\n+1\n!2\n"));
+    assert!(!raw.contains("token") && !raw.contains("http:"));
+    queue::cancel();
+    RELEASE.store(true, Ordering::Release);
+    finish();
+    // Последняя запись оборвалась при завершении процесса.
+    snapshot.extend_from_slice(b"+3");
+    restore(&snapshot,42);
+    assert!(REQUESTS.lock().unwrap().is_empty());
+    assert_eq!(queue::saved_batches(),("Альбом · 2 · MP3-192".into(),"Альбом · 1 · MP3-192".into()));
+    ORDER.store(2,Ordering::Release);
+    queue::continue_saved(true, false);
+    assert_eq!(finish(), ["err-failed"]);
+    RELEASE.store(true,Ordering::Release);
+    queue::continue_saved(false, false);
+    assert_eq!(finish(), ["err-failed","hold","not-started"]);
+    assert!(queue::saved_batches().0.is_empty());
+    assert!(!queue::saved_batches().1.is_empty());
+    assert!(Path::new("Music/YandexMusic/Albums/991/MP3-192/Артист - hold.mp3").exists());
+    queue::forget_saved();
+    flush();
+    assert!(!manifest().exists());
+    assert!(Path::new("Music/YandexMusic/Albums/991/MP3-192/Артист - hold.mp3").exists());
+}
+
+#[test]
+fn different_login_cannot_restore_an_old_job_or_cancel_by_a_stale_notice() {
+    reset();
+    signed_in(71);
+    *NETWORK.lock().unwrap() = queue::Network::Offline;
+    enqueue(&["only-account-71"]);
+    wait_for(|| queue::progress().waiting == queue::Wait::Network);
+    let snapshot = saved_state();
+    let id = job_id();
+    queue::logout();
+    finish();
+    restore(&snapshot,72);
+    assert_eq!(queue::saved_batches(), Default::default());
+    assert!(!manifest().exists());
+    queue::continue_saved(false, false);
+    assert!(REQUESTS.lock().unwrap().is_empty());
+    *NETWORK.lock().unwrap() = queue::Network::Offline;
+    enqueue(&["only-account-72"]);
+    wait_for(|| queue::progress().waiting == queue::Wait::Network);
+    queue::command(Some(id),queue::Command::Cancel);
+    assert!(queue::busy());
+    queue::network(job_id(),queue::Network::Online);
+    assert_eq!(finish(), ["only-account-72"]);
+}
+
+#[test]
+fn five_errors_keep_the_unattempted_tail_out_of_retry() {
+    reset();
+    signed_in(32);
+    let failures = ["err-a","err-b","err-c","err-d","err-e"];
+    let mut all = failures.to_vec();
+    all.push("saved-tail");
+    assert_eq!(run(&all),failures);
+    let snapshot = saved_state();
+    restore(&snapshot,32);
+    queue::continue_saved(true, false);
+    assert_eq!(finish(),failures);
+    assert!(!queue::saved_batches().0.is_empty());
+    queue::continue_saved(false, false);
+    assert_eq!(finish(),all);
+    queue::logout();
+    flush();
+    assert!(!manifest().exists());
+}
+
+#[test]
+fn invalid_folder_quality_or_cursor_is_not_executed() {
+    reset();
+    signed_in(18);
+    assert_eq!(run(&["err-path"]),["err-path"]);
+    let snapshot=saved_state();
+    for (from,to) in [("Likes","../../escape"),("\"quality\":0","\"quality\":99"),("\"failed\":","\"missing\":")] {
+        let modified=std::str::from_utf8(&snapshot).unwrap().replace(from,to);
+        assert_ne!(modified.as_bytes(),snapshot.as_slice());
+        restore(modified.as_bytes(),18);
+        assert_eq!(queue::saved_batches(),Default::default());
+        assert!(REQUESTS.lock().unwrap().is_empty());
+    }
+    let mut invalid=snapshot;
+    invalid.extend_from_slice(b"+123\n");
+    restore(&invalid,18);
+    assert_eq!(queue::saved_batches(),Default::default());
+}
+
+#[test]
+fn persisted_large_collection_resumes_after_partial_progress() {
+    reset();
+    signed_in(33);
+    let mut items:Vec<_>=(0..525).map(|i|format!("smart-{i}")).collect();
+    items[503]="hold".into();
+    let ids:Vec<_>=items.iter().map(String::as_str).collect();
+    enqueue(&ids);
+    wait_for(|| HOLD.load(Ordering::Acquire));
+    let snapshot=saved_state();
+    // Вместо 503 копий коллекции на диске только одна и короткие отметки.
+    assert!(snapshot.len() < 150_000);
+    assert_eq!(snapshot.iter().filter(|&&b|b==b'\n').count(),504);
+    queue::cancel();
+    RELEASE.store(true,Ordering::Release);
+    finish();
+    restore(&snapshot,33);
+    RELEASE.store(true,Ordering::Release);
+    queue::continue_saved(false, false);
+    assert_eq!(finish(),ids[503..]);
+    flush();
+    assert!(!manifest().exists());
+    std::fs::remove_file("Music/YandexMusic/Likes/Lossless/Артист - hold.mp3").unwrap();
+}
+
+#[test]
+fn replacing_failed_requests_keeps_other_tracks_quality_and_folders() {
+    reset();
+    signed_in(84);
+    assert_eq!(run(&["err-one","err-two"]), ["err-one","err-two"]);
+    assert_eq!(run(&["err-one"]), ["err-one"]);
+    assert_eq!(run(&["err-one"]), ["err-one"]);
+    ORDER.store(1,Ordering::Release);
+    assert_eq!(run(&["err-one"]), ["err-one"]);
+    let snapshot = saved_state();
+    let data: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
+    let batches = data["failed"].as_array().unwrap();
+    assert_eq!(batches.len(), 3);
+    assert_eq!(batches[0]["tracks"][0]["id"], "err-two");
+    assert_eq!(batches[1]["quality"], 0);
+    assert_eq!(batches[2]["quality"], 1);
+    assert!(queue::saved_likes().1);
+    queue::forget_saved();
+    assert_eq!(queue::saved_likes(), Default::default());
+}
+
+#[test]
+fn likes_shortcut_ignores_pending_album_and_old_account() {
+    reset();
+    signed_in(85);
+    *NETWORK.lock().unwrap() = queue::Network::Offline;
+    enqueue(&["pending-like"]);
+    wait_for(|| queue::progress().waiting == queue::Wait::Network);
+    queue::command(Some(job_id()),queue::Command::Timeout);
+    finish();
+    let req = queue::Request::new(Arc::new(Api), "Albums/991".into(), Naming::Numbered, vec![track("pending-album")],false);
+    queue::enqueue(req,0);
+    wait_for(|| queue::progress().waiting == queue::Wait::Network);
+    queue::command(Some(job_id()),queue::Command::Timeout);
+    finish();
+    let snapshot = saved_state();
+    restore(&snapshot,85);
+    assert!(queue::saved_batches().0.starts_with("Альбом"));
+    assert_eq!(queue::saved_likes(), ("Продолжить · 1 · Lossless".into(),false));
+    queue::continue_saved(false, true);
+    assert_eq!(finish(),["pending-like"]);
+    assert_eq!(queue::saved_likes(),Default::default());
+    assert!(queue::saved_batches().0.starts_with("Альбом"));
+    queue::logout();
+    enqueue(&["stale"]);
+    assert_eq!(finish(),["pending-like"]);
+}
+
+#[test]
+fn first_request_waits_for_checkpoint_and_does_not_block_control() {
+    reset();
+    signed_in(86);
+    let (release, locked) = std::sync::mpsc::channel();
+    disk(Box::new(move || locked.recv_timeout(Duration::from_secs(10)).unwrap()));
+    enqueue(&["checkpoint"]);
+    queue::pause(true);
+    assert!(queue::progress().paused);
+    assert!(REQUESTS.lock().unwrap().is_empty());
+    assert!(!manifest().exists());
+    release.send(()).unwrap();
+    assert!(std::str::from_utf8(&saved_state()).unwrap().contains("checkpoint"));
+    queue::pause(false);
+    assert_eq!(finish(),["checkpoint"]);
+    assert!(catalog::generation() > 0);
+}
+
+#[test]
+fn failed_snapshot_does_not_replace_or_append_to_previous_queue() {
+    reset();
+    signed_in(87);
+    assert_eq!(run(&["err-preserved"]),["err-preserved"]);
+    let snapshot = saved_state();
+    // Новый временный файл создать нельзя. Проверяем и ошибку записи,
+    // и тот факт, что шаги новой партии не попадут в старую.
+    let tmp = manifest().with_extension("tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    assert_eq!(run(&["write-denied","err-write"]),["write-denied","err-write"]);
+    assert_eq!(saved_state(),snapshot);
+    std::fs::remove_dir(&tmp).unwrap();
+    queue::forget_saved();
+    flush();
+    assert!(!manifest().exists());
+}
+
+#[test]
+fn wifi_policy_with_all_local_tracks_finishes_without_network() {
+    reset();
+    signed_in(88);
+    let ids = ["offline-saved-a","offline-saved-b"];
+    assert_eq!(run(&ids),ids);
+    *NETWORK.lock().unwrap() = queue::Network::Offline;
+    queue::configure(0,false,true);
+    assert!(run(&ids).is_empty());
+    assert_eq!(queue::progress().done,2);
+    assert_eq!(queue::progress().errors,0);
+    assert!(!queue::busy());
 }

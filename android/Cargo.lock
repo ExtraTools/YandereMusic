@@ -4820,13 +4820,13 @@ dependencies = [
 
 [[package]]
 name = "yanderemusic-android"
-version = "1.9.0"
+version = "1.9.1"
 dependencies = [
  "chrono",
+ "flate2",
  "glow",
  "image",
  "jni 0.22.5",
- "miniz_oxide 0.9.1",
  "reqwest",
  "serde",
  "serde_json",

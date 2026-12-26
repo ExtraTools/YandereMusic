@@ -6,7 +6,7 @@ use rodio::cpal::{self, FromSample, SampleFormat, SizedSample, StreamConfig, Sup
 use rodio::mixer::{mixer, Mixer, MixerSource};
 use rodio::{ChannelCount, Player as Sink, SampleRate};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Сколько последних сэмплов помнит [`Tap`]: окно анализатора пятна «Моей волны»
 /// (`analyser.fftSize = 32` у оригинала).
@@ -89,6 +89,25 @@ fn fill<T: SizedSample + FromSample<f32>>(data: &mut [T], mixer: &mut MixerSourc
     TAP.writes.fetch_add(1, Ordering::Relaxed);
 }
 
+// Падение AAudio должно разбудить движок, даже когда экран погас.
+// Сообщение и переоткрытие устройства оставляем потоку управления.
+#[derive(Default)]
+struct OutputFault {
+    error: OnceLock<cpal::Error>,
+    wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl OutputFault {
+    fn report(&self, error: cpal::Error) {
+        // AAudio переживает опустошение буфера. ALSA может непрерывно присылать POLLERR.
+        if error.kind() != cpal::ErrorKind::Xrun && self.error.set(error).is_ok() {
+            if let Some(wake) = self.wake.get() {
+                wake();
+            }
+        }
+    }
+}
+
 pub struct Output {
     #[cfg(not(test))]
     _stream: cpal::Stream,
@@ -96,7 +115,7 @@ pub struct Output {
     _stream: Option<cpal::Stream>,
     mixer: Mixer,
     sample_rate: u32,
-    broken: Arc<AtomicBool>,
+    broken: Arc<OutputFault>,
 }
 
 /// Частота, на которой микширует само устройство. 0 — открывать так, как выбрал cpal.
@@ -150,7 +169,7 @@ impl Output {
         let channels = ChannelCount::new(cfg.channels).ok_or(cpal::ErrorKind::InvalidInput)?;
         let rate = SampleRate::new(sample_rate).ok_or(cpal::ErrorKind::InvalidInput)?;
         let (mixer, out) = mixer(channels, rate);
-        let broken = Arc::new(AtomicBool::new(false));
+        let broken = Arc::new(OutputFault::default());
         let stream = match config.sample_format() {
             SampleFormat::F32 => build::<f32>(dev, &cfg, out, &broken),
             SampleFormat::F64 => build::<f64>(dev, &cfg, out, &broken),
@@ -188,9 +207,24 @@ impl Output {
         Sink::connect_new(&self.mixer)
     }
 
-    /// Поток сообщил об ошибке и больше не надёжен.
-    pub fn broken(&self) -> bool {
-        self.broken.load(Ordering::Relaxed)
+    pub(crate) fn on_broken(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let _ = self.broken.wake.set(Box::new(wake));
+        // Поток стартует раньше подписки. Повторный сигнал безопасен, движок
+        // проверяет только ошибку своего текущего устройства.
+        if self.failure().is_some() {
+            if let Some(wake) = self.broken.wake.get() {
+                wake();
+            }
+        }
+    }
+
+    pub(crate) fn failure(&self) -> Option<&cpal::Error> {
+        self.broken.error.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_for_test(&self, error: cpal::ErrorKind) {
+        self.broken.report(error.into());
     }
 }
 
@@ -198,23 +232,14 @@ fn build<T: SizedSample + FromSample<f32>>(
     dev: &cpal::Device,
     cfg: &StreamConfig,
     mut mixer: MixerSource,
-    broken: &Arc<AtomicBool>,
+    broken: &Arc<OutputFault>,
 ) -> Result<cpal::Stream, cpal::Error> {
     let broken = broken.clone();
     let channels = cfg.channels.max(1) as usize;
     dev.build_output_stream::<T, _, _>(
         *cfg,
         move |data, _| fill(data, &mut mixer, channels),
-        // ALSA на POLLERR зовёт сюда без паузы, пока поток жив (#82): пишем только первую ошибку.
-        move |e| {
-            // AAudio продолжает работать после опустошения буфера.
-            if e.kind() == cpal::ErrorKind::Xrun {
-                return;
-            }
-            if !broken.swap(true, Ordering::Relaxed) {
-                log(format!("аудиовыход: {e}"));
-            }
-        },
+        move |e| broken.report(e),
         None,
     )
 }

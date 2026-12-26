@@ -107,6 +107,8 @@ impl Engine {
         if self.audio.is_none() {
             match open_output() {
                 Ok(out) => {
+                    let tx = self.tx.clone();
+                    out.on_broken(move || { let _ = tx.send(super::Msg::OutputFault); });
                     let sink = out.sink();
                     self.audio = Some((out, sink));
                     #[cfg(windows)]
@@ -221,10 +223,10 @@ impl Engine {
     }
 
     pub(super) fn check_broken(&mut self) {
-        if !self.audio.as_ref().is_some_and(|(out, _)| out.broken()) {
-            return;
+        if let Some(error) = self.audio.as_ref().and_then(|(out, _)| out.failure()) {
+            log(format!("аудиовыход: {error}"));
+            self.recover_output(self.pos());
         }
-        self.recover_output(self.pos());
     }
 
     /// Обрыв устройства и остановка колбэков могут чередоваться при переключении

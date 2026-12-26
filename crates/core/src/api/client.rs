@@ -321,12 +321,35 @@ impl Api {
         }
     }
 
-    fn clients() -> (Client, Client) {
-        let http = crate::http_builder()
+    /// В очереди остаётся только непрозрачная метка входа. Для чтения
+    /// сохранённых задач не нужен запрос к серверу или расшифровка токена на диске.
+    #[cfg(target_os = "android")]
+    pub fn download_scope(&self) -> Option<String> {
+        if self.token.is_empty() { return None; }
+        let mut digest = Sha256::new();
+        digest.update(b"YandereMusic/downloads/v1");
+        digest.update(self.token.as_bytes());
+        Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.finalize()))
+    }
+
+    /// Отдельный пул загрузки не заимствует мобильные соединения плеера.
+    /// При пропаже адреса Wi-Fi сокет не сможет перейти на сотовую сеть.
+    #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+    pub fn on_wifi(&self, address: std::net::IpAddr) -> Res<Self> {
+        let http = Self::api_builder().timeout(STREAM_TIMEOUT).local_address(address).build().map_err(network_error)?;
+        Ok(Self { stream_http: http.clone(), http, token: self.token.clone(), #[cfg(test)] test_base: self.test_base.clone() })
+    }
+
+    fn api_builder() -> reqwest::blocking::ClientBuilder {
+        crate::http_builder()
             .timeout(Duration::from_secs(120))
             .connect_timeout(Duration::from_secs(10))
             .user_agent("Yandex-Music-API")
             .gzip(true)
+    }
+
+    fn clients() -> (Client, Client) {
+        let http = Self::api_builder()
             .build()
             .expect("http client");
         let stream_http = crate::http_builder()
@@ -624,7 +647,9 @@ impl Api {
     pub fn download_to(&self, url: &str, path: &std::path::Path, stop: &std::sync::atomic::AtomicBool) -> Res<u64> {
         use std::io::{Read as _, Write as _};
         if stop.load(std::sync::atomic::Ordering::Acquire) { return Err(STOPPED.into()); }
-        let mut resp = request(self.http.get(url), "Файл")?;
+        // Как и у плеера, таймаут ограничивает простой чтения, а не весь
+        // большой FLAC. При обрыве не ждём двухминутный таймаут обычного API.
+        let mut resp = request(self.stream_http.get(url).header(reqwest::header::ACCEPT_ENCODING, "identity"), "Файл")?;
         if resp.status() != reqwest::StatusCode::OK {
             return Err(format!("HTTP {}", resp.status()));
         }
@@ -838,5 +863,37 @@ mod tests {
         assert!(resp.read(&mut rest).is_err());
         assert!(started.elapsed() < Duration::from_millis(450));
         h.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn download_client_binds_metadata_and_audio_without_changing_normal_route() {
+        use std::io::{BufRead, Write};
+        use std::net::{IpAddr, Ipv4Addr, TcpListener};
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let target = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+        let handle = std::thread::spawn(move || {
+            let mut observed = Vec::new();
+            for _ in 0..3 {
+                let (mut socket, peer) = server.accept().unwrap();
+                observed.push(peer.ip());
+                let reader = std::io::BufReader::new(&socket);
+                for line in reader.lines() {
+                    if line.unwrap().is_empty() { break; }
+                }
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfile").unwrap();
+            }
+            observed
+        });
+        let api = Api::local_server(base.clone());
+        let bound = api.on_wifi(target).unwrap();
+        let path = std::env::temp_dir().join(format!("music-route-test-{}", std::process::id()));
+        assert_eq!(bound.fetch_bytes(&base).unwrap(), b"file");
+        bound.download_to(&base, &path, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"file");
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(api.fetch_bytes(&base).unwrap(), b"file");
+        assert_eq!(handle.join().unwrap(), [target, target, IpAddr::V4(Ipv4Addr::LOCALHOST)]);
     }
 }

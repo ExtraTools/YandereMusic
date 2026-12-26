@@ -69,6 +69,10 @@ fn open_track(api: &Api, t: &Track, link: StreamUrl, quality: u8, cache: &Scope)
 
 impl Engine {
     pub(super) fn start_current(&mut self) {
+        self.prepare_current(crate::player::PREFETCH.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    pub(super) fn prepare_current(&mut self, preload: bool) {
         self.gen += 1;
         self.retry_audio = None;
         self.failed_prefetch = None;
@@ -80,8 +84,13 @@ impl Engine {
         if self.resume_at.as_ref().is_some_and(|(id, _)| *id != t.id) {
             self.resume_at = None;
         }
-        self.wave.begin_listen(&self.q.source, &self.uid, &t);
-        self.feedback("trackStarted", Some(&t), None);
+        // При запуске волна отдаёт первый трек даже на паузе. Если пользователь
+        // отключил предзагрузку, до нажатия Play достаточно метаданных.
+        let deferred = self.paused && !preload;
+        if !deferred {
+            self.wave.begin_listen(&self.q.source, &self.uid, &t);
+            self.feedback("trackStarted", Some(&t), None);
+        }
         {
             let mut s = self.sh();
             s.track_generation = self.gen;
@@ -92,11 +101,12 @@ impl Engine {
             s.format.clear();
             s.signal = None;
             s.duration = t.duration_ms as f32 / 1000.0;
-            s.loading = true;
+            s.loading = !deferred;
         }
-        if !crate::player::PREFETCH.load(std::sync::atomic::Ordering::Acquire) {
+        if !preload {
             self.prefetch = None;
             self.prefetching = None;
+            if deferred { return; }
         }
         if self.prefetch.as_ref().is_some_and(|(key, _)| key.matches(&t.id)) {
             let (_, b) = self.prefetch.take().unwrap();
@@ -234,9 +244,11 @@ impl Engine {
         let name = self.q.current.as_ref().map(|t| t.title.clone()).unwrap_or_default();
         self.error(format!("«{name}» не загрузился: {e}"));
         self.wave.listen = None;
-        let network = e.contains("сеть") || e.contains("трек перестал загружаться")
+        let network = e.contains("сеть") || e.contains("загрузка прервалась") || e.contains("трек перестал загружаться")
             || e.contains("HTTP 5") || e.contains("HTTP 429");
         if network && self.errors_in_row < 5 && !self.paused && self.api.is_some() {
+            // Устройство иначе продолжало бы выводить тишину во время ожидания сети.
+            self.release_output();
             self.sh().loading = true;
             self.retry_audio = Some(Instant::now() + std::time::Duration::from_secs(1 << (self.errors_in_row - 1)));
         } else if !network && self.errors_in_row < 5 && !self.paused && self.api.is_some() {

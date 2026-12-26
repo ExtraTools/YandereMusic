@@ -34,6 +34,14 @@ export global Prof {
     in property <string> size-normal;
     in property <string> size-low;
     in property <string> local-status;
+    in property <bool> download-wifi;
+    in property <string> queue-resume;
+    in property <string> queue-retry;
+    callback set-download-wifi(bool);
+    in property <string> queue-likes;
+    in property <bool> queue-likes-retry;
+    callback continue-saved(bool, bool);
+    callback forget-saved();
     in property <string> queue-status;
     in property <bool> queue-active;
     in property <bool> queue-paused;
@@ -628,6 +636,13 @@ component JumpLink inherits Rectangle {
 }
 
 component SettingsPage inherits Screen {
+    property <bool> confirm-queue;
+    changed visible => { root.confirm-queue = false; }
+    Timer {
+        interval: 4s;
+        running: root.confirm-queue;
+        triggered => { root.confirm-queue = false; }
+    }
     in property <Icons> icons;
     title: "Настройки";
     offset <=> Prof.settings-y;
@@ -706,10 +721,19 @@ component SettingsPage inherits Screen {
             SetRow {
                 icons: root.icons;
                 title: "Скачивать новые лайки";
-                text: "Для лайков из приложения. Работает и по мобильной сети";
+                text: "Для новых лайков в приложении и в шторке";
                 kind: 1;
                 on: Prof.auto-save;
                 clicked => { Prof.set-auto-save(!Prof.auto-save); }
+            }
+            SetRow {
+                icons: root.icons;
+                title: "Только по Wi-Fi";
+                text: Prof.download-wifi ? "Без Wi-Fi очередь подождёт" : "Для загрузок доступна и мобильная сеть";
+                divider: true;
+                kind: 1;
+                on: Prof.download-wifi;
+                clicked => { Prof.set-download-wifi(!Prof.download-wifi); }
             }
             SetRow {
                 icons: root.icons;
@@ -718,6 +742,7 @@ component SettingsPage inherits Screen {
                 clicked => { Prof.find-music(); }
             }
             if Prof.queue-status != "": SetRow {
+                divider: true;
                 icons: root.icons;
                 title: !Prof.queue-active ? "Последняя загрузка"
                     : Prof.queue-paused ? "Продолжить скачивание" : "Приостановить скачивание";
@@ -730,6 +755,27 @@ component SettingsPage inherits Screen {
                 title: "Отменить скачивание";
                 text: "Готовые файлы останутся на устройстве";
                 clicked => { Prof.cancel-download(); }
+            }
+            if Prof.queue-resume != "": SetRow {
+                title: "Продолжить очередь";
+                text: Prof.queue-resume;
+                divider: true;
+                clicked => { root.confirm-queue = false; Prof.continue-saved(false, false); }
+            }
+            if Prof.queue-retry != "": SetRow {
+                title: "Повторить ошибки";
+                text: Prof.queue-retry;
+                divider: true;
+                clicked => { root.confirm-queue = false; Prof.continue-saved(true, false); }
+            }
+            if Prof.queue-resume != "" || Prof.queue-retry != "": SetRow {
+                title: root.confirm-queue ? "Убрать все задания?" : "Очистить очередь";
+                text: root.confirm-queue ? "Нажми ещё раз для подтверждения" : "Скачанные файлы останутся";
+                divider: true;
+                clicked => {
+                    if root.confirm-queue { Prof.forget-saved(); }
+                    root.confirm-queue = !root.confirm-queue;
+                }
             }
         }
         Section { text: "Расширенные"; }
@@ -945,7 +991,7 @@ component AdvancedPage inherits Screen {
             if Prof.saving: SetRow {
                 icons: root.icons;
                 title: "Разрешить предзагрузку";
-                text: "Заранее загружать следующий трек";
+                text: "Готовить первый и следующий треки заранее";
                 kind: 1;
                 on: Prof.allow-preload;
                 clicked => { Prof.allow-preload = !Prof.allow-preload; Prof.changed(); }

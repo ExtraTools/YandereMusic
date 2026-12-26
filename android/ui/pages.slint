@@ -79,6 +79,15 @@ export global Pages {
     // У короткой «Коллекции» высоты блоков различаются в несколько раз.
     // Высчитываем их точно, не оценивая длину страницы по видимой части.
     out property <bool> collection: self.page.blocks.length > 0 && self.page.blocks[0].kind == K.likes-head;
+    // «Мне нравится» состоит из одной короткой шапки и одинаковых строк.
+    // Высота всего списка известна до раскладки даже при тысячах треков.
+    out property <bool> fixed-likes: self.page.blocks.length >= 2 && self.page.blocks[0].kind == K.play
+        && self.page.blocks[0].text.starts-with("likes") && self.page.blocks[1].kind == K.tracks;
+    out property <length> like-row: 76px;
+    out property <length> like-header: !Pages.saving-likes && Prof.queue-likes != "" ? 152px : 100px;
+    out property <int> like-size: self.fixed-likes ? max(1, self.page.blocks[1].rows.length) : 1;
+    out property <int> like-count: self.fixed-likes
+        ? (self.page.blocks.length - 2) * self.like-size + self.page.blocks[self.page.blocks.length - 1].rows.length : 0;
     in-out property <int> first-block;
     in-out property <length> first-base;
     in-out property <ScrollPosition> pending-scroll: { block: -1, offset: 0px };
@@ -86,6 +95,12 @@ export global Pages {
     public function remember-scroll() -> ScrollPosition {
         if self.pending-scroll.block >= 0 { return self.pending-scroll; }
         if self.scroll >= 0px { return { block: 0, offset: 0px }; }
+        if self.fixed-likes {
+            if -self.scroll < self.like-header { return { block: 0, offset: self.scroll }; }
+            let step = self.like-size * self.like-row;
+            let part = min(self.page.blocks.length - 2, floor((-self.scroll - self.like-header) / step));
+            return { block: part + 1, offset: self.scroll + self.like-header + part * step };
+        }
         if self.first-block > 0 && self.first-base + self.scroll <= 0px {
             return { block: self.first-block, offset: self.first-base + self.scroll };
         }
@@ -95,6 +110,12 @@ export global Pages {
     public function restore-scroll(pos: ScrollPosition) {
         self.first-block = 0;
         self.first-base = 0px;
+        if self.fixed-likes {
+            self.pending-scroll = { block: -1, offset: 0px };
+            self.scroll = min(0px, pos.offset) - (pos.block > 0
+                ? self.like-header + min(pos.block - 1, self.page.blocks.length - 2) * self.like-size * self.like-row : 0px);
+            return;
+        }
         self.scroll = self.collection ? min(0px, pos.offset) : 0px;
         self.pending-scroll = !self.collection && (pos.block > 0 || pos.offset < 0px) && pos.block < self.page.blocks.length
             ? pos : { block: -1, offset: 0px };
@@ -280,7 +301,7 @@ component TrackLine inherits Rectangle {
     in property <Icons> icons;
     callback clicked();
     callback menu();
-    height: 76px;
+    height: Pages.like-row;
     property <bool> current: root.item.id != "" && root.item.id == Now.track-id;
     accessible-role: button;
     accessible-label: root.item.title + ", " + root.item.subtitle + (root.saved ? ", скачан" : "");
@@ -859,6 +880,7 @@ component BlockView inherits Rectangle {
     in property <length> artist-h;
     property <int> kind: root.block.kind;
     property <bool> favorites: root.kind == K.play && root.block.text.starts-with("likes");
+    property <bool> saved-queue: root.favorites && !Pages.saving-likes && Prof.queue-likes != "";
     property <bool> has-heading: root.block.title != "" && root.kind != K.artist-head && root.kind != K.album-head && root.kind != K.list-head && root.kind != K.likes-head && root.kind != K.wave && root.kind != K.link && root.kind != K.about && root.kind != K.text && root.kind != K.empty && root.kind != K.vibes;
     property <length> head-h: root.has-heading ? 56px : 0;
     // У волн вкладки в одной строке с заголовком.
@@ -890,7 +912,7 @@ component BlockView inherits Rectangle {
         : root.kind == K.suggest ? 72px
         : root.kind == K.artist-head ? root.artist-h
         : root.kind == K.list-head ? K.list-height
-        : root.kind == K.play ? (root.favorites ? 100px : 88px)
+        : root.kind == K.play ? (root.favorites ? Pages.like-header : 88px)
         : root.kind == K.banners ? (root.width - 32px) * 0.613 + 64px
         : root.kind == K.grid ? root.card-rows * (root.cell + 64px)
         : root.kind == K.text ? txt.preferred-height + 16px
@@ -1536,7 +1558,27 @@ component BlockView inherits Rectangle {
     }
     if root.favorites: Rectangle {
         y: root.top;
-        height: 100px;
+        height: Pages.like-header;
+        if root.saved-queue: Rectangle {
+            x: 16px; y: 94px;
+            width: parent.width - 32px;
+            height: 48px;
+            border-radius: 24px;
+            background: resume-touch.pressed ? T.pressed : T.mark.with-alpha(0.12);
+            accessible-role: button;
+            accessible-label: Prof.queue-likes;
+            accessible-action-default => { Prof.continue-saved(Prof.queue-likes-retry, true); }
+            Text {
+                x: 12px; width: parent.width - 24px;
+                text: Prof.queue-likes;
+                color: T.mark;
+                font-size: 14px; font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            resume-touch := TouchArea { clicked => { Prof.continue-saved(Prof.queue-likes-retry, true); } }
+        }
         Rectangle {
             accessible-role: button;
             accessible-label: Pages.here && Now.playing ? "Пауза" : "Слушать любимые треки";
@@ -1816,7 +1858,62 @@ export component PageView inherits Rectangle {
             }
         }
     }
-    if !Pages.collection: Rectangle {
+    // Слоты остаются на месте, пока видны. За краем меняется только одна
+    // строка, а не все элементы блока из восьми треков. Высота шапки
+    // не влияет на шаг, оценку длины и положение пальца при свайпе.
+    if Pages.fixed-likes: likes := Flickable {
+        y: root.list-y;
+        height: root.list-height;
+        width: root.width;
+        content-width: self.width;
+        content-height: Pages.like-header + Pages.like-count * Pages.like-row + 8px;
+        content-y <=> Pages.scroll;
+        interactive: self.content-height > self.height;
+        property <length> previous-header;
+        property <length> header: Pages.like-header;
+        property <length> limit: min(0px, self.height - self.content-height);
+        init => {
+            self.previous-header = self.header;
+            if self.content-y < self.limit { self.content-y = self.limit; }
+        }
+        changed header => {
+            if self.previous-header > 0px && self.content-y <= -self.previous-header {
+                self.content-y = max(self.limit, self.content-y + self.previous-header - self.header);
+            }
+            self.previous-header = self.header;
+        }
+        changed limit => { if self.content-y < self.limit { self.content-y = self.limit; } }
+        BlockView {
+            x: (parent.width - self.width) / 2;
+            y: 0px;
+            width: min(parent.width, 1120px);
+            block: root.page.blocks[0];
+            index: 0;
+            icons: root.icons;
+            artist-h: root.artist-h;
+        }
+        property <int> slots: min(Pages.like-count, ceil(self.height / Pages.like-row) + 3);
+        property <int> first: clamp(floor((-self.content-y - self.header) / Pages.like-row) - 1, 0, Pages.like-count - self.slots);
+        for k in likes.slots: TrackLine {
+            // Отсекаем зависимость текста и изображения от каждого пикселя
+            // движения. Присваивание только при переносе слота через край.
+            property <int> next-index: k + ceil((likes.first - k) / max(1, likes.slots)) * likes.slots;
+            property <int> ordinal;
+            changed next-index => { self.ordinal = self.next-index; }
+            property <int> group: 1 + floor(self.ordinal / Pages.like-size);
+            property <int> offset-in-group: mod(self.ordinal, Pages.like-size);
+            x: (likes.width - self.width) / 2;
+            width: min(likes.width, 1120px);
+            y: likes.header + self.ordinal * Pages.like-row;
+            item: root.page.blocks[self.group].rows[self.offset-in-group];
+            icons: root.icons;
+            init => { self.ordinal = self.next-index; Pages.appeared(self.group); }
+            changed group => { Pages.appeared(self.group); }
+            clicked => { Pages.track(self.group, self.offset-in-group); }
+            menu => { Pages.menu(self.group, self.offset-in-group); }
+        }
+    }
+    if !Pages.collection && !Pages.fixed-likes: Rectangle {
         y: root.list-y;
         height: root.list-height;
         width: root.width;

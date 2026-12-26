@@ -19,6 +19,7 @@ struct Entry {
 pub struct Apk {
     file: File,
     entries: HashMap<String, Entry>,
+    stamp: u64,
 }
 
 impl Apk {
@@ -54,28 +55,34 @@ impl Apk {
         let mut dir = vec![0u8; dir_size];
         file.seek(SeekFrom::Start(dir_offset)).ok()?;
         file.read_exact(&mut dir).ok()?;
-        let mut entries = HashMap::with_capacity(count);
+        // В современных APK тысячи ресурсов с сокращёнными именами. Индекс
+        // оставляем только для шрифтов, векторов и байткода. Сумма размеров
+        // нужна для совместимости с уже сохранённым фоном версии 1.9.
+        let mut stamp = 0u64;
+        let mut entries = HashMap::with_capacity(count.min(128));
         let mut at = 0;
         while at + 46 <= dir.len() && u32_at(&dir, at) == 0x0201_4b50 {
             let name_len = u16_at(&dir, at + 28) as usize;
             let extra_len = u16_at(&dir, at + 30) as usize;
             let comment_len = u16_at(&dir, at + 32) as usize;
-            let name = String::from_utf8_lossy(dir.get(at + 46..at + 46 + name_len)?).into_owned();
-            entries.insert(
-                name,
-                Entry {
+            let name = dir.get(at + 46..at + 46 + name_len)?;
+            let size = u32_at(&dir, at + 24) as u64;
+            stamp += size;
+            if name.starts_with(b"res/font/") || name.starts_with(b"res/drawable") && name.ends_with(b".xml")
+                || name.starts_with(b"classes") && name.ends_with(b".dex") {
+                entries.insert(String::from_utf8_lossy(name).into_owned(), Entry {
                     header: u32_at(&dir, at + 42) as u64,
                     method: u16_at(&dir, at + 10),
                     packed: u32_at(&dir, at + 20) as u64,
-                    size: u32_at(&dir, at + 24) as u64,
-                },
-            );
+                    size,
+                });
+            }
             at += 46 + name_len + extra_len + comment_len;
         }
-        Some(Apk { file, entries })
+        Some(Apk { file, entries, stamp })
     }
 
-    pub fn read(&mut self, name: &str) -> Option<Vec<u8>> {
+    fn stream(&mut self, name: &str) -> Option<Box<dyn Read + '_>> {
         let e = self.entries.get(name)?;
         let limit = if name.ends_with(".dex") { 64 << 20 } else { 8 << 20 };
         if e.size > limit || e.packed > limit { return None; }
@@ -85,16 +92,20 @@ impl Apk {
         if &head[..4] != b"PK\x03\x04" { return None; }
         let skip = u16::from_le_bytes([head[26], head[27]]) as u64 + u16::from_le_bytes([head[28], head[29]]) as u64;
         self.file.seek(SeekFrom::Start(e.header + 30 + skip)).ok()?;
-        let mut packed = vec![0u8; e.packed as usize];
-        self.file.read_exact(&mut packed).ok()?;
+        let packed = (&mut self.file).take(e.packed);
         match e.method {
-            0 if e.packed == e.size => Some(packed),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(&packed, e.size as usize).ok(),
-            m => {
-                log(format!("{name}: неизвестное сжатие {m}"));
-                None
-            }
+            0 if e.packed == e.size => Some(Box::new(packed)),
+            8 => Some(Box::new(flate2::read::DeflateDecoder::new(packed).take(e.size + 1))),
+            _ => None,
         }
+    }
+
+    fn read(&mut self, name: &str) -> Option<Vec<u8>> {
+        let size = self.entries.get(name)?.size;
+        let mut stream = self.stream(name)?;
+        let mut bytes = Vec::with_capacity(size as usize);
+        stream.read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 == size).then_some(bytes)
     }
 
     /// Векторная иконка `res/drawable*/<name>.xml` в виде SVG.
@@ -112,7 +123,10 @@ impl Apk {
         let mut names: Vec<String> =
             self.entries.keys().filter(|n| n.starts_with("classes") && n.ends_with(".dex")).cloned().collect();
         // В старших dex код приложения, а не библиотек: шейдер найдётся быстрее.
-        names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+        names.sort_by_cached_key(|n| {
+            let number = n.trim_start_matches("classes").trim_end_matches(".dex");
+            std::cmp::Reverse(number.parse::<u32>().unwrap_or(1))
+        });
         names
     }
 }
@@ -135,16 +149,16 @@ pub fn fonts(apk: &mut Apk) -> Vec<Vec<u8>> {
 /// поэтому шейдер ищется по своему тексту. Найденный кладётся в кэш, чтобы не разжимать
 /// мегабайты dex при каждом запуске.
 pub fn wave_shader(apk: &mut Apk) -> Option<String> {
-    let stamp = apk.entries.values().map(|e| e.size).sum::<u64>();
+    let stamp = apk.stamp;
     let cached = crate::config::cache_dir().join(format!("wave-{stamp:x}.frag"));
     if let Ok(s) = std::fs::read_to_string(&cached) {
         return Some(s);
     }
     for name in apk.dex_names() {
-        let Some(dex) = apk.read(&name) else { continue };
-        if let Some(src) = find_shader(&dex) {
+        if let Some(src) = apk.stream(&name).and_then(find_shader) {
             let _ = std::fs::create_dir_all(crate::config::cache_dir());
-            let _ = std::fs::write(&cached, &src);
+            let tmp = cached.with_extension("part");
+            if std::fs::write(&tmp, &src).is_ok() { let _ = std::fs::rename(tmp, &cached); }
             return Some(src);
         }
     }
@@ -153,21 +167,65 @@ pub fn wave_shader(apk: &mut Apk) -> Option<String> {
 }
 
 /// Новый вариант шейдера (с vBlobsAlpha и градиентом фона) — его оригинал и включает.
-fn find_shader(dex: &[u8]) -> Option<String> {
+fn find_shader(mut input: impl Read) -> Option<String> {
     const MARK: &[u8] = b"uniform float vBlobsAlpha;";
     const START: &[u8] = b"precision highp float;";
-    let mark = find(dex, MARK)?;
-    let from = mark.saturating_sub(256);
-    let start = from + rfind(&dex[from..mark], START)?;
-    let end = mark + dex[mark..].iter().position(|&b| b == 0)?;
-    let src = std::str::from_utf8(&dex[start..end]).ok()?;
-    (src.contains("void main()") && src.contains("vColor[6]")).then(|| src.to_string())
+    const CHUNK: usize = 64 * 1024;
+    const MAX_SOURCE: usize = 256 * 1024;
+    // Маркер и начало строки могут оказаться по разные стороны границы чтения.
+    const CARRY: usize = 256 + MARK.len() - 1;
+    let mut buffer = vec![0; CARRY + CHUNK];
+    let mut tail = 0;
+    loop {
+        let n = input.read(&mut buffer[tail..]).ok()?;
+        if n == 0 { return None; }
+        let len = tail + n;
+        let part = &buffer[..len];
+        if let Some(mark) = part.windows(MARK.len()).position(|w| w == MARK) {
+            let from = mark.saturating_sub(256);
+            let start = from + part[from..mark].windows(START.len()).rposition(|w| w == START)?;
+            let mut source = part[start..].to_vec();
+            if !source.contains(&0) {
+                // Читаем хвост только найденной строки, не весь оставшийся DEX.
+                use std::io::BufRead;
+                let rest = input.take((MAX_SOURCE - source.len()) as u64);
+                std::io::BufReader::new(rest).read_until(0, &mut source).ok()?;
+            }
+            source.truncate(source.iter().position(|&b| b == 0)?);
+            let src = String::from_utf8(source).ok()?;
+            return (src.contains("void main()") && src.contains("vColor[6]")).then_some(src);
+        }
+        tail = len.min(CARRY);
+        buffer.copy_within(len - tail..len, 0);
+    }
 }
 
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
 
-fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).rposition(|w| w == needle)
+    #[test]
+    fn search_handles_fragmented_and_compressed_input() {
+        let shader = "precision highp float;\nuniform float vBlobsAlpha;\nvec4 vColor[6]; void main() {}";
+        for start in [0, 65535, 65536 - 29, 65536 - shader.len(), 130_000] {
+            let mut data = vec![7; start];
+            data.extend(shader.as_bytes());
+            data.extend([0, 7, 7]);
+            assert_eq!(find_shader(data.as_slice()).as_deref(), Some(shader));
+            let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(&data).unwrap();
+            let wire = encoder.finish().unwrap();
+            assert_eq!(find_shader(flate2::read::DeflateDecoder::new(wire.as_slice())).as_deref(), Some(shader));
+            assert!(find_shader(&data[..data.len() - 3]).is_none());
+        }
+    }
+
+    #[test]
+    fn shader_is_bounded_even_if_terminator_is_missing() {
+        let mut bytes = b"precision highp float;uniform float vBlobsAlpha; vColor[6]; void main(){}".to_vec();
+        bytes.resize(300_000, 32);
+        bytes.push(0);
+        assert!(find_shader(bytes.as_slice()).is_none());
+    }
 }

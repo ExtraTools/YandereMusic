@@ -42,7 +42,8 @@ fn forget(name: &str) {
 enum Write {
     Save(Box<Config>, bool),
     Forget(String),
-    Downloads(usize, bool),
+    Downloads(usize, bool, bool),
+    Queue(crate::download::Disk),
     CoverLimit(u32),
     AudioLimit(u32),
     ClearCovers,
@@ -53,7 +54,7 @@ enum Write {
 
 struct Store {
     current: Mutex<Config>,
-    downloads: Mutex<(usize, bool)>,
+    downloads: Mutex<(usize, bool, bool)>,
     tx: mpsc::Sender<Write>,
 }
 
@@ -93,10 +94,11 @@ fn store() -> &'static Store {
                         }
                         inspect_cache();
                     }
-                    Write::Downloads(quality, auto) => {
+                    Write::Queue(task) => task.run(),
+                    Write::Downloads(quality, auto, wifi) => {
                         let path = sys::config_base().join("download-settings.json");
                         let tmp = path.with_extension("tmp");
-                        let json = serde_json::json!({"quality": quality, "auto": auto});
+                        let json = serde_json::json!({"quality": quality, "auto": auto, "wifi_only": wifi});
                         if std::fs::write(&tmp, json.to_string()).and_then(|_| std::fs::rename(tmp, path)).is_err() {
                             crate::toast("Не удалось сохранить настройки загрузок");
                         }
@@ -137,10 +139,11 @@ fn store() -> &'static Store {
             .ok().and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok()).unwrap_or_default();
         let quality = json["quality"].as_u64().filter(|q| *q < 4).unwrap_or_default() as usize;
         let auto = json["auto"].as_bool().unwrap_or_default();
+        let wifi = json["wifi_only"].as_bool().unwrap_or_default();
         let config = Config::load();
         let _ = tx.send(Write::AudioLimit(audio_limit(&config)));
         let _ = tx.send(Write::CoverLimit(config.cover_cache_mb));
-        Store { current: Mutex::new(config), downloads: Mutex::new((quality, auto)), tx }
+        Store { current: Mutex::new(config), downloads: Mutex::new((quality, auto, wifi)), tx }
     })
 }
 
@@ -178,14 +181,18 @@ pub fn clear_covers() {
     let _ = store().tx.send(Write::ClearCovers);
 }
 
-pub fn downloads() -> (usize, bool) {
+pub fn post_disk(task: crate::download::Disk) {
+    let _ = store().tx.send(Write::Queue(task));
+}
+
+pub fn downloads() -> (usize, bool, bool) {
     *store().downloads.lock().unwrap()
 }
 
-pub fn save_downloads(quality: usize, auto: bool) {
+pub fn save_downloads(quality: usize, auto: bool, wifi: bool) {
     let store = store();
-    *store.downloads.lock().unwrap() = (quality, auto);
-    let _ = store.tx.send(Write::Downloads(quality, auto));
+    *store.downloads.lock().unwrap() = (quality, auto, wifi);
+    let _ = store.tx.send(Write::Downloads(quality, auto, wifi));
 }
 
 pub fn load() -> Config {

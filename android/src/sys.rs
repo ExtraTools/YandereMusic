@@ -460,7 +460,10 @@ pub fn request_download_notifications() {
 pub fn download_notice(id: u64, revision: u64, p: &crate::download::Progress) {
     let result = with_env(|env, context| {
         let class = app_class(env, context, "app.local.yamusicrs.likes.DownloadService")?;
-        let state = if !p.active { 0 } else if p.paused { 2 } else { 1 };
+        use crate::download::Wait;
+        let state = if !p.active { 0 } else if p.paused { 2 } else {
+            match p.waiting { Wait::None => 1, Wait::Network => 3, Wait::Wifi => 4 }
+        };
         env.call_static_method(
             class, jni_str!("update"), jni_sig!("(Landroid/content/Context;JJIIII)V"),
             &[JValue::Object(context), JValue::Long(id as i64), JValue::Long(revision as i64),
@@ -471,4 +474,15 @@ pub fn download_notice(id: u64, revision: u64, p: &crate::download::Progress) {
     if result.is_none() {
         yamusic_core::diagnostics::event("Загрузки", "Ошибка связи с уведомлением");
     }
+}
+
+/// Подписываемся только на время активной партии. Подписка не зависит от окна.
+pub fn monitor_download(id: u64, enable: bool) -> bool {
+    with_env(|env, context| {
+        let class = app_class(env, context, "app.local.yamusicrs.likes.DownloadNetwork")?;
+        env.call_static_method(
+            class, jni_str!("watch"), jni_sig!("(Landroid/content/Context;JZ)Z"),
+            &[JValue::Object(context), JValue::Long(id as i64), enable.into()],
+        )?.z()
+    }).unwrap_or(false)
 }

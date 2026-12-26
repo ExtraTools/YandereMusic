@@ -119,6 +119,29 @@ fn offline_list_ends_without_waiting_for_a_wave_request() {
 }
 
 #[test]
+fn saving_mode_defers_paused_audio_until_play_and_keeps_seek() {
+    let (tx, rx) = mpsc::channel();
+    let mut e = Engine::new(tx, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    e.q.current = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "Волна", "durationMs": 91000}));
+    e.resume_at = Some(("7".into(), 18.0));
+    e.paused = true;
+    e.prepare_current(false);
+    assert!(!e.loaded && e.paused && !e.sh().loading);
+    assert!(e.wave.listen.is_none());
+    assert_eq!(e.sh().track.as_ref().unwrap().title, "Волна");
+    assert_eq!(e.sh().position, 18.0);
+    assert_eq!(e.sh().duration, 91.0);
+    assert!(rx.try_recv().is_err());
+    let generation = e.gen;
+    e.seek_to(31.5);
+    e.resume();
+    assert!(!e.paused && e.sh().loading);
+    assert_eq!(e.sh().position, 31.5);
+    assert!(e.gen > generation);
+    assert!(matches!(rx.recv_timeout(Duration::from_secs(3)), Ok(Msg::Audio { gen, .. }) if gen == e.gen));
+}
+
+#[test]
 fn failed_login_still_completes_local_lookup() {
     let (tx, rx) = mpsc::channel();
     let mut engine = Engine::new(tx, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
@@ -635,6 +658,7 @@ fn retry_timers_stop_when_inactive() {
     }
     e.handle(failure());
     assert!(e.paused && e.wave.retry_at.is_none());
+    e.api = Some(Api::local_server("http://127.0.0.1".into()));
     e.account_retry = Some((Instant::now(), 1));
     e.cmd(Cmd::Visible(false));
     assert!(e.next_tick() > Duration::from_secs(60));
@@ -768,4 +792,80 @@ fn stream_cache_rechecks_access_and_replaces_corrupt_audio() {
     play("b", false, true);
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn background_cadence_keeps_short_deadlines_and_transition_precision() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    e.paused = false;
+    e.loaded = true;
+    e.current_buf = Some(Buf::from_bytes(b"test"));
+    e.sh().duration = 120.0;
+    e.sh().position = 60.0;
+    assert_eq!(e.next_tick(), Duration::from_millis(200));
+    e.cmd(Cmd::Visible(false));
+    assert_eq!(e.next_tick(), Duration::from_millis(800));
+    e.ynison.volume_due = Some(Instant::now() + Duration::from_millis(110));
+    assert!(e.next_tick() <= Duration::from_millis(110));
+    e.ynison.volume_due = None;
+    e.sh().sleep_timer = Some(SleepTimer::At(Instant::now()));
+    assert_eq!(e.next_tick(), Duration::ZERO);
+    e.sh().sleep_timer = None;
+    e.sh().position = 118.0;
+    assert_eq!(e.next_tick(), Duration::from_millis(200));
+    e.sh().position = 50.0;
+    e.sh().buffering = true;
+    assert_eq!(e.next_tick(), Duration::from_millis(200));
+    e.sh().buffering = false;
+    e.current_buf = Some(Buf::failed_for_test());
+    assert_eq!(e.next_tick(), Duration::from_millis(200));
+}
+
+#[test]
+fn output_fault_wakes_once_and_cannot_reopen_a_replacement() {
+    use rodio::cpal::ErrorKind;
+    let (tx, rx) = mpsc::channel();
+    let mut e = Engine::new(tx.clone(), Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    let (old, _mixer) = Output::for_test();
+    old.on_broken(move || tx.send(Msg::OutputFault).unwrap());
+    old.fail_for_test(ErrorKind::Xrun);
+    assert!(rx.try_recv().is_err() && old.failure().is_none());
+    old.fail_for_test(ErrorKind::DeviceNotAvailable);
+    old.fail_for_test(ErrorKind::DeviceNotAvailable);
+    let msg = rx.try_recv().unwrap();
+    assert!(rx.try_recv().is_err());
+    let (new, _mixer) = Output::for_test();
+    let sink = new.sink();
+    e.audio = Some((new, sink));
+    e.handle(msg);
+    assert!(e.audio.is_some() && e.broke_at.is_none());
+    let (early, _mixer) = Output::for_test();
+    early.fail_for_test(ErrorKind::DeviceNotAvailable);
+    let tx = e.tx.clone();
+    early.on_broken(move || tx.send(Msg::OutputFault).unwrap());
+    assert!(matches!(rx.try_recv(), Ok(Msg::OutputFault)));
+}
+
+#[test]
+fn partial_read_retains_track_releases_output_and_waits_until_retry() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    e.api = Some(Api::local_server("http://127.0.0.1".into()));
+    e.q.current = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "a"}));
+    e.paused = false;
+    e.loaded = true;
+    e.current_buf = Some(Buf::failed_for_test());
+    e.held_pos = Some(28.5);
+    e.finish_track();
+    assert_eq!(e.resume_at, Some(("7".into(), 28.5)));
+    assert!(e.current_buf.is_none() && !e.loaded && e.sh().loading);
+    assert!(e.next_tick() > Duration::from_millis(300));
+    let (out, _mixer) = Output::for_test();
+    let sink = out.sink();
+    e.audio = Some((out, sink));
+    e.on_load_error("сеть: нет подключения".into());
+    assert!(e.audio.is_none());
+    e.retry_audio = Some(Instant::now());
+    assert_eq!(e.next_tick(), Duration::ZERO);
+    e.cmd(Cmd::Pause);
+    assert!(e.paused && e.retry_audio.is_none());
 }

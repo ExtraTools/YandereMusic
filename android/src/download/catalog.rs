@@ -225,6 +225,10 @@ pub(super) fn old_likes(profile: &str) -> HashSet<String> {
         .collect()
 }
 
+pub fn generation() -> u64 {
+    INDEX.lock().unwrap().generation
+}
+
 pub fn saved(t: &Track, path: PathBuf) {
     let mut index = INDEX.lock().unwrap();
     index.generation = index.generation.wrapping_add(1);
