@@ -1,4 +1,4 @@
-//! Порядок в истории задаёт versionCode. Один versionName может встречаться дважды.
+//! Порядок задаёт versionCode. Повторный выпуск с тем же именем не дублирует строку.
 use crate::ReleaseNote;
 use std::collections::HashSet;
 
@@ -8,7 +8,6 @@ const PREFIX: &str = "https://github.com/ExtraTools/YandereMusic/releases/tag/v"
 pub(super) struct Entry {
     pub version: String,
     pub notes: String,
-    pub original: bool,
 }
 
 impl From<Entry> for ReleaseNote {
@@ -16,7 +15,6 @@ impl From<Entry> for ReleaseNote {
         Self {
             version: entry.version.into(),
             notes: entry.notes.into(),
-            original: entry.original,
         }
     }
 }
@@ -91,7 +89,7 @@ pub(super) fn missing(
     }
     let mut last = latest;
     let mut seen = HashSet::from([version]);
-    let mut rows = Vec::new();
+    let mut rows: Vec<Entry> = Vec::new();
     for section in sections {
         let (title, body) = section.split_once('\n')?;
         let (name, code) = header(title.trim_end_matches('\r'))?;
@@ -99,7 +97,12 @@ pub(super) fn missing(
             return None;
         }
         if code == installed {
+            rows.retain(|entry| entry.version != name);
             return Some(rows);
+        }
+        last = code;
+        if !seen.insert(name) {
+            continue;
         }
         let notes = notes(body);
         if notes.is_empty() {
@@ -108,9 +111,7 @@ pub(super) fn missing(
         rows.push(Entry {
             version: name.to_owned(),
             notes,
-            original: !seen.insert(name),
         });
-        last = code;
     }
     None
 }
@@ -123,10 +124,9 @@ pub(crate) fn releases() -> Vec<ReleaseNote> {
         .filter_map(|section| {
             let (title, body) = section.split_once('\n')?;
             let (name, _) = header(title.trim_end_matches('\r'))?;
-            Some(ReleaseNote {
+            seen.insert(name).then(|| ReleaseNote {
                 version: name.into(),
                 notes: notes(body).into(),
-                original: !seen.insert(name),
             })
         })
         .collect()
@@ -136,7 +136,7 @@ pub(crate) fn releases() -> Vec<ReleaseNote> {
 mod tests {
     use super::*;
     #[test]
-    fn bundled_history_keeps_both_editions_and_one_installed_row() {
+    fn bundled_history_has_one_row_per_version() {
         let list = releases();
         assert_eq!(list[0].version, env!("ANDROID_VERSION_NAME"));
         assert_eq!(list[1].version, previous(None));
@@ -154,50 +154,59 @@ mod tests {
         assert!(!builds.contains(&17));
         assert_eq!(builds[0].to_string(), env!("ANDROID_VERSION_CODE"));
         assert!(builds.windows(2).all(|pair| pair[0] > pair[1]));
-        let first = builds.iter().position(|&b| b == 16).unwrap();
-        let second = builds.iter().position(|&b| b == 18).unwrap();
-        assert!(list[first].original);
-        assert!(!list[second].original);
-        assert_eq!(list[first].version, list[second].version);
+        let mut versions = HashSet::new();
+        let mut rows = list.iter().skip_while(|r| r.version != "1.9.2");
+        assert_eq!(rows.next().unwrap().version, "1.9.2");
+        assert_eq!(rows.next().unwrap().version, "1.9.1");
         for row in &list {
+            assert!(versions.insert(row.version.as_str()));
             assert!(row.notes.starts_with("• "));
             assert!(!row.notes.contains("**") && !row.notes.contains("://"));
         }
     }
 
     fn snapshot() -> String {
-        let marker = format!("\n## [1.9.2]({PREFIX}1.9.2-build18)");
+        let marker = format!("\n## [1.9.2]({PREFIX}1.9.2-build19)");
         format!("{marker}{}", HISTORY.split_once(&marker).unwrap().1)
     }
 
     #[test]
     fn skipped_releases_are_between_endpoints_in_publication_order() {
         let snapshot = snapshot();
-        let rows = missing(&snapshot, 14, 18, "1.9.2").unwrap();
+        let rows = missing(&snapshot, 13, 19, "1.9.2").unwrap();
         assert_eq!(
             rows.iter().map(|r| r.version.as_str()).collect::<Vec<_>>(),
-            ["1.9.2", "1.9.1"]
+            ["1.9.1", "1.9"]
         );
-        assert!(rows[0].original && rows[0].notes.contains("прокрутку"));
-        assert_eq!(missing(&snapshot, 1, 18, "1.9.2").unwrap().len(), 15);
-        assert!(missing(&snapshot, 16, 18, "1.9.2").unwrap().is_empty());
-        let rows = missing(&snapshot, 15, 18, "1.9.2").unwrap();
+        assert_eq!(missing(&snapshot, 1, 19, "1.9.2").unwrap().len(), 14);
+        assert!(missing(&snapshot, 15, 19, "1.9.2").unwrap().is_empty());
+    }
+
+    #[test]
+    fn reissues_do_not_duplicate_available_skipped_or_installed_versions() {
+        let data = snapshot().replace(
+            "\n## [1.9.1]",
+            &format!("\n## [1.9.2]({PREFIX}1.9.2-build18)\n- A\n\n## [1.9.1]({PREFIX}1.9.1-build16)\n- B\n\n## [1.9.1]"),
+        );
+        let rows = missing(&data, 14, 19, "1.9.2").unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].version, "1.9.2");
+        assert_eq!(rows[0].version, "1.9.1");
+        assert_eq!(rows[0].notes, "• B");
+        assert!(missing(&data, 15, 19, "1.9.2").unwrap().is_empty());
     }
 
     #[test]
     fn reject_unrelated_or_truncated_snapshots() {
         let data = snapshot();
-        assert!(missing(&data, 15, 19, "1.9.2").is_none());
-        assert!(missing(&data, 15, 18, "1.9.3").is_none());
+        assert!(missing(&data, 14, 20, "1.9.2").is_none());
+        assert!(missing(&data, 14, 19, "1.9.3").is_none());
         for malformed in [
-            data.replace("build16", "build18"),
-            data.replace("build16", "build14"),
+            data.replace("build15", "build19"),
+            data.replace("build15", "build12"),
             data.replace("github.com", "example.org"),
             data.split("\n## [1.9.1]").next().unwrap().to_string(),
         ] {
-            assert!(missing(&malformed, 15, 18, "1.9.2").is_none());
+            assert!(missing(&malformed, 14, 19, "1.9.2").is_none());
         }
     }
 }

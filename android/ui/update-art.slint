@@ -231,7 +231,6 @@ export component UpdateIcon inherits Rectangle {
 export struct ReleaseNote {
     version: string,
     notes: string,
-    original: bool,
 }
 
 // Раскрываем записи независимо, чтобы соседние заголовки не прыгали при нажатии.
@@ -249,7 +248,7 @@ export component ReleaseRow inherits Rectangle {
     changed version => { root.toggled = false; }
     changed notes => { root.toggled = false; }
     private property <bool> expanded: root.notes != "" && root.toggled != root.initial;
-    height: 54px + (root.expanded ? details.preferred-height + 14px : 0px);
+    height: !root.visible ? 0px : 54px + (root.expanded ? details.preferred-height + 14px : 0px);
     if !root.last: Rectangle {
         x: 8px; y: 29px; width: 2px;
         height: parent.height;

@@ -1394,9 +1394,9 @@ component UpdatePage inherits Rectangle {
                 for release[i] in Prof.history: ReleaseRow {
                     version: release.version;
                     notes: release.notes;
-                    // Два выпуска могут иметь одинаковый номер на экране.
+                    // При перевыпуске показываем описание доступной сборки один раз.
+                    visible: !root.newer || release.version != Prof.update-version;
                     installed: i == 0;
-                    badge: release.original ? "Первый выпуск" : "";
                     initial: self.installed && !root.newer;
                     last: i == Prof.history.length - 1;
                 }

@@ -329,7 +329,6 @@ fn check_updates(ui: &App, w: u32, h: u32) {
     prof.set_history(ModelRc::new(VecModel::from(vec![ReleaseNote {
         version: "1.8.2".into(),
         notes: "Описание установленной версии\n".repeat(4).into(),
-        original: false,
     }])));
     let action = Rc::new(Cell::new(""));
     let record = |name| {
@@ -508,20 +507,18 @@ fn check_updates(ui: &App, w: u32, h: u32) {
             });
             assert_eq!(prof.get_screen(), expected, "системная кнопка «Назад»");
         }
-        // Сравниваем отметки на шкале. Установленной должна быть только одна
-        // из двух одноимённых версий, между ними остаётся выпуск 1.9.3.
-        let note = |version: &str, original| ReleaseNote {
+        // После установки видна одна актуальная версия и более ранние выпуски.
+        let note = |version: &str| ReleaseNote {
             version: version.into(),
             notes: "Описание выпуска".into(),
-            original,
         };
         ui.global::<Now>().set_has_track(true);
         prof.set_screen(5);
         prof.set_version("1.9.2".into());
         prof.set_history(ModelRc::new(VecModel::from(vec![
-            note("1.9.2", false),
-            note("1.9.3", false),
-            note("1.9.2", true),
+            note("1.9.2"),
+            note("1.9.1"),
+            note("1.9"),
         ])));
         let row = |index: usize| release + index as f32 * 54.;
         let marker = |index| row(index).round() as usize * w as usize + 25;
@@ -532,16 +529,27 @@ fn check_updates(ui: &App, w: u32, h: u32) {
         assert_eq!(pixels[marker(1)], pixels[marker(2)], "две установленные версии");
         assert_eq!(tap(x / 2., row(3)), "история");
 
+        // Обновление с тем же номером не добавляет дубликат на шкалу.
+        prof.set_update_version("1.9.2".into());
+        prof.set_update_notes("Описание исправления".into());
+        prof.set_apk_size("14 МБ".into());
+        tap(x / 2., row(0));
+        assert_eq!(tap(x / 2., row(3)), "история", "повтор версии на шкале");
+        prof.set_update_version("".into());
+        prof.set_apk_size("".into());
+        let _ = win.take_snapshot().unwrap();
+
         // Сценарий с пропуском обновлений. Проверяем каждую строку по её
         // положению и возможности раскрыть описание отдельно от соседней.
-        prof.set_version("1.9.1".into());
-        prof.set_history(ModelRc::new(VecModel::from(vec![note("1.9.1", false)])));
+        prof.set_version("1.8.3".into());
+        prof.set_history(ModelRc::new(VecModel::from(vec![note("1.8.3")])));
         prof.set_intermediate(ModelRc::new(VecModel::from(vec![
-            note("1.9.3", false),
-            note("1.9.2", true),
+            note("1.9.1"),
+            note("1.9"),
         ])));
         prof.set_update_version("1.9.2".into());
         prof.set_apk_size("14 МБ".into());
+        tap(x / 2., row(0)); // Свернуть описание доступного обновления перед сравнением меток.
         let shot = win.take_snapshot().unwrap();
         let pixels = shot.as_slice();
         assert_ne!(pixels[marker(0)], pixels[marker(1)]);
