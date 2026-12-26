@@ -80,6 +80,9 @@ fn main() {
             ..Default::default()
         })
         .collect::<Vec<_>>();
+    if std::env::args().nth(3).as_deref() == Some("stop") {
+        return check_stop(&ui, w, h, blocks);
+    }
     if std::env::args().nth(3).as_deref() == Some("smart") {
         return check_smart(&ui, w, h, blocks);
     }
@@ -1160,5 +1163,143 @@ fn check_smart(ui: &App, w: u32, h: u32, mut blocks: Vec<PBlock>) {
         }
         tick += 1;
     });
+    slint::run_event_loop().unwrap();
+}
+
+// События с метками времени создают настоящую инерцию даже при пакетной
+// доставке. Проверяем её движение до нажатия и неподвижность под пальцем.
+fn check_stop(ui: &App, w: u32, h: u32, mut blocks: Vec<PBlock>) {
+    use i_slint_core::input::TouchPhase::{Cancelled, Ended, Moved, Started};
+    use i_slint_core::{animations::current_tick, lengths::LogicalPoint, platform::InternalEvent};
+
+    blocks.insert(
+        0,
+        PBlock {
+            kind: 18,
+            text: "likes".into(),
+            ..Default::default()
+        },
+    );
+    let pages = ui.global::<Pages>();
+    pages.set_page(PPage {
+        title: "Мне нравится".into(),
+        blocks: ModelRc::new(VecModel::from(blocks)),
+        ..Default::default()
+    });
+    let picked = Rc::new(Cell::new(None));
+    let event = picked.clone();
+    pages.on_track(move |b, i| event.set(Some((b, i, false))));
+    let event = picked.clone();
+    pages.on_menu(move |b, i| event.set(Some((b, i, true))));
+    let weak = ui.as_weak();
+    ui.show().unwrap();
+    let mut tick = 0;
+    let mut y = 0.;
+    let mut offset = 0.;
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(32),
+        move || {
+            let ui = weak.unwrap();
+            let pages = ui.global::<Pages>();
+            let win = ui.window();
+            let top = ui.global::<T>().get_top() + 56.;
+            let x = w as f32 * 0.42;
+            let menu = w as f32 - 24.;
+            let touch = |phase, x, y, ago| {
+                win.dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                    id: 0,
+                    position: LogicalPoint::new(x, top + y),
+                    phase,
+                    event_time: Some(current_tick() - Duration::from_millis(ago)),
+                    history: Default::default(),
+                }));
+            };
+            let fling = || {
+                touch(Started, x, 320., 72);
+                for step in 1..=9 {
+                    touch(Moved, x, 320. - step as f32 * 24., 72 - step * 8);
+                }
+                touch(Ended, x, 104., 0);
+                pages.get_scroll()
+            };
+            let row_center = || (pages.get_scroll() + 38.).rem_euclid(76.) + 100.;
+            let assert_stopped = |at| {
+                assert_eq!(picked.get(), None, "остановка вызвала действие строки");
+                assert_eq!(pages.get_scroll(), at, "список сдвинулся под пальцем");
+            };
+            match tick {
+                4 | 26 | 28 | 30 => {
+                    let _ = win.take_snapshot().unwrap();
+                    offset = fling();
+                    assert!(offset < -150.);
+                }
+                5 | 27 | 29 | 31 => {
+                    assert!(
+                        pages.get_scroll() < offset - 1.,
+                        "нет инерции перед касанием"
+                    );
+                    y = row_center();
+                    touch(Started, if tick == 27 { menu } else { x }, y, 0);
+                    offset = pages.get_scroll();
+                    if tick == 27 {
+                        // У края EdgeSwipeGuard передаёт короткое касание
+                        // только при отпускании. Проверяем результат передачи.
+                        touch(Ended, menu, y, 0);
+                        assert_eq!(picked.get(), None, "остановка открыла меню");
+                        touch(Started, menu, y, 0);
+                        touch(Ended, menu, y, 0);
+                        assert!(matches!(picked.take(), Some((_, _, true))));
+                    } else if tick == 29 {
+                        touch(Moved, x, y + 55., 0);
+                        assert!(pages.get_scroll() > offset + 40., "потерян обратный свайп");
+                        touch(Ended, x, y + 55., 0);
+                    } else if tick == 31 {
+                        touch(Cancelled, x, y, 0);
+                        assert_stopped(offset);
+                        touch(Started, x, y, 0);
+                        touch(Ended, x, y, 0);
+                        assert!(matches!(picked.take(), Some((_, _, false))));
+                        pages.set_scroll(-100. - 800. * 76.);
+                    }
+                }
+                33 => {
+                    // На нижней границе остаточная скорость обнуляется за один кадр.
+                    offset = fling();
+                }
+                36 => {
+                    assert_eq!(pages.get_scroll(), offset);
+                    let center = row_center();
+                    touch(Started, x, center, 0);
+                    touch(Ended, x, center, 0);
+                    assert!(
+                        matches!(picked.take(), Some((_, _, false))),
+                        "потерян тап на границе"
+                    );
+                    println!(
+                        "{w}×{h} · остановка, меню, обратный свайп, отмена и тап на границе прошли"
+                    );
+                    slint::quit_event_loop().unwrap();
+                }
+                6..=23 => {
+                    if tick == 6 {
+                        touch(Moved, x, y + 3., 0);
+                    }
+                    assert_stopped(offset);
+                }
+                24 => {
+                    touch(Ended, x, y, 0);
+                    assert_stopped(offset);
+                    touch(Started, x, y, 0);
+                    touch(Ended, x, y, 0);
+                    let row = ((y - offset - 100.) / 76.).floor() as i32;
+                    assert_eq!(picked.take(), Some((1 + row / 8, row % 8, false)));
+                }
+                _ => {}
+            }
+            tick += 1;
+        },
+    );
     slint::run_event_loop().unwrap();
 }

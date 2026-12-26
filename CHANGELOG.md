@@ -2,6 +2,11 @@
 
 [**Скачать последнюю версию**](https://github.com/ExtraTools/YandereMusic/releases/latest)  ·  [Архив файлов](https://github.com/ExtraTools/YandereMusic/tree/releases)
 
+## [1.9.2](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.9.2-build16)
+
+- В «Мне нравится» касание или удержание пальца останавливает прокрутку без запуска трека и открытия меню.
+- Следующим касанием можно сразу выбрать трек. Чтобы пролистать дальше, веди пальцем, не отрывая его от экрана.
+
 ## [1.9.1](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.9.1-build15)
 
 - «Мне нравится» прокручивается ровнее. Обложки из памяти появляются вместе с названиями.

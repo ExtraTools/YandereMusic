@@ -1272,7 +1272,12 @@ impl FlickableData {
                 let content_y = (Flickable::FIELD_OFFSETS.content_y()).apply_pin(flick);
                 content_y.remove_binding(); // Stop animation by removing the binding
 
-                if inner.capture_events.is_some() {
+                // Палец, остановивший инерцию, остаётся у списка до отпускания.
+                // Завершённая анимация тоже может храниться в running_animation,
+                // поэтому проверяем остаточную скорость, а не наличие анимации.
+                if inner.capture_events.is_some()
+                    || (event.is_from_touch() && inner.retained_velocity != Velocity::zero())
+                {
                     InputEventFilterResult::Intercept
                 } else {
                     InputEventFilterResult::DelayForwarding(FORWARD_DELAY.as_millis() as _)
@@ -1454,7 +1459,19 @@ impl FlickableData {
                 // the mouse in the flickables coordinate system and never the content coordinate
                 // system.
                 if let Some((_pressed_time, pressed_position)) = inner.pressed_mouse_state {
-                    let is_capturing = inner.capture_events.is_some_and(|f| {
+                    // При остановке захват произошёл ещё до движения пальца.
+                    // Дрожание в пределах порога не должно снова разгонять список.
+                    let stopping = inner.capture_events == Some(CaptureEvents::MouseStart)
+                        && event.is_from_touch()
+                        && inner.retained_velocity != Velocity::zero();
+                    if stopping
+                        && !self.should_capture_mouse_direction(
+                            *position - pressed_position, flick, flick_rc,
+                        )
+                    {
+                        return InputEventResult::GrabMouse;
+                    }
+                    let is_capturing = !stopping && inner.capture_events.is_some_and(|f| {
                         matches!(f, CaptureEvents::MouseStart | CaptureEvents::MouseMove)
                     });
                     let tracking_delta =

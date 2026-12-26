@@ -94,6 +94,29 @@ diff -ruN a/i-slint-core/items/flickable.rs b/i-slint-core/items/flickable.rs
 -const MOMENTUM_RETAIN_TIMEOUT: Duration = Duration::from_millis(100);
 +const MOMENTUM_RETAIN_TIMEOUT: Duration =
 +    Duration::from_millis(if cfg!(target_os = "android") { 250 } else { 100 });
+@@ -1274 +1275,6 @@
+-                if inner.capture_events.is_some() {
++                // Палец, остановивший инерцию, остаётся у списка до отпускания.
++                // Завершённая анимация тоже может храниться в running_animation,
++                // поэтому проверяем остаточную скорость, а не наличие анимации.
++                if inner.capture_events.is_some()
++                    || (event.is_from_touch() && inner.retained_velocity != Velocity::zero())
++                {
+@@ -1456 +1462,13 @@
+-                    let is_capturing = inner.capture_events.is_some_and(|f| {
++                    // При остановке захват произошёл ещё до движения пальца.
++                    // Дрожание в пределах порога не должно снова разгонять список.
++                    let stopping = inner.capture_events == Some(CaptureEvents::MouseStart)
++                        && event.is_from_touch()
++                        && inner.retained_velocity != Velocity::zero();
++                    if stopping
++                        && !self.should_capture_mouse_direction(
++                            *position - pressed_position, flick, flick_rc,
++                        )
++                    {
++                        return InputEventResult::GrabMouse;
++                    }
++                    let is_capturing = !stopping && inner.capture_events.is_some_and(|f| {
 diff -ruN a/i-slint-core/items/flickable/animation.rs b/i-slint-core/items/flickable/animation.rs
 --- i-slint-core/items/flickable/animation.rs
 +++ i-slint-core/items/flickable/animation.rs

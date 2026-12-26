@@ -8,8 +8,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.1-build15/Music-1.9.1-build15-arm64.apk"><strong>↓ Скачать APK 1.9.1</strong></a>
-   · <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.1-build15/Music-1.9-to-1.9.1-arm64.ympatch">Патч с 1.9</a>
+  <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.2-build16/Music-1.9.2-build16-arm64.apk"><strong>↓ Скачать APK 1.9.2</strong></a>
+   · <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.2-build16/Music-1.9.1-to-1.9.2-arm64.ympatch">Патч с 1.9.1</a>
    · <a href="https://github.com/ExtraTools/YandereMusic/releases">Все версии</a>
 </p>
 
