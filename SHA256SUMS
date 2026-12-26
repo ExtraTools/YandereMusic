@@ -12,6 +12,7 @@ b3b36d32423f86e1781a63d3b34f4801ffe36798b43e6f023998c6ba88daeee5  apk/Music-1.6-
 941c5d0c87a4f9ad7ba8bd0580f92591ee5d9df6deba2c1ec95018161d1bdadd  apk/Music-1.8.3-build13-arm64.apk
 704ae4e126b57d3f5a380388bffaa558c80e37feb80dbb7fc48b282fe61505bd  apk/Music-1.9-build14-arm64.apk
 4f1bf7620b7534e05c7c65decd9a76032045876cc797ea78843afd8a28646a80  apk/Music-1.9.1-build15-arm64.apk
+6473e723232120213458b38dd1967b443ae44a88366ee14455d94c9be2a2e6a5  apk/Music-1.9.2-build16-arm64.apk
 1df94c215a4936677241669cf0e845b7749d994b46f3b7c120489ae917c2ba45  apk/YandexMusic-1.0-build1-arm64.apk
 61cb2ff2606a1392555948045488cfd904d94e0de9a9ad92a45beb35d4dc2366  patches/Music-1.3-to-1.4-arm64.ympatch
 723d6405cc48f00950d066f12524212098cfad3a4d37c1b554302d4303016b25  patches/Music-1.4-to-1.5-arm64.ympatch
@@ -24,6 +25,7 @@ f4625e9a4d40e78d007dbb0c3d112f642833d13df8aac6835763aaa39cda8dc7  patches/Music-
 f87ba25a0fb22b6491ab04a03ca46f55206e40fbb6cb118bcbd9c5114cceba7d  patches/Music-1.8.2-to-1.8.3-arm64.ympatch
 2b7aadd435d4dec469dff99b6a3a8a41e9807dba51ad369c254b0d7fb515e295  patches/Music-1.8.3-to-1.9-arm64.ympatch
 948dcc9f4a6236b1413e3cf99663255d46c21c4b4fea9c8a4e6edbfa9c7cc161  patches/Music-1.9-to-1.9.1-arm64.ympatch
+84ac7e738bf4ef5b51ec2a8195abf72dac63ae024890b7fa92d051ba174468a1  patches/Music-1.9.1-to-1.9.2-arm64.ympatch
 d3ba75fe47c19ef5798828c12eb039f50f7674b2294195d8d6659ade0bf2367e  sources/YandereMusic-1.3-build4-source.zip
 9e2a8b3de8d35d1b43f3649b454f8a533e27b71b666ee3a2a8cdec2cc61af371  sources/YandereMusic-1.4-build5-source.zip
 b99433d8d79e72cbc8f9fd6930b7f437c27dad5b1cf777d051d29a8c97c30d65  sources/YandereMusic-1.5-build6-source.zip
@@ -36,6 +38,7 @@ c5bfc11721c4e541818a00035ccc6c43cf78cfa35eab3052668400e8f340993c  sources/Yander
 0838b7f3d4d11f73f313129676b17cf6d83f6fd19bd3d0b56e77b7a6b47380cd  sources/YandereMusic-1.8.3-build13-source.zip
 35afbd6f145ae9d7e2794bd2727f4f7ab9ce7856eea3b6be83bc6158792c3655  sources/YandereMusic-1.9-build14-source.zip
 05126764e9a0895a37930e1bf9dee6f9aca2e7a0b667e774decc921d94338649  sources/YandereMusic-1.9.1-build15-source.zip
+cd7089645374deade60474e1922064d76046b25a306e99fde80ad30a42d855e9  sources/YandereMusic-1.9.2-build16-source.zip
 9998dd22e0939205abb321eef8c9bccea5b26766e9dead8edeb3f38e74729c60  tools/Music-1.3-to-1.4.jar
 e172ca57f82569278417b5634797803bea3e1bea1fae4d041709f92b661b8a75  tools/Music-1.4-to-1.5.jar
 476c0fa8870f1713c99ae86cbe8eb7714b3d0e1a0cc1821f76ec94382f432fdc  tools/Music-1.5-to-1.6.jar
@@ -47,3 +50,4 @@ e172ca57f82569278417b5634797803bea3e1bea1fae4d041709f92b661b8a75  tools/Music-1.
 354c93dec721c6af41b64f80cc5e49755a85a18ee78c5ac8f3efb34cc3cda78c  tools/Music-1.8.2-to-1.8.3.jar
 e9dcb9442b67853c8fb409858c71c2d7c6d195bdac8e4deed584f69ff50bd423  tools/Music-1.8.3-to-1.9.jar
 0e75facc7e6b2063732b3711b63aacc7898f0504daef4e8498139b775b01f0e1  tools/Music-1.9-to-1.9.1.jar
+426b86406f17d3840e46f930699a8a35c273e0b376035850a3928d28c5150031  tools/Music-1.9.1-to-1.9.2.jar
