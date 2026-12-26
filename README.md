@@ -4,6 +4,7 @@
 
 | Версия | Android · ARM64 | Патч | Исходники |
 |:--|:--|:--|:--|
+| [**1.8.3**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.8.3-build13) | [APK · 13,6 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.8.3-build13/Music-1.8.3-build13-arm64.apk) | [с 1.8.2](https://github.com/ExtraTools/YandereMusic/releases/download/v1.8.3-build13/Music-1.8.2-to-1.8.3-arm64.ympatch) | [ZIP](sources/YandereMusic-1.8.3-build13-source.zip) |
 | [**1.8.2**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.8.2-build12) | [APK · 13,4 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.8.2-build12/Music-1.8.2-build12-arm64.apk) | [с 1.8.1](https://github.com/ExtraTools/YandereMusic/releases/download/v1.8.2-build12/Music-1.8.1-to-1.8.2-arm64.ympatch) | [ZIP](sources/YandereMusic-1.8.2-build12-source.zip) |
 | [**1.8.1**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.8-build11) | [APK · 13,3 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.8-build11/Music-1.8-build11-arm64.apk) | [с 1.8](https://github.com/ExtraTools/YandereMusic/releases/download/v1.8-build11/Music-1.8-to-1.8-arm64.ympatch) | [ZIP](sources/YandereMusic-1.8.1-build11-source.zip) |
 | [**1.8**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.8-build10) | [APK · 13,3 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.8-build10/Music-1.8-build10-arm64.apk) | [с 1.7.1](https://github.com/ExtraTools/YandereMusic/releases/download/v1.8-build10/Music-1.7.1-to-1.8-arm64.ympatch) | [ZIP](sources/YandereMusic-1.8-build10-source.zip) |
@@ -21,7 +22,7 @@
 
 - **С 1.2** действует постоянная подпись. При переходе через несколько версий скачай полный APK.
 - **1.0, 1.1 и тестовая 1.2** требуют переустановки. Сохрани музыку заранее. Вход и настройки сбросятся.
-- **С 1.7 на 1.8.2** скачай полный APK вручную. Встроенная проверка 1.7 не распознаёт номер из трёх частей.
+- **С 1.7 на 1.8.3** скачай полный APK вручную. Встроенная проверка 1.7 не распознаёт номер из трёх частей.
 - **1.7.1 и 1.8.1** опубликованы с короткими именами файлов для клиента 1.7. В папках [apk](apk) и [patches](patches) имена полные, содержимое и SHA-256 совпадают.
 
 <a id="patch"></a>
