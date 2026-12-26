@@ -149,7 +149,7 @@ export component Player inherits Rectangle {
     property <bool> show-lyrics: Now.has-lyrics;
     changed show-lyrics => { if !root.show-lyrics { root.lyrics-full = false; } }
     animate tone { duration: root.open ? T.slide : 0ms; }
-    background: @linear-gradient(170deg, root.tone 0%, root.tone.darker(0.42) 48%, #0e0d11 98%);
+    background: @linear-gradient(180deg, root.tone 0%, root.tone.darker(0.35) 65%, #101014 100%);
     TouchArea { }
 
     // Обложку листают вбок: перехват выше Flickable, чтобы вертикальный скролл не обрывал свайп.
@@ -455,6 +455,7 @@ export component Player inherits Rectangle {
             }
 
             WaveAction {
+                immersive: true;
                 x: root.side; y: root.base + 310px;
                 width: root.w;
                 title: Now.title;

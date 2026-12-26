@@ -5,6 +5,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+mod blob;
+
 slint::include_modules!();
 
 fn gesture(window: &slint::Window, from: (f32, f32), to: (f32, f32)) {
@@ -43,6 +45,9 @@ fn main() {
     ui.set_logged_in(true);
     ui.set_tab(3);
     let pages = ui.global::<Pages>();
+    if std::env::args().nth(3).as_deref() == Some("wave") {
+        return check_wave(&ui, w, h);
+    }
     if std::env::args().nth(3).as_deref() == Some("controls") {
         return check_controls(&ui, w, h);
     }
@@ -483,6 +488,109 @@ fn check_controls(ui: &App, w: u32, h: u32) {
             _ => {}
         }
         tick += 1;
+    });
+    slint::run_event_loop().unwrap();
+}
+
+/// Без сети рисуем тот же текст и те же цветные арки, что и на Android.
+/// Замер по пикселям ловит и асимметричные поля, и сдвиги текста в компоновщике.
+fn check_wave(ui: &App, w: u32, h: u32) {
+    ui.set_tab(0);
+    ui.set_system_motion(false);
+    ui.global::<Nav>()
+        .set_bar(ModelRc::new(VecModel::from(vec![0, 3, 4])));
+    let now = ui.global::<Now>();
+    now.set_has_track(true);
+    now.on_saved(|key, _| key == "saved");
+    let event = Rc::new(Cell::new(""));
+    let like = event.clone();
+    now.on_like(move || like.set("лайк"));
+    let next = event.clone();
+    now.on_next(move || next.set("дальше"));
+    let prev = event.clone();
+    now.on_prev(move || prev.set("назад"));
+    let weak = ui.as_weak();
+    ui.show().unwrap();
+    slint::Timer::single_shot(Duration::from_millis(100), move || {
+        let ui = weak.unwrap();
+        let now = ui.global::<Now>();
+        let win = ui.window();
+        let row = ((h - 64) as f32 * 0.64).round() as u32 + 28;
+        for started in [false, true] {
+            ui.set_started(started);
+            for (name, local, explicit) in [
+                ("ИИИ", "", false),
+                ("ИИИ", "saved", false),
+                ("Suicide by Starlight", "", false),
+                ("Suicide by Starlight", "", true),
+                ("לילה בעיר ליד הים מעבר לאופק הרחוק", "", true),
+                ("Между нами и холодными звёздами было лето", "saved", true),
+            ] {
+                now.set_local_key(local.into());
+                now.set_explicit(explicit);
+                now.set_title(name.into());
+                let img = win.take_snapshot().unwrap();
+                let mut left = w;
+                let mut right = 0;
+                for y in row - 14..=row + 14 {
+                    for x in 0..w {
+                        let p = img.as_slice()[(y * w + x) as usize];
+                        if p.r.min(p.g).min(p.b).min(p.a) >= 205 {
+                            left = left.min(x);
+                            right = right.max(x);
+                        }
+                    }
+                }
+                assert!(left < right, "нет названия {name}");
+                assert!(left >= 64 && right < w - 64, "текст задел кнопки");
+                assert!(
+                    left.abs_diff(w - 1 - right) <= 6,
+                    "название «{name}» сместилось, поля {left} и {}",
+                    w - 1 - right
+                );
+            }
+            let point = (w as f32 - 51., row as f32);
+            gesture(win, point, point);
+            assert_eq!(event.replace(""), "лайк");
+            gesture(
+                win,
+                (w as f32 / 2. + 44., row as f32),
+                (w as f32 / 2. - 44., row as f32),
+            );
+            assert_eq!(event.replace(""), "дальше");
+            gesture(
+                win,
+                (w as f32 / 2. - 44., row as f32),
+                (w as f32 / 2. + 44., row as f32),
+            );
+            assert_eq!(event.replace(""), "назад");
+        }
+
+        let mut blobs = blob::Blobs::default();
+        let card = WheelCard {
+            blob: blobs.get(blob::tint(Some([243, 14, 86]))),
+            ..Default::default()
+        };
+        ui.set_wheel(ModelRc::new(VecModel::from(vec![card; 4])));
+        assert!(ui.get_wheel_spacing() * 3. <= w as f32 + 0.01);
+        for motion in [false, true] {
+            ui.set_system_motion(motion);
+            for shift in [0., 0.25, 0.5] {
+                ui.set_wheel_offset(ui.get_wheel_home() - shift * ui.get_wheel_spacing());
+                let image = win.take_snapshot().unwrap();
+                let line = |y: u32| {
+                    image.as_slice()[(y * w) as usize..((y + 1) * w) as usize]
+                        .iter()
+                        .map(|p| p.a)
+                        .max()
+                        .unwrap()
+                };
+                assert!(line(h - 128) > 24, "нет арок");
+                assert!(line(h - 65) <= 2, "видна полоса над вкладками");
+            }
+        }
+        println!("{w}×{h} · центр названия, лайк, смена трека и затухание арок прошли");
+        slint::quit_event_loop().unwrap();
     });
     slint::run_event_loop().unwrap();
 }

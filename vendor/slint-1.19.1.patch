@@ -935,6 +935,62 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
  /// The pointer over a link, an I-beam over the rest of selectable text.
  #[cfg(feature = "shared-parley")]
  fn selectable_text_cursor(over_link: bool) -> super::MouseCursorInner {
+diff -ruN a/i-slint-core/textlayout/sharedparley/layout.rs b/i-slint-core/textlayout/sharedparley/layout.rs
+--- i-slint-core/textlayout/sharedparley/layout.rs
++++ i-slint-core/textlayout/sharedparley/layout.rs
+@@ -591,14 +591,32 @@ impl Layout {
+         };
+         let run = runs().nth(ellipsis_run)?;
+
++        // Parley выравнивает исходную строку. После обрезки до целого
++        // глифа остаётся зазор с одного края. У однострочной подписи
++        // делим его поровну между краями, включая само многоточие.
++        let shift = if self.line_breaking_inputs.alignment == parley::Alignment::Center
++            && self.line_breaking_inputs.max_lines == Some(1)
++            && overflows
++            && ellipsis_advance <= max_width
++        {
++            let (left, right) = if is_rtl {
++                (ellipsis_x, content_right)
++            } else {
++                (content_left, ellipsis_x + ellipsis_advance)
++            };
++            (max_width - right - left) * 0.5
++        } else {
++            0.0
++        };
+         let mut ellipsis_glyph = info.ellipsis_glyph;
+-        ellipsis_glyph.x = ellipsis_x;
++        ellipsis_glyph.x = ellipsis_x + shift;
+         // The ellipsis glyph comes from a standalone layout; place it on this run's baseline so it
+         // lands on the right line (not just the first one).
+         ellipsis_glyph.y = run.baseline();
+         let font_size = PhysicalLength::new(run.run().font_size());
+         Some(LineElision {
+             cut,
++            shift,
+             ellipsis_run,
+             ellipsis: (ellipsis_glyph, info.font_for_ellipsis_glyph.clone(), font_size),
+         })
+@@ -608,6 +626,7 @@ impl Layout {
+ /// How the last line of an elided layout is cut. See [`Layout::line_elision`].
+ pub(super) struct LineElision {
+     cut: GlyphCut,
++    shift: f32,
+     /// Index of the glyph run, among the line's glyph runs, that draws the ellipsis.
+     ellipsis_run: usize,
+     ellipsis: (parley::layout::Glyph, parley::FontData, PhysicalLength),
+@@ -641,6 +660,10 @@ impl LineElision {
+             .positioned_glyphs()
+             .skip_while(move |glyph| cut.is_rtl && !cut.keeps(glyph))
+             .take_while(move |glyph| cut.is_rtl || cut.keeps(glyph))
++            .map(move |mut glyph| {
++                glyph.x += self.shift;
++                glyph
++            })
+     }
+
+     /// Returns the ellipsis glyph with its font and size if the glyph run at `run_index` draws it.
 diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
 --- i-slint-core/window.rs
 +++ i-slint-core/window.rs

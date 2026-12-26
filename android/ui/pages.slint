@@ -1,7 +1,7 @@
 // Каталог и коллекция: каждая — список блоков, вид блока задаёт kind.
 
 import { ListView } from "std-widgets.slint";
-import { Icons, Now, Cover, T, Spectrum, WaveAction } from "common.slint";
+import { Icons, Now, Cover, T, WaveAction } from "common.slint";
 import { Prof } from "profile.slint";
 
 export struct PCard {
@@ -891,7 +891,7 @@ component BlockView inherits Rectangle {
         : root.kind == K.grid ? root.card-rows * (root.cell + 64px)
         : root.kind == K.text ? txt.preferred-height + 16px
         : root.kind == K.empty ? 196px
-        : root.kind == K.likes-head ? 124px
+        : root.kind == K.likes-head ? 108px
         : 0;
     height: root.top + root.body;
     init => { Pages.appeared(root.index); }
@@ -1730,52 +1730,54 @@ component BlockView inherits Rectangle {
             overflow: elide;
         }
     }
-    if root.kind == K.likes-head: Spectrum {
+    if root.kind == K.likes-head: like-entry := Rectangle {
         x: T.gutter; y: root.top + 6px;
         width: root.width - 2 * T.gutter;
-        height: 106px;
+        height: 94px;
+        border-radius: T.radius;
+        background: likes.pressed ? T.card : transparent;
         accessible-role: button;
         accessible-label: root.block.title + ". " + root.block.subtitle;
         accessible-action-default => { Pages.more(root.index); }
-        Image {
-            property <bool> art: Now.artwork && root.block.image.width > 0;
-            width: self.art ? 80px : 54px;
-            height: self.width;
-            x: parent.width - self.width / 2 - min(58px, parent.width * 0.17);
-            source: self.art ? root.block.image : root.icons.liked;
-            colorize: self.art ? transparent : #fff;
-            image-fit: contain;
+        property <bool> art: Now.artwork && root.block.image.width > 0;
+        Rectangle {
+            x: 0px;
+            width: 78px; height: 78px;
+            border-radius: 16px;
+            background: like-entry.art ? transparent : T.card;
+            Image {
+                width: like-entry.art ? 78px : 46px; height: self.width;
+                source: like-entry.art ? root.block.image : root.icons.liked;
+                colorize: like-entry.art ? transparent : #fe386c;
+                image-fit: contain;
+            }
         }
-        Text {
-            x: 18px; y: 22px;
-            width: parent.width - 92px;
-            height: 34px;
-            text: root.block.title;
-            color: #fff;
-            font-family: T.display-font;
-            font-weight: 800;
-            font-size: clamp(parent.width / 14, 19px, 26px);
-            overflow: elide;
-            vertical-alignment: center;
-        }
-        HorizontalLayout {
-            x: 18px; y: 60px;
-            height: 24px;
+        VerticalLayout {
+            x: 94px;
+            width: max(0px, parent.width - 122px);
+            height: self.preferred-height;
             spacing: 5px;
-            alignment: start;
+            Text {
+                text: root.block.title;
+                color: T.fg;
+                font-family: T.display-font;
+                font-weight: 800;
+                font-size: clamp(parent.width / 6.7, 18px, 26px);
+                overflow: elide;
+            }
             Text {
                 text: root.block.subtitle;
-                color: #ffffffda;
+                color: T.secondary;
                 font-size: 15px;
-                vertical-alignment: center;
-            }
-            Image {
-                y: 4px; width: 16px; height: 16px;
-                source: root.icons.arrow-right;
-                colorize: #ffffffda;
+                overflow: elide;
             }
         }
-        Rectangle { background: likes.pressed ? #ffffff18 : transparent; }
+        Image {
+            x: parent.width - 22px;
+            width: 20px; height: 20px;
+            source: root.icons.arrow-right;
+            colorize: T.secondary;
+        }
         likes := TouchArea { clicked => { Pages.more(root.index); } }
     }
 }

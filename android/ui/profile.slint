@@ -2,7 +2,7 @@ import { Nav } from "navigation.slint";
 import { UpdateArt } from "update-art.slint";
 // Экраны профиля, настроек и сведения о приложении.
 
-import { Icons, Now, Sheet, Toggle, QualityOption, AudioQualityList, T, Spectrum, IconButton } from "common.slint";
+import { Icons, Now, Sheet, Toggle, QualityOption, AudioQualityList, T, IconButton } from "common.slint";
 
 export global Prof {
     // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления, 6 память, 7 панель, 8 журнал.
@@ -547,15 +547,16 @@ component ProfilePage inherits Screen {
         padding-top: 8px;
         spacing: 12px;
         alignment: start;
-        Spectrum {
+        Rectangle {
+            background: T.card; border-radius: T.radius;
             height: 120px;
             Rectangle {
                 x: 16px;
                 width: 68px; height: 68px; border-radius: 34px;
-                border-width: 1.5px; border-color: #ffffff66;
-                background: #ffffff12;
+                border-width: 1.5px; border-color: T.line;
+                background: T.fg.with-alpha(0.07);
                 if !Now.artwork || Prof.avatar.width == 0: Image {
-                    width: 32px; height: 32px; source: root.icons.profile; colorize: #fff;
+                    width: 32px; height: 32px; source: root.icons.profile; colorize: T.fg;
                 }
                 if Now.artwork && Prof.avatar.width > 0: Rectangle {
                     width: 62px; height: 62px; border-radius: 31px; clip: true;
@@ -567,11 +568,11 @@ component ProfilePage inherits Screen {
                 height: self.preferred-height; spacing: 4px;
                 Text {
                     text: Prof.name == "" ? "Мой профиль" : Prof.name;
-                    color: #fff; font-family: T.display-font;
+                    color: T.fg; font-family: T.display-font;
                     font-size: 23px; font-weight: 800; overflow: elide;
                 }
                 if Prof.login != "": Text {
-                    text: Prof.login; color: #f1eefa; font-size: 15px; overflow: elide;
+                    text: Prof.login; color: T.secondary; font-size: 15px; overflow: elide;
                 }
             }
         }
@@ -585,7 +586,7 @@ component ProfilePage inherits Screen {
         }
         HorizontalLayout {
             height: 80px; spacing: 8px;
-            Shortcut { title: "Эквалайзер"; icon: root.icons.tab-wave; screen: 4; }
+            Shortcut { title: "Эквалайзер"; icon: root.icons.sound; screen: 4; }
             Shortcut { title: "Память"; icon: root.icons.album; screen: 6; }
             Shortcut {
                 title: "Обновления"; icon: root.icons.download; screen: 5;
@@ -1520,8 +1521,15 @@ export component AboutPage inherits Screen {
         padding-right: T.gutter;
         padding-top: 8px;
         alignment: start;
-        Spectrum {
+        Rectangle {
             height: 120px;
+            border-radius: T.radius;
+            background: #111116;
+            Image {
+                x: parent.width - 90px;
+                width: 68px; height: 68px;
+                source: Now.icons.tab-wave; colorize: T.accent;
+            }
             VerticalLayout {
                 x: 20px; height: self.preferred-height;
                 spacing: 4px;
@@ -1536,9 +1544,9 @@ export component AboutPage inherits Screen {
         VerticalLayout {
             spacing: 14px;
             for note[i] in [
-                "Новый вид «Моей волны», коллекции и плеера. Таймер и настройки звука под рукой.",
-                "В профиле появились ярлыки, а в эквалайзере можно настроить каждую полосу с шагом 0,5 дБ.",
-                "Анимация учитывает настройки Android и режим экономии."
+                "Вернули мягкое свечение «Моей волны». Карточки плавно исчезают над нижней панелью.",
+                "Название трека по центру. Слева от него теперь обложка, справа — лайк.",
+                "В коллекции и профиле убрали декоративные линии и яркие подложки."
             ]: HorizontalLayout {
                 spacing: 12px; padding-left: 4px;
                 Image {

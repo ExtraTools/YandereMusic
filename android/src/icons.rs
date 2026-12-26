@@ -29,9 +29,9 @@ pub fn fallback(name: &str) -> Option<slint::Image> {
         "ic_pause_32" => "M6 4H9V20H6ZM15 4H18V20H15Z",
         "ic_like_unactive_24" | "ic_like_active_24" => "M12 21C10 19.5 2 14.2 2 8.5C2 5.4 4.4 3.2 7.4 3.2C9.3 3.2 10.9 4.1 12 5.9C13.1 4.1 14.7 3.2 16.6 3.2C19.6 3.2 22 5.4 22 8.5C22 14.2 14 19.5 12 21Z",
         "ic_search_24" => "M17 10a7 7 0 1 1-14 0a7 7 0 1 1 14 0M15 15L21 21",
-        "ic_android_my_wibe" => "M2 10V14M6 6V18M10 3V21M14 7V17M18 5V19M22 10V14",
+        "ic_android_my_wibe" => "M1 4L12 9L6 2L14 8L12 0.6L16 8L18 1L18 9L22 6L20 11L23 12L19 14L21 19L17 16L16 23L14 16L8 22L12 15L1 20L11 13L0.5 12L11 11Z",
         "ic_landing_default" => "M3 10L12 3 21 10V21H14V14H10V21H3Z",
-        "ic_android_my_music_test_default" => "M4 4V20M9 4V20M14 5L20 19",
+        "ic_android_my_music_test_default" => "M12 16L4.6 9.3A4.55 4.55 0 0 1 11 2.9L12 4L13 2.9A4.55 4.55 0 0 1 19.4 9.3ZM4 15L2.8 18.3Q2 21.5 6 21.5H18Q22 21.5 21.2 18.3L20 15",
         "ic_android_concerts_light_theme_default" => "M3 5H21V9A3 3 0 0 0 21 15V19H3V15A3 3 0 0 0 3 9ZM14 6V8M14 11V13M14 16V18",
         "ic_arrow_mid_down_24" => "M4 8L12 16 20 8",
         "ic_arrow_right_small" => "M9 4L17 12 9 20",
@@ -47,6 +47,7 @@ pub fn fallback(name: &str) -> Option<slint::Image> {
         "ic_timer_24" => "M20 13a8 8 0 1 1-16 0a8 8 0 1 1 16 0M10 2H14M12 9V13L15 15",
         "ui_kit_ic_filter_24" | "ic_sort_24" => "M3 6H21M3 12H21M3 18H21M7 4V8M16 10V14M9 16V20",
         "ic_listeners_16" | "ui_kit_ic_kids_24" => "M16 8a4 4 0 1 1-8 0a4 4 0 1 1 8 0M4 20Q5 14 12 14T20 20",
+        "ui_kit_ic_explicit_16" => "M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3ZM15 8H9V16H15M9 12H14",
         "ui_kit_ic_circle_attention_outline_16" => "M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0M12 7V8M12 12V17",
         "ui_kit_ic_add_24" => "M3 12H21M12 3V21",
         "ui_kit_ic_full_screen_24" => "M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15",
@@ -60,8 +61,10 @@ pub fn fallback(name: &str) -> Option<slint::Image> {
         "ui_kit_ic_open_new_24" => "M13 4H20V11M20 4L10 14M9 4H4V20H20V15",
         _ => return None,
     };
-    let fill = if matches!(name, "ic_play_32" | "ui_kit_ic_play_24" | "ic_pause_32" | "ic_like_active_24") { "#fff" } else { "none" };
-    let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" fill="{fill}" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##);
+    let fill = if matches!(name, "ic_android_my_wibe" | "ic_play_32" | "ui_kit_ic_play_24" | "ic_pause_32" | "ic_like_active_24") { "#fff" } else { "none" };
+    // Лучи волны сходятся в одну точку. Общий контур кнопок их склеит.
+    let stroke = if name == "ic_android_my_wibe" { 0 } else { 2 };
+    let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" fill="{fill}" stroke="#fff" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round"/></svg>"##);
     slint::Image::load_from_svg_data(svg.as_bytes()).ok()
 }
 

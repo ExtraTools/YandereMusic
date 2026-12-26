@@ -244,7 +244,7 @@ export component App inherits EdgeSwipeGuard {
     property <length> safe-bottom: root.safe-area-insets.bottom;
     in property <bool> system-motion: true;
     private property <bool> effects: root.system-motion && (!Prof.saving || Prof.allow-motion);
-    init => { T.top = root.safe-top; T.bottom = root.safe-bottom; T.motion = root.effects; }
+    init => { root.previous-step = root.wheel-spacing; T.top = root.safe-top; T.bottom = root.safe-bottom; T.motion = root.effects; }
     changed effects => { T.motion = root.effects; }
     changed safe-bottom => { T.bottom = root.safe-bottom; }
     changed safe-top => { T.top = root.safe-top; }
@@ -298,7 +298,16 @@ export component App inherits EdgeSwipeGuard {
     changed queue-visible => { root.refresh(); }
 
     // Шаг колеса волн: расстояние между центрами соседних карточек.
-    out property <length> wheel-spacing: 131px;
+    // Три карточки целиком помещаются даже на узком экране. При повороте
+    // сохраняем позицию в карточках, в том числе между двумя соседними.
+    out property <length> wheel-spacing: clamp((root.width - root.rail-width) / 3, 92px, 131px);
+    private property <length> previous-step: 0px;
+    changed wheel-spacing => {
+        if root.previous-step > 0px && root.wheel.length > 0 {
+            root.wheel-offset = (root.wheel-offset / root.previous-step) * root.wheel-spacing;
+        }
+        root.previous-step = root.wheel-spacing;
+    }
     // Колесо крутится по кругу: лента на сотни оборотов, начало в её середине.
     out property <int> wheel-laps: 400;
     out property <length> wheel-home: -(root.wheel-laps / 2 * root.wheel.length + 1) * root.wheel-spacing;
@@ -324,20 +333,21 @@ export component App inherits EdgeSwipeGuard {
         clip: true;
 
         property <bool> current: root.started && Now.has-track;
-        property <length> header-y: T.top + 6px;
+        property <length> header-y: T.top + 4px;
+        property <length> usable: max(0px, self.height - T.top);
         // Карусель держим у навигации и оставляем место кнопкам на коротких экранах.
         property <length> wheel-y: root.wide-wave ? max(76px, (self.height - 176px) / 2)
-            : max(self.header-y + 238px, self.height - clamp(self.height * 0.24, 150px, 216px));
+            : max(self.header-y + 238px, self.height - clamp(self.usable * 0.26, 142px, 202px));
         property <length> track-y: root.wide-wave || root.wheel.length == 0
             ? min(max(self.header-y + 180px, self.height * 0.64), self.height - 66px)
-            : min(self.height - 66px, self.wheel-y - clamp(self.height * 0.14, 64px, 144px));
-        property <length> art-size: clamp(track-y - header-y - 128px, 48px, 100px);
-        property <length> play-y: track-y - art-size - 16px;
+            : min(self.height - 66px, self.wheel-y - clamp(self.usable * 0.16, 68px, 138px));
+        property <length> art-size: clamp(track-y - header-y - 126px, 48px, 96px);
+        property <length> play-y: track-y - art-size - 12px;
 
         Rectangle {
             x: root.wide-wave ? 0px : (wave.width - self.width) / 2;
             width: root.wide-wave ? min(600px, wave.width * 0.52) : min(560px, wave.width);
-            property <length> edge: clamp((self.width - 296px) / 4, 10px, 32px);
+            property <length> edge: wave.current ? clamp((self.width - 284px) / 3.4, 10px, 32px) : clamp(self.width * 0.076, 12px, 32px);
             property <length> title-limit: max(100px, self.width - 116px);
             height: wave.height;
             if !wave.current: MusicTitle {
@@ -400,21 +410,15 @@ export component App inherits EdgeSwipeGuard {
                 vertical-alignment: center;
             }
 
-            // Мягкая тень сохраняет контраст и на самом светлом участке волны.
-            if !wave.current && wave.play-y - wave.header-y >= 85px: Rectangle {
-                y: max(wave.header-y + 40px, wave.play-y - 144px);
-                height: max(0px, wave.play-y + 32px - self.y);
-                background: @linear-gradient(180deg, #09061100, #09061172, #09061100);
-            }
             if !wave.current && wave.play-y - wave.header-y >= 85px: Text {
                 text: "Моя волна";
                 x: 0;
-                y: max(wave.header-y + 48px, wave.play-y - 88px);
+                y: max(wave.header-y + 48px, wave.play-y - 98px);
                 width: parent.width;
                 horizontal-alignment: center;
                 font-family: "YS Music Headline";
                 font-weight: 900;
-                font-size: min(clamp(parent.width / 6.8, 28px, 62px), max(24px, (wave.play-y - wave.header-y - 46px) * 0.75));
+                font-size: min(clamp(parent.width / 6.4, 28px, 62px), max(24px, (wave.play-y - wave.header-y - 46px) * 0.75));
                 color: #fff;
             }
 
@@ -457,11 +461,6 @@ export component App inherits EdgeSwipeGuard {
                 property <length> name-y: show-portrait ? wave.header-y + 62px
                     : max(wave.header-y + 48px, (show-art ? wave.play-y : wave.track-y) - 78px);
                 property <length> name-h: clamp((show-art ? wave.play-y : wave.track-y) - self.name-y, 0px, 64px);
-                Rectangle {
-                    y: max(wave.header-y + 40px, parent.name-y - 44px);
-                    height: parent.name-y + parent.name-h + 44px - self.y;
-                    background: @linear-gradient(180deg, #09061100, #09061188, #09061100);
-                }
                 TouchArea {
                     y: parent.name-y;
                     height: parent.name-h;
@@ -525,7 +524,6 @@ export component App inherits EdgeSwipeGuard {
                 border-radius: 28px;
                 clip: true;
                 background: Now.wave-retry && plate-swipe.pressed ? #ffffff38 : #ffffff1a;
-                border-width: 1px; border-color: #ffffff0f;
                 Rectangle {
                     x: 0;
                     width: Now.has-track ? parent.width * clamp(Now.progress, 0, 1) : 0px;
@@ -542,34 +540,62 @@ export component App inherits EdgeSwipeGuard {
                     font-size: 15px; font-weight: 600;
                     horizontal-alignment: center; vertical-alignment: center;
                 }
-                if Now.has-track: HorizontalLayout {
-                    x: (wave.current ? 14px : 22px) + plate-swipe.shift;
-                    width: max(0px, parent.width - (wave.current ? 28px : 78px));
-                    animate x { duration: plate-swipe.swiping ? 0ms : T.settle; }
-                    alignment: center;
-                    spacing: 6px;
-                    if Now.downloaded: Image {
-                        y: 19px;
-                        width: 18px;
-                        height: 18px;
-                        source: Now.icons.check;
-                        colorize: T.accent;
+                // До старта волны обложка и лайк занимают одинаковое место.
+                // Обложка использует готовую миниатюру, без нового запроса.
+                if !wave.current && Now.has-track: Rectangle {
+                    x: 0px; width: 56px; height: parent.height;
+                    if Now.artwork && Now.cover.width > 0: Cover {
+                        width: 36px; height: 36px; radius: 10px;
+                        source: Now.cover;
                     }
-                    Text {
-                        text: Now.loading ? "Загрузка…" : Now.title;
-                        color: #fff;
-                        font-family: "YS Music Headline";
-                        font-weight: 700;
-                        font-size: 17px;
-                        overflow: elide;
-                        vertical-alignment: center;
+                    if !Now.artwork || Now.cover.width == 0: Image {
+                        width: 24px; height: 24px;
+                        source: Now.icons.tab-wave;
+                        colorize: #ffffffa6;
                     }
-                    if Now.explicit: Image {
-                        y: (56px - 16px) / 2;
-                        width: 16px;
-                        height: 16px;
-                        source: root.icons.explicit;
-                        colorize: #ffffff99;
+                    if Now.downloaded: Rectangle {
+                        x: 33px; y: 33px;
+                        width: 16px; height: 16px; border-radius: 8px;
+                        background: T.accent;
+                        Image { width: 12px; height: 12px; source: Now.icons.check; colorize: #151515; }
+                    }
+                }
+                // Заголовок всегда занимает середину плашки. Метки привязаны к
+                // его краям, а при свайпе текст не заезжает на обложку и лайк.
+                if Now.has-track: Rectangle {
+                    x: wave.current ? 10px : 56px;
+                    width: max(0px, parent.width - 2 * self.x);
+                    clip: true;
+                    Rectangle {
+                        x: plate-swipe.shift;
+                        width: parent.width;
+                        animate x { duration: plate-swipe.swiping ? 0ms : T.settle; easing: ease-out; }
+                        property <bool> check: wave.current && Now.downloaded;
+                        property <length> reserve: check || Now.explicit ? 21px : 0px;
+                        title := Text {
+                            width: min(self.preferred-width, max(0px, parent.width - 2 * parent.reserve));
+                            x: (parent.width - self.width) / 2;
+                            height: parent.height;
+                            text: Now.loading ? "Загрузка…" : Now.title;
+                            color: #fff;
+                            font-family: T.display-font;
+                            font-weight: 800;
+                            font-size: 17px;
+                            max-lines: 1;
+                            overflow: elide;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        if check: Image {
+                            x: title.x - 21px;
+                            width: 18px; height: 18px;
+                            source: Now.icons.check; colorize: T.accent;
+                        }
+                        if Now.explicit: Image {
+                            x: title.x + title.width + 5px;
+                            width: 16px; height: 16px;
+                            source: root.icons.explicit; colorize: #ffffffb3;
+                        }
                     }
                 }
                 // Плашку листают вбок, как обложку в плеере: влево следующий трек, вправо предыдущий.
@@ -733,16 +759,19 @@ export component App inherits EdgeSwipeGuard {
                 property <float> proximity: T.motion ? max(0, 1 - self.d / 148) : 1;
                 property <float> scale: 0.85 + 0.15 * self.proximity;
                 property <length> size: 64px * self.scale;
-                x: wheel-flick.width / 2 + self.ordinal * root.wheel-spacing - 67px;
+                x: (wheel-flick.width - self.width) / 2 + self.ordinal * root.wheel-spacing;
                 // Центр обложки на 40 px ниже верха карточки.
                 y: 8px + wheel-flick.curve * (8.8 + 277.5 - sqrt(277.5 * 277.5 - self.arc * self.arc)) * 1px;
-                width: 134px;
+                width: root.wheel-spacing + 3px;
                 height: 200px;
 
                 Image {
                     y: 51px - 8px * parent.proximity;
-                    width: 134px;
-                    height: 160px;
+                    width: parent.width;
+                    // Доводим прозрачный край арки до конца свободного места.
+                    // Для боковых карточек его меньше из-за подъёма колеса по дуге.
+                    height: clamp(wheel-flick.height - card-box.y - self.y, 0px, 160px);
+                    image-fit: fill;
                     source: card-box.card.blob;
                 }
                 Rectangle {
@@ -778,7 +807,7 @@ export component App inherits EdgeSwipeGuard {
                 VerticalLayout {
                     x: 5px;
                     y: 40px + parent.size / 2 + 3px;
-                    width: 124px;
+                    width: parent.width - 10px;
                     alignment: start;
                     spacing: 2px;
                     if card-box.card.description != "": Text {
@@ -792,7 +821,7 @@ export component App inherits EdgeSwipeGuard {
                     Text {
                         text: card-box.card.name;
                         color: #fff;
-                        font-size: 14px + card-box.proximity * 1px;
+                        font-size: min(14px + card-box.proximity * 1px, max(12px, parent.width / 8.1));
                         font-weight: 600;
                         horizontal-alignment: center;
                         wrap: word-wrap;
@@ -838,13 +867,15 @@ export component App inherits EdgeSwipeGuard {
         bottom: root.page-bottom;
     }
 
-    // Строки списка мягко уходят под плеер и не выглядывают между вкладками.
-    if root.logged-in && root.on-page && root.show-mini && !Pages.viewer-open: Rectangle {
+    // На страницах строки затухают под плеером или у вкладок. На «Моей волне»
+    // фон виден до края экрана, дополнительная подложка панели не нужна.
+    if root.logged-in && root.on-page && (root.show-mini || root.nav-height > 0px) && !Pages.viewer-open: Rectangle {
         x: root.rail-width;
         width: root.width - self.x;
         y: root.height - root.nav-height - self.height;
-        height: 88px;
-        background: @linear-gradient(180deg, T.bg.with-alpha(0), T.bg 36%);
+        height: root.show-mini ? 88px : 24px;
+        background: root.show-mini ? @linear-gradient(180deg, T.bg.with-alpha(0), T.bg 36%)
+            : @linear-gradient(180deg, T.bg.with-alpha(0), T.bg.with-alpha(0.25) 40%, T.bg);
     }
     if root.logged-in && root.on-page && root.show-mini && !Pages.viewer-open: MiniPlayer {
         x: root.rail-width + (root.width - root.rail-width - self.width) / 2;

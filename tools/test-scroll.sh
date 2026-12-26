@@ -9,6 +9,7 @@ mkdir "$d/src"
 ln -s "$root"/{crates,vendor} "$d/"
 ln -s "$root/android/ui" "$d/ui"
 cp tools/test-scroll.rs "$d/src/main.rs"
+cp android/src/blob.rs "$d/src/blob.rs"
 # Собираем отдельную цель с теми же версиями, чтобы не подменить build.rs десктопа.
 for file in Cargo.toml Cargo.lock; do
   sed 's/^name = "yamusic-rs"$/name = "music-scroll-test"/' "$file" > "$d/$file"
@@ -23,4 +24,5 @@ for size in "320 680" "390 842" "420 915"; do
   xvfb-run -a -s '-screen 0 1280x1280x24' "$CARGO_TARGET_DIR/fast/music-scroll-test" $size return
   xvfb-run -a -s '-screen 0 1280x1280x24' "$CARGO_TARGET_DIR/fast/music-scroll-test" $size panel
   xvfb-run -a -s '-screen 0 1280x1280x24' "$CARGO_TARGET_DIR/fast/music-scroll-test" $size controls
+  xvfb-run -a -s '-screen 0 1280x1280x24' "$CARGO_TARGET_DIR/fast/music-scroll-test" $size wave
 done

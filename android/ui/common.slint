@@ -346,38 +346,13 @@ export component Sheet inherits Rectangle {
     }
 }
 
-// Световой рисунок из шапки проекта. Слева зона текста, справа цвет и звуковая волна.
-// Только градиенты и пути: не нужны изображения, таймер или сетевой запрос.
-export component Spectrum inherits Rectangle {
-    clip: true;
-    border-radius: 20px;
-    background: @linear-gradient(105deg, #17151e, #271021);
-    Rectangle {
-        background: @radial-gradient(ellipse at root.width * 0.79 root.height * 0.65, #ff315e, #dc174696 30%, #c6114800 70%);
-    }
-    Rectangle {
-        background: @radial-gradient(ellipse at root.width * 0.91 root.height * 0.13, #ffd73b, #ff7b12be 30%, #ff4d2200 69%);
-    }
-    Rectangle {
-        background: @radial-gradient(ellipse at root.width * 0.97 root.height, #8c4de9, #670aff00 64%);
-    }
-    Path {
-        x: root.width * 0.48;
-        width: root.width * 0.54;
-        height: root.height;
-        viewbox-width: 180;
-        viewbox-height: 100;
-        stroke-width: 1.3px;
-        stroke: #fff6d599;
-        commands: "M0 50 C52 50 38 86 79 48 S132 5 180 53 M0 50 C38 50 52 16 93 51 S148 98 180 47 M0 50 C44 50 42 74 84 47 S138 29 180 52";
-    }
-    Rectangle {
-        background: @linear-gradient(90deg, #111017, #111017ec 43%, #11101700 82%);
-    }
-}
-
 // Одинаковое действие в плеере и обеих шторках трека.
-export component WaveAction inherits Spectrum {
+export component WaveAction inherits Rectangle {
+    in property <bool> immersive;
+    property <color> ink: root.immersive ? #fff : T.fg;
+    background: root.immersive ? #ffffff18 : T.card;
+    border-radius: 20px;
+    clip: true;
     in property <string> caption: "Моя волна по треку";
     in property <image> artwork;
     in property <string> title;
@@ -394,7 +369,7 @@ export component WaveAction inherits Spectrum {
         background: tap.pressed ? T.accent-down : T.accent;
         Image {
             width: 24px; height: 24px;
-            source: Now.icons.play;
+            source: Now.icons.tab-wave;
             colorize: #121214;
         }
     }
@@ -412,7 +387,7 @@ export component WaveAction inherits Spectrum {
         Text {
             text: root.caption;
             font-size: 13px;
-            color: #eee9f0;
+            color: root.ink.with-alpha(0.74);
             overflow: elide;
         }
         Text {
@@ -420,11 +395,11 @@ export component WaveAction inherits Spectrum {
             font-family: T.display-font;
             font-size: 19px;
             font-weight: 750;
-            color: #fff;
+            color: root.ink;
             overflow: elide;
         }
     }
-    Rectangle { background: tap.pressed ? #ffffff18 : transparent; }
+    Rectangle { background: tap.pressed ? root.ink.with-alpha(0.09) : transparent; }
     tap := TouchArea { clicked => { root.clicked(); } }
 }
 
@@ -442,10 +417,6 @@ export component MiniPlayer inherits Rectangle {
     background: root.immersive ? #18181cf5 : T.mini;
     border-width: 1px;
     border-color: root.immersive ? #ffffff1a : T.line;
-    // Оттенок альбома только у левого края, кнопки на нейтральном фоне.
-    Rectangle {
-        background: @linear-gradient(95deg, Now.bg.with-alpha(T.dark || root.immersive ? 0.42 : 0.15), Now.bg.with-alpha(0) 84%);
-    }
     Rectangle {
         x: 18px;
         width: root.width - 36px;
