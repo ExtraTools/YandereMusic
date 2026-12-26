@@ -14,7 +14,14 @@ cp android/src/blob.rs "$d/src/blob.rs"
 for file in Cargo.toml Cargo.lock; do
   sed 's/^name = "yamusic-rs"$/name = "music-scroll-test"/' "$file" > "$d/$file"
 done
-echo 'fn main() { slint_build::compile("ui/app.slint").unwrap(); }' > "$d/build.rs"
+# Как и на Android, встраиваем фон волны в исполняемый файл.
+cat > "$d/build.rs" <<'RS'
+fn main() {
+    let config = slint_build::CompilerConfiguration::new()
+        .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
+    slint_build::compile_with_config("ui/app.slint", config).unwrap();
+}
+RS
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
 export SLINT_BACKEND=winit-skia-software SLINT_SCALE_FACTOR=1
 cd "$d"
@@ -23,6 +30,7 @@ for size in "320 680" "390 842" "420 915"; do
   xvfb-run -a -s '-screen 0 1280x1280x24' "$CARGO_TARGET_DIR/fast/music-scroll-test" $size
   xvfb-run -a -s '-screen 0 1280x1280x24' "$CARGO_TARGET_DIR/fast/music-scroll-test" $size return
   xvfb-run -a -s '-screen 0 1280x1280x24' "$CARGO_TARGET_DIR/fast/music-scroll-test" $size panel
+  xvfb-run -a -s '-screen 0 1280x1280x24' "$CARGO_TARGET_DIR/fast/music-scroll-test" $size updates
   xvfb-run -a -s '-screen 0 1280x1280x24' "$CARGO_TARGET_DIR/fast/music-scroll-test" $size controls
   xvfb-run -a -s '-screen 0 1280x1280x24' "$CARGO_TARGET_DIR/fast/music-scroll-test" $size wave
   xvfb-run -a -s '-screen 0 1280x1280x24' "$CARGO_TARGET_DIR/fast/music-scroll-test" $size signal

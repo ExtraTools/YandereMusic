@@ -2,6 +2,13 @@
 
 [**Скачать последнюю версию**](https://github.com/ExtraTools/YandereMusic/releases/latest)  ·  [Архив файлов](https://github.com/ExtraTools/YandereMusic/tree/releases)
 
+## [1.8.3](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.8.3-build13)
+
+- На экране обновлений появилась живая волна.
+- История версий доступна без сети.
+- Перед загрузкой можно сравнить размеры патча и APK.
+- Автообновление и установка из файла — под шестерёнкой.
+
 ## [1.8.2](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.8.2-build12)
 
 - В теме AMOLED фон плеера и страниц стал чёрным. Волна остаётся неподвижной.

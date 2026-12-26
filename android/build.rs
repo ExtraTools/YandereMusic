@@ -20,5 +20,8 @@ fn main() {
     assert!((2..=2_100_000_000).contains(&code), "неверный номер сборки после 1.0");
     println!("cargo:rustc-env=ANDROID_VERSION_CODE={code}");
     println!("cargo:rustc-env=APP_NAME={}", attr("label"));
-    slint_build::compile("ui/app.slint").unwrap();
+    // Ресурсы Slint должны открываться и на устройстве без исходной папки ui.
+    let config = slint_build::CompilerConfiguration::new()
+        .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
+    slint_build::compile_with_config("ui/app.slint", config).unwrap();
 }

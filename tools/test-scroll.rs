@@ -45,6 +45,9 @@ fn main() {
     ui.set_logged_in(true);
     ui.set_tab(3);
     let pages = ui.global::<Pages>();
+    if std::env::args().nth(3).as_deref() == Some("updates") {
+        return check_updates(&ui, w, h);
+    }
     if std::env::args().nth(3).as_deref() == Some("signal") {
         return check_signal(&ui, w, h);
     }
@@ -300,6 +303,172 @@ fn check_panel(ui: &App, w: u32, h: u32) {
             tick += 1;
         },
     );
+    slint::run_event_loop().unwrap();
+}
+
+/// Нажимаем кнопки в настоящей разметке и подставляем ответы сервиса и установщика.
+fn check_updates(ui: &App, w: u32, h: u32) {
+    ui.set_system_motion(false);
+    ui.global::<T>().set_dark(w < 420);
+    ui.global::<T>().set_amoled(w == 320);
+    ui.global::<Now>().set_has_track(true);
+    let prof = ui.global::<Prof>();
+    prof.set_screen(5);
+    prof.set_auto_check(false);
+    prof.set_auto_wifi(false);
+    prof.set_version("1.8.2".into());
+    prof.set_history(ModelRc::new(VecModel::from(vec![ReleaseNote {
+        version: "1.8.2".into(),
+        notes: "Описание установленной версии\n".repeat(4).into(),
+    }])));
+    let action = Rc::new(Cell::new(""));
+    let record = |name| {
+        let action = action.clone();
+        move || action.set(name)
+    };
+    prof.on_check_update(record("проверить"));
+    prof.on_cancel_update(record("отменить"));
+    prof.on_install_ready(record("установить"));
+    prof.on_changed(record("сохранить"));
+    prof.on_link({
+        let action = action.clone();
+        move |link| {
+            assert_eq!(link.as_str(), "update");
+            action.set("история");
+        }
+    });
+    prof.on_download_update({
+        let action = action.clone();
+        move |patch| action.set(if patch { "патч" } else { "APK" })
+    });
+    prof.on_pick_update({
+        let action = action.clone();
+        move |patch| {
+            action.set(if patch {
+                "открыть патч"
+            } else {
+                "открыть APK"
+            })
+        }
+    });
+    let weak = ui.as_weak();
+    ui.show().unwrap();
+    slint::Timer::single_shot(Duration::from_millis(100), move || {
+        let ui = weak.unwrap();
+        let win = ui.window();
+        let prof = ui.global::<Prof>();
+        let tap = |x, y| {
+            let _ = win.take_snapshot().unwrap();
+            gesture(win, (x, y), (x, y));
+            action.replace("")
+        };
+        let x = w as f32;
+        // На телефоне нижняя панель занимает 64 px, мини-плеер с отступом ещё 84.
+        let bottom = h as f32 - 64. - 84.;
+        let primary = || tap(x / 2., bottom - 30.);
+
+        // Сразу под заголовком версии после сворачивания появляется ссылка на все выпуски.
+        let art_height = ((bottom - 80.) * 0.335).clamp(108., 223.);
+        let snapshot = win.take_snapshot().unwrap();
+        assert!(
+            snapshot.as_slice()[80 * w as usize..(80 + art_height as usize) * w as usize]
+                .iter()
+                .any(|p| p.r.abs_diff(p.b) > 60 || p.g.abs_diff(p.r) > 60),
+            "не отрисован цветной фон обновлений"
+        );
+        let release = 80. + art_height + 48. + 27.;
+        let link = || tap(x / 2., release + 54.);
+        assert_eq!(link(), "", "описание текущего выпуска должно быть раскрыто");
+        tap(x / 2., release);
+        assert_eq!(link(), "история", "описание выпуска не свернулось");
+        tap(x / 2., release);
+        assert_eq!(link(), "", "описание выпуска не открылось повторно");
+
+        tap(x - 28., 52.);
+        assert_eq!(prof.get_screen(), 9, "настройки обновлений");
+        assert_eq!(tap(x / 2., 160.), "сохранить");
+        assert!(prof.get_auto_check(), "автопроверка не включилась");
+        assert_eq!(tap(x / 2., 238.), "сохранить");
+        assert!(prof.get_auto_wifi(), "автозагрузка по Wi-Fi не включилась");
+        assert_eq!(tap(x / 2., 160.), "сохранить");
+        assert!(!prof.get_auto_check());
+        tap(28., 52.);
+        assert_eq!(prof.get_screen(), 5, "возврат со страницы автообновления");
+        for (col, file) in [(0.25, "открыть патч"), (0.75, "открыть APK")] {
+            tap(x - 28., 52.);
+            assert_eq!(tap(x * col, 270.), file);
+            assert_eq!(prof.get_screen(), 5, "возврат после выбора файла");
+        }
+        assert_eq!(primary(), "проверить");
+        prof.set_checking_update(true);
+        assert_eq!(primary(), "", "повторное нажатие во время проверки");
+        prof.set_checking_update(false);
+        prof.set_update_current(true);
+        assert_eq!(primary(), "проверить", "повтор при актуальной версии");
+        prof.set_update_current(false);
+        prof.set_update_error(true);
+        prof.set_update_status("Не удалось проверить обновления".into());
+        assert_eq!(primary(), "проверить", "повтор после ошибки сети");
+        prof.set_update_error(false);
+        prof.set_update_status("Доступна версия 1.8.3".into());
+        prof.set_update_version("1.8.3".into());
+        prof.set_update_notes("• Изменение с длинным описанием\n".repeat(24).into());
+        prof.set_apk_size("13,4 МБ".into());
+        assert_eq!(primary(), "APK", "для этой версии нет патча");
+        prof.set_patch_size("10,9 МБ".into());
+        assert_eq!(tap(x - 76., 52.), "проверить", "перепроверка выпуска");
+        assert_eq!(primary(), "патч", "по умолчанию выбран патч");
+        let segment = bottom - 90.;
+        tap(x * 0.75, segment);
+        assert!(prof.get_full_update(), "выбор полного APK");
+        assert_eq!(primary(), "APK");
+        tap(x * 0.25, segment);
+        assert!(!prof.get_full_update(), "возврат к патчу");
+        prof.set_downloading(true);
+        prof.set_update_cancellable(true);
+        prof.set_update_progress(62);
+        assert_eq!(primary(), "отменить");
+        prof.set_update_cancellable(false);
+        assert_eq!(primary(), "", "установка до окончания проверки файла");
+        prof.set_downloading(false);
+        prof.set_update_ready(true);
+        assert_eq!(primary(), "установить");
+
+        // Локальный APK может быть новее публикации на GitHub.
+        prof.set_update_version("".into());
+        prof.set_update_notes("".into());
+        prof.set_apk_size("".into());
+        prof.set_patch_size("".into());
+        assert_eq!(primary(), "установить", "потерян готовый локальный файл");
+        ui.global::<Now>().set_has_track(false);
+        assert_eq!(
+            tap(x / 2., h as f32 - 80. - 30.),
+            "установить",
+            "без мини-плеера"
+        );
+        prof.set_update_ready(false);
+        tap(28., 52.);
+        assert_eq!(prof.get_screen(), 2, "возврат в настройки");
+
+        // Если входили через ярлык, системная кнопка «Назад» должна вернуть в профиль.
+        prof.set_screen(1);
+        tap(x * 5. / 6., 351.);
+        assert_eq!(prof.get_screen(), 5, "ярлык обновлений в профиле");
+        tap(x - 28., 52.);
+        assert_eq!(prof.get_screen(), 9);
+        ui.invoke_refocus();
+        for expected in [5, 1] {
+            win.dispatch_event(WindowEvent::KeyPressed {
+                text: slint::platform::Key::Back.into(),
+            });
+            win.dispatch_event(WindowEvent::KeyReleased {
+                text: slint::platform::Key::Back.into(),
+            });
+            assert_eq!(prof.get_screen(), expected, "системная кнопка «Назад»");
+        }
+        println!("{w}×{h} · настройки обновлений, патч, APK, отмена и установка прошли");
+        slint::quit_event_loop().unwrap();
+    });
     slint::run_event_loop().unwrap();
 }
 

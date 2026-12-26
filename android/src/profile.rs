@@ -52,8 +52,13 @@ fn bind_diagnostics(ui: &App, enabled: bool) {
     let weak = ui.as_weak();
     p.on_screen_changed(move |screen| {
         if let Some(ui) = weak.upgrade() {
+            // Загружаем встроенную историю один раз, когда открыли обновления.
+            let p = ui.global::<Prof>();
+            if screen == 5 && p.get_history().row_count() == 0 {
+                p.set_history(ModelRc::new(VecModel::from(crate::updates::history::releases())));
+            }
             if screen != 8 {
-                ui.global::<Prof>().set_log_text("".into());
+                p.set_log_text("".into());
             }
         }
         event("Экран", match screen {
@@ -65,6 +70,7 @@ fn bind_diagnostics(ui: &App, enabled: bool) {
             6 => "Память",
             7 => "Нижняя панель",
             8 => "Журнал",
+            9 => "Настройки обновлений",
             _ => "Профиль закрыт",
         });
     });

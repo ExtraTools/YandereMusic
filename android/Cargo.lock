@@ -4819,7 +4819,7 @@ dependencies = [
 
 [[package]]
 name = "yanderemusic-android"
-version = "1.8.2"
+version = "1.8.3"
 dependencies = [
  "chrono",
  "glow",

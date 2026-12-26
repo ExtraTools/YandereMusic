@@ -8,8 +8,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.8.2-build12/Music-1.8.2-build12-arm64.apk"><strong>↓ Скачать APK 1.8.2</strong></a>
-   · <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.8.2-build12/Music-1.8.1-to-1.8.2-arm64.ympatch">Патч с 1.8.1</a>
+  <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.8.3-build13/Music-1.8.3-build13-arm64.apk"><strong>↓ Скачать APK 1.8.3</strong></a>
+   · <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.8.3-build13/Music-1.8.2-to-1.8.3-arm64.ympatch">Патч с 1.8.2</a>
    · <a href="https://github.com/ExtraTools/YandereMusic/releases">Все версии</a>
 </p>
 

@@ -1,6 +1,8 @@
 //! Проверка выпусков происходит при открытии приложения, без отдельной службы.
 //! Установка всегда требует действия пользователя в системном окне Android.
 
+pub(crate) mod history;
+
 use crate::{sys, App, Prof};
 use slint::{ComponentHandle, SharedString};
 use std::cell::RefCell;
@@ -13,10 +15,18 @@ use yamusic_core::update::{check_android, AndroidAsset, AndroidRelease, AppInfo}
 struct State {
     release: Option<AndroidRelease>,
     checked: Option<Instant>,
+    check_id: u64,
     automatic: bool,
     paused: Option<u32>,
     prepared: u32,
     waiting_wifi: bool,
+}
+
+// Если другой выбранный файл не подошёл, оставляем кнопку установки для
+// ранее проверенного APK. Нельзя принять его за более свежий выпуск.
+fn ready_after_report(code: i32, prepared: u32, release: Option<u32>) -> bool {
+    prepared > 0 && (matches!(code, 2 | 8)
+        || (matches!(code, 0 | 3) && release.is_none_or(|build| build == prepared)))
 }
 
 thread_local! {
@@ -103,7 +113,11 @@ fn check(manual: bool) {
     if p.get_checking_update() || p.get_downloading() {
         return;
     }
-    STATE.with_borrow_mut(|state| state.checked = Some(Instant::now()));
+    let check_id = STATE.with_borrow_mut(|state| {
+        state.checked = Some(Instant::now());
+        state.check_id += 1;
+        state.check_id
+    });
     event("Обновления", if manual { "Проверка вручную" } else { "Автопроверка" });
     p.set_checking_update(true);
     p.set_update_hint(false);
@@ -119,6 +133,9 @@ fn check(manual: bool) {
         };
         let result = check_android(app, env!("ANDROID_VERSION_CODE").parse().unwrap(), manual);
         let _ = weak.upgrade_in_event_loop(move |ui| {
+            if STATE.with_borrow(|s| s.check_id != check_id) {
+                return;
+            }
             let p = ui.global::<Prof>();
             p.set_checking_update(false);
             let prepared = STATE.with_borrow(|state| state.prepared);
@@ -180,11 +197,16 @@ fn check(manual: bool) {
                         p.set_update_status("Установлена актуальная версия".into());
                     }
                 }
-                Err(error) if error.starts_with("GitHub ограничил запросы") => {
-                    p.set_update_status(error.into())
-                }
-                Err(_) => {
-                    p.set_update_status("Не удалось проверить обновления. Повтори позже".into())
+                Err(error) => {
+                    // При потере сети не предлагаем повторную загрузку по устаревшим
+                    // ссылкам. Проверенный файл можно установить и без GitHub.
+                    clear_release(&p);
+                    p.set_update_ready(prepared > 0);
+                    p.set_update_status(if error.starts_with("GitHub ограничил запросы") {
+                        error.into()
+                    } else {
+                        "Не удалось проверить обновления. Повтори позже".into()
+                    });
                 }
             }
         });
@@ -220,6 +242,7 @@ fn download(patch: bool, automatic: bool) {
         (true, false) => "Загрузка APK",
     });
     p.set_update_error(!started);
+    p.set_update_hint(false);
     p.set_downloading(started);
     p.set_update_cancellable(started);
     p.set_update_progress(0);
@@ -258,6 +281,15 @@ pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_reportUpdate
             };
             let p = ui.global::<Prof>();
             let busy = matches!(code, 1 | 4);
+            // После возврата из системного окна автопроверка может завершиться
+            // позже локальной проверки или отказа в разрешении установки.
+            if matches!(code, 4 | 8) {
+                STATE.with_borrow_mut(|s| {
+                    s.check_id += 1;
+                    s.checked = Some(Instant::now());
+                });
+                p.set_checking_update(false);
+            }
             if !busy {
                 STATE.with_borrow_mut(|state| {
                     state.automatic = false;
@@ -276,17 +308,21 @@ pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_reportUpdate
                     5 => "Ждём Wi-Fi",
                     6 => "Нет сохранённого файла",
                     7 => "Отменено",
+                    8 => "Требуется разрешение установки",
                     _ => "Ошибка обновления",
                 });
             }
-            if code == 2 && STATE.with_borrow(|s| s.release.as_ref().is_some_and(|r| r.build != s.prepared)) {
+            if matches!(code, 2 | 8) && STATE.with_borrow(|s| s.release.as_ref().is_some_and(|r| r.build != s.prepared)) {
                 clear_release(&p);
             }
-            p.set_update_hint(matches!(code, 5 | 7));
+            let ready = STATE.with_borrow(|s| {
+                ready_after_report(code, s.prepared, s.release.as_ref().map(|r| r.build))
+            });
+            p.set_update_hint(matches!(code, 5 | 7 | 8));
             p.set_update_error(matches!(code, 0 | 3));
             p.set_update_current(false);
             p.set_downloading(busy);
-            p.set_update_ready(code == 2);
+            p.set_update_ready(ready);
             p.set_update_cancellable(code == 1);
             if code == 3 {
                 p.set_full_update(true);
@@ -297,5 +333,22 @@ pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_reportUpdate
                 resume();
             }
         });
+    }
+}
+
+#[test]
+fn prepared_file_survives_permission_denial_and_bad_local_file() {
+    assert!(ready_after_report(8, 13, Some(13)));
+    assert!(ready_after_report(2, 14, Some(13)));
+    for code in [0, 3] {
+        assert!(ready_after_report(code, 13, None));
+        assert!(ready_after_report(code, 13, Some(13)));
+        assert!(!ready_after_report(code, 13, Some(14)));
+    }
+    for code in 0..=8 {
+        assert!(!ready_after_report(code, 0, None));
+    }
+    for code in [1, 4, 5, 6, 7] {
+        assert!(!ready_after_report(code, 13, Some(13)));
     }
 }

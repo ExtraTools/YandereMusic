@@ -37,7 +37,9 @@ public final class UpdateProvider extends ContentProvider {
     private static final String MIME = "application/vnd.android.package-archive";
     // Состояния JNI в android/src/updates.rs.
     private static final int IDLE = 0, BUSY = 1, FULL = 3, VERIFY = 4, WAIT_WIFI = 5, EMPTY = 6, CANCELLED = 7;
-    static final int READY = 2;
+    private static final int READY = 2;
+    // APK прошёл проверку, но Android не открыл установщик.
+    static final int READY_HINT = 8;
     private static final AtomicReference<Job> ACTIVE = new AtomicReference<>();
     private static volatile Prepared prepared;
 

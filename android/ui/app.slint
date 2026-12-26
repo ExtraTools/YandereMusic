@@ -4,10 +4,10 @@ import { Nav, MoreTabs } from "navigation.slint";
 import { Icons, WheelCard, Row, ArtistCard, DeviceRow, TrackSignal, SignalMark, Now, Cover, MiniPlayer, T } from "common.slint";
 import { Player } from "player.slint";
 import { MenuSheet, QualitySheet, DevicesSheet, TimerSheet, TrackSheet, PickSheet, ArtistsSheet, AboutSheet, SortSheet } from "sheets.slint";
-import { Prof, ProfileScreens, AboutPage, LogoutSheet, SaveSheet } from "profile.slint";
+import { Prof, ReleaseNote, ProfileScreens, AboutPage, LogoutSheet, SaveSheet } from "profile.slint";
 import { Pages, PageView, PCard, PRow, PBlock, PPage, ScrollPosition } from "pages.slint";
 
-export { Nav, Icons, WheelCard, Row, ArtistCard, DeviceRow, TrackSignal, Now, Pages, PCard, PRow, PBlock, PPage, ScrollPosition, Prof, T }
+export { Nav, Icons, WheelCard, Row, ArtistCard, DeviceRow, TrackSignal, ReleaseNote, Now, Pages, PCard, PRow, PBlock, PPage, ScrollPosition, Prof, T }
 
 component TitleShade inherits Rectangle {
     height: 164px;
@@ -292,8 +292,8 @@ export component App inherits EdgeSwipeGuard {
     property <length> page-space: root.height - root.safe-top - 56px - root.safe-bottom;
     property <bool> show-tabs: !root.on-page || root.rail || root.page-space >= 64px + 16px + 64px;
     property <length> nav-height: (root.rail || !root.show-tabs ? 0px : 64px) + root.safe-bottom;
-    // Эквалайзеру нужна рабочая высота для вертикального хода ползунков.
-    property <length> min-body: Prof.screen == 4 ? (root.width - root.rail-width >= 488px ? 214px : 342px) : 80px;
+    // Оставляем место для ползунков эквалайзера и выбора файла под статусом обновления.
+    property <length> min-body: Prof.screen == 5 ? 254px : Prof.screen == 4 ? (root.width - root.rail-width >= 488px ? 214px : 342px) : 80px;
     property <bool> show-mini: Now.has-track && root.page-space >= (root.rail ? 0px : 64px) + 84px + root.min-body;
     property <length> page-bottom: root.nav-height + (root.show-mini ? 84px : 16px);
     in property <bool> login-retry;

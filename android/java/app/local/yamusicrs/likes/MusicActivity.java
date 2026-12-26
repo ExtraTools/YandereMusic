@@ -70,7 +70,7 @@ public final class MusicActivity extends NativeActivity {
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
             }
         } catch (android.content.ActivityNotFoundException | SecurityException e) {
-            updateStatus("Android не разрешил открыть установщик", UpdateProvider.READY, 100);
+            updateStatus("Android не разрешил открыть установщик", UpdateProvider.READY_HINT, 100);
         }
     }
 
@@ -139,7 +139,7 @@ public final class MusicActivity extends NativeActivity {
                 if (resumed) installReady();
                 else installAfterPermission = true;
             } else {
-                updateStatus("Для установки разреши обновления из этого приложения", UpdateProvider.READY, 100);
+                updateStatus("Для установки разреши обновления из этого приложения", UpdateProvider.READY_HINT, 100);
             }
         } else if ((request == PICK_APK || request == PICK_PATCH) && result == RESULT_OK && data != null) {
             Uri uri = data.getData();
