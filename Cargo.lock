@@ -6750,6 +6750,7 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "reqwest",
  "rodio",
+ "roxmltree",
  "rubato",
  "rustls",
  "serde",
@@ -6762,7 +6763,7 @@ dependencies = [
 
 [[package]]
 name = "yamusic-rs"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "arboard",
  "async-io",

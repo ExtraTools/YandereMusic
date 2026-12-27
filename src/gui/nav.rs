@@ -252,6 +252,10 @@ impl Ctx {
 
     pub(super) fn go_back(self: &Rc<Self>) {
         let ui = self.ui();
+        if ui.global::<super::News>().get_open() {
+            ui.global::<super::News>().set_open(false);
+            return;
+        }
         let classic = ui.global::<Classic>();
         if ui.global::<App>().get_classic() && classic.get_page_open() {
             classic.invoke_close_pages();
@@ -264,6 +268,7 @@ impl Ctx {
     }
 
     pub(super) fn go_forward(self: &Rc<Self>) {
+        if self.ui().global::<super::News>().get_open() { return; }
         let Some((next, spot)) = self.st.borrow_mut().nav.forward.pop() else { return };
         let cur = (self.here(), scroll_memory::take(&self.ui().global::<App>()));
         self.st.borrow_mut().nav.history.push(cur);

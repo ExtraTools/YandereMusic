@@ -34,6 +34,9 @@ use yamusic_core::player::{After, Cmd, ListKind, Player, Repeat, Shared, SleepTi
 
 slint::include_modules!();
 
+#[path = "../../shared/announcements.rs"]
+mod announcements;
+
 // Одна отложенная перерисовка на окно. При частых событиях читаем уже свежий снимок.
 struct Window {
     weak: slint::Weak<App>,

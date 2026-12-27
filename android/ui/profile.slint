@@ -1,3 +1,4 @@
+import { News, NewsRow } from "../../shared/ui/news.slint";
 import { Nav } from "navigation.slint";
 import { UpdateChoice, UpdateIcon } from "update-art.slint";
 import { ReleaseLine, ReleaseNote, ReleaseRow } from "../../shared/ui/release.slint";
@@ -84,14 +85,7 @@ export global Prof {
     in property <string> update-notes;
     in property <string> apk-size;
     in property <string> patch-size;
-    in property <string> notice-title;
-    in property <string> notice-body;
-    in property <string> notice-action;
-    in property <string> notice-kind;
-    in-out property <bool> notice-open;
     in-out property <bool> notice-history;
-    changed notice-title => { if root.notice-title == "" { root.notice-open = false; } }
-    callback dismiss-notice();
     in-out property <bool> release-alerts;
     callback set-release-alerts(bool);
     in-out property <bool> auto-check;
@@ -1230,95 +1224,6 @@ component NavigationPage inherits Screen {
     }
 }
 
-// С сервера приходят только строки и один из заранее известных вариантов.
-export component NoticeBar inherits Rectangle {
-    in property <bool> immersive;
-    private property <color> tone: Prof.notice-kind == "important" ? #ff986d
-        : Prof.notice-kind == "info" ? #8adfff : #ffe700;
-    height: 46px; border-radius: 23px;
-    background: root.immersive ? #161119de : T.card;
-    Rectangle {
-        border-radius: parent.border-radius;
-        background: @linear-gradient(115deg, root.tone.with-alpha(0.13), root.tone.with-alpha(0) 58%);
-    }
-    Rectangle {
-        x: 0; width: max(0px, parent.width - 46px);
-        accessible-role: button;
-        accessible-label: "Объявление. " + Prof.notice-title;
-        accessible-action-default => { Prof.notice-open = true; }
-        Rectangle {
-            x: 8px; width: 30px; height: 30px; border-radius: 15px;
-            background: root.tone;
-            Path {
-                width: 18px; height: 18px;
-                viewbox-width: 24; viewbox-height: 24;
-                stroke: #141414; stroke-width: 2.2px;
-                stroke-line-cap: round; stroke-line-join: round;
-                commands: "M3 9H8L19 4V20L8 15H3Z M8 9V15L10 20H6L4 15 M22 10V14";
-            }
-        }
-        Text {
-            x: 48px; width: max(0px, parent.width - self.x);
-            text: Prof.notice-title; font-size: 15px; font-weight: 700;
-            color: root.immersive ? #fff : T.fg;
-            overflow: elide; vertical-alignment: center;
-        }
-        TouchArea { clicked => { Prof.notice-open = true; } }
-    }
-    Rectangle {
-        x: parent.width - self.width;
-        width: 46px; height: 46px; border-radius: 23px;
-        background: hide.pressed ? T.pressed : transparent;
-        accessible-role: button; accessible-label: "Скрыть объявление";
-        accessible-action-default => { Prof.dismiss-notice(); }
-        Path {
-            width: 17px; height: 17px; viewbox-width: 20; viewbox-height: 20;
-            stroke: root.immersive ? #fffd : T.secondary;
-            stroke-width: 2px; stroke-line-cap: round;
-            commands: "M4 4L16 16M4 16L16 4";
-        }
-        hide := TouchArea { clicked => { Prof.dismiss-notice(); } }
-    }
-}
-
-export component NoticeSheet inherits Sheet {
-    open <=> Prof.notice-open;
-    panel-height: content.preferred-height + 46px;
-    VerticalLayout {
-        // Отступ от ручки шторки.
-        y: 28px; height: content.preferred-height;
-        content := VerticalLayout {
-            padding-left: 22px; padding-right: 22px; spacing: 12px;
-            Text {
-                text: Prof.notice-kind == "important" ? "Важное" : Prof.notice-kind == "info" ? "Информация" : "Новости";
-                font-size: 15px; font-weight: 700; color: T.mark;
-            }
-            Text {
-                text: Prof.notice-title; font-family: T.display-font;
-                font-size: 24px; font-weight: 800; color: T.fg; wrap: word-wrap;
-            }
-            if Prof.notice-body != "": Text {
-                text: Prof.notice-body;
-                font-size: 16px; color: T.strong; wrap: word-wrap;
-            }
-            if Prof.notice-action != "": UpdateButton {
-                title: Prof.notice-action == "history" ? "К истории версий" : "Открыть обновления";
-                primary: true;
-                clicked => {
-                    Prof.notice-open = false;
-                    if Prof.screen != 5 { Prof.shortcut = true; }
-                    Prof.notice-history = Prof.notice-action == "history";
-                    Prof.screen = 5;
-                }
-            }
-            UpdateButton {
-                title: "Больше не показывать"; flat: true;
-                clicked => { Prof.notice-open = false; Prof.dismiss-notice(); }
-            }
-        }
-    }
-}
-
 component UpdatePage inherits Rectangle {
     in property <length> bottom;
     in property <bool> motion;
@@ -1399,9 +1304,9 @@ component UpdatePage inherits Rectangle {
                         color: T.strong; font-size: 15px; font-weight: 500; wrap: word-wrap;
                     }
                 }
-                if Prof.notice-title != "": VerticalLayout {
+                if News.items.length > 0: VerticalLayout {
                     padding-top: 12px; padding-bottom: 2px;
-                    NoticeBar { }
+                    NewsRow { dark: T.dark; }
                 }
                 history-title := VerticalLayout {
                     padding-left: 4px; padding-top: 6px; padding-bottom: 9px;
@@ -1588,7 +1493,7 @@ component UpdateSettings inherits Screen {
         Group {
             SetRow {
                 title: "Искать новые версии";
-                text: "При входе проверять версии и объявления";
+                text: "Проверять версию при входе в приложение";
                 kind: 1;
                 on: Prof.auto-check;
                 clicked => { Prof.auto-check = !Prof.auto-check; Prof.changed(); }
@@ -1623,6 +1528,16 @@ component UpdateSettings inherits Screen {
         if Prof.checking-update || Prof.downloading: Text {
             text: Prof.downloading ? "Дождись завершения загрузки или проверки файла." : "Дождись окончания проверки обновлений.";
             color: T.secondary; font-size: 15px; wrap: word-wrap;
+        }
+        Section { text: "Новости RS"; }
+        Group {
+            SetRow {
+                title: "Показывать на главной";
+                text: "Проверять новости и открывать новые сообщения один раз";
+                kind: 1;
+                on: News.enabled;
+                clicked => { News.enabled = !News.enabled; Prof.changed(); }
+            }
         }
         UpdateButton {
             title: "Все выпуски на GitHub"; flat: true;

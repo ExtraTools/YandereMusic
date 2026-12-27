@@ -2,6 +2,9 @@
 
 slint::include_modules!();
 
+#[path = "../../shared/announcements.rs"]
+mod announcements;
+
 mod album_about;
 mod classic;
 mod covers;
@@ -225,6 +228,7 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     app.set_autostart(sys::autostart_enabled());
     app.set_diagnostics(cfg.diagnostics);
     app.set_check_updates(cfg.check_updates);
+    announcements::bind(&ui, cfg.announcements.unwrap_or(cfg.check_updates));
     start_updates(&ui);
     app.set_update_install_supported(cfg!(windows));
     app.set_update_notify_only(cfg.update_notify_only);

@@ -1,3 +1,4 @@
+import { News, NewsRow } from "../shared/ui/news.slint";
 // Центр загрузок, память и обновления. Очередь принадлежит приложению,
 // закрытие окна не ставит её на паузу.
 
@@ -313,6 +314,14 @@ component UpdateEntry inherits ReleaseRow {
 }
 
 component Updates inherits Rectangle {
+    Timer {
+        interval: 1ms;
+        running: News.history;
+        triggered => {
+            flick.content-y = clamp(56px - sections.y - history-title.y, flick.height - flick.content-height, 0px);
+            News.history = false;
+        }
+    }
     private property <bool> available: App.update-version != "";
     private property <bool> prepend-release: root.available && (App.history.length == 0 || App.history[0].version != App.update-version);
     private property <bool> manual: App.update-notify-only || !App.update-can-install;
@@ -353,11 +362,15 @@ component Updates inherits Rectangle {
                 motion: App.motion;
                 checking: App.update-checking;
             }
-            VerticalLayout {
+            sections := VerticalLayout {
                 padding-left: root.pad;
                 padding-right: root.pad;
                 padding-bottom: 104px;
                 alignment: start;
+                if News.items.length > 0: VerticalLayout {
+                    padding-bottom: 16px;
+                    NewsRow { dark: Theme.dark; }
+                }
                 if root.info != "": HorizontalLayout {
                     spacing: 10px;
                     padding-bottom: 20px;
@@ -378,7 +391,7 @@ component Updates inherits Rectangle {
                         wrap: word-wrap;
                     }
                 }
-                Text {
+                history-title := Text {
                     text: "История версий";
                     height: 40px;
                     font-family: "Manrope";
@@ -507,6 +520,13 @@ component Updates inherits Rectangle {
                     toggle: true;
                     on: App.check-updates;
                     clicked => { App.setting("check-updates"); }
+                }
+                Row {
+                    title: "Новости RS";
+                    desc: "Открывать новые сообщения на главной";
+                    toggle: true;
+                    on: News.enabled;
+                    clicked => { App.setting("news"); }
                 }
                 if App.update-install-supported: Row {
                     title: "Только уведомлять";

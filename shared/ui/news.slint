@@ -1,0 +1,464 @@
+// Общие объявления Android и ПК. Сеть не управляет компонентами и их действиями.
+export struct NoticeBlock {
+    kind: string,
+    marker: string,
+    plain: string,
+    text: styled-text,
+}
+
+export struct Bulletin {
+    id: string,
+    title: string,
+    kind: string,
+    action: string,
+    blocks: [NoticeBlock],
+}
+
+export global News {
+    in property <[Bulletin]> items;
+    in property <int> pending: -1;
+    in property <bool> loading;
+    in-out property <bool> enabled: true;
+    in-out property <bool> active;
+    in-out property <bool> open;
+    in-out property <int> index;
+    in-out property <bool> history;
+    in-out property <bool> from-updates;
+    callback refresh(bool);
+    callback presented();
+    callback dismiss(string);
+    public function reveal(archive: bool) {
+        if self.items.length > 0 {
+            self.from-updates = archive;
+            self.index = clamp(self.pending, 0, self.items.length - 1);
+            self.open = true;
+            if self.pending >= 0 { self.presented(); }
+        }
+    }
+    public function step(delta: int) {
+        if self.items.length > 1 {
+            self.index = mod(self.index + self.items.length + delta, self.items.length);
+        }
+    }
+}
+
+component BellIcon inherits Path {
+    width: 23px; height: 23px;
+    viewbox-width: 24; viewbox-height: 24;
+    stroke-width: 1.9px; stroke-line-cap: round; stroke-line-join: round;
+    commands: "M5.2 10.1a6.8 6.8 0 0 1 13.6 0c0 3.6 2.1 4.5 2.1 6.1 0 1.5-2.2 1.8-8.9 1.8s-8.9-.3-8.9-1.8c0-1.6 2.1-2.5 2.1-6.1ZM10 20.6a2.6 2.6 0 0 0 4 0";
+}
+
+component RoundButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <color> ink: white;
+    in property <color> fill: #00000066;
+    in property <color> hover: #ffffff33;
+    in property <length> diameter: 34px;
+    callback clicked();
+    width: 46px; height: 46px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        width: root.diameter; height: self.width; border-radius: self.width * 0.5;
+        background: hit.pressed ? root.hover.darker(0.25) : hit.has-hover ? root.hover : root.fill;
+    }
+    if root.icon == "news": BellIcon { stroke: root.ink; }
+    if root.icon != "news": Path {
+        width: 18px; height: 18px;
+        viewbox-width: 20; viewbox-height: 20;
+        stroke: root.ink; stroke-width: 2.1px; stroke-line-cap: round; stroke-line-join: round;
+        commands: root.icon == "prev" ? "M13 3.8 6.8 10l6.2 6.2"
+            : root.icon == "next" ? "M7 3.8 13.2 10 7 16.2" : "M4 4 16 16M4 16 16 4";
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component NewsBell inherits RoundButton {
+    label: "Новости RS";
+    icon: "news";
+    fill: transparent;
+    clicked => { News.reveal(false); }
+    if News.pending >= 0: Rectangle {
+        x: 27px; y: 10px;
+        width: 9px; height: 9px; border-radius: 5px;
+        background: #ffe600;
+        border-width: 1px; border-color: #111116;
+    }
+}
+
+export component NewsRow inherits Rectangle {
+    in property <bool> dark: true;
+    private property <color> ink: root.dark ? #fafafd : #18181c;
+    height: 48px;
+    border-radius: 14px;
+    background: root.dark ? #ffffff12 : #11111f0c;
+    Rectangle {
+        x: 0px;
+        width: parent.width - hide.width;
+        accessible-role: button;
+        accessible-label: "Новости RS. " + News.items[0].title;
+        accessible-action-default => { News.reveal(true); }
+        BellIcon {
+            x: 13px; width: 20px; height: 20px;
+            stroke: root.dark ? #ffe600 : #633c00;
+        }
+        Text {
+            x: 44px; width: parent.width - self.x;
+            text: News.items.length > 1 ? "Новости RS · " + News.items.length : News.items[0].title;
+            color: root.ink; font-size: 15px; font-weight: 650;
+            overflow: elide; vertical-alignment: center;
+        }
+        TouchArea { mouse-cursor: pointer; clicked => { News.reveal(true); } }
+    }
+    hide := RoundButton {
+        x: parent.width - self.width;
+        icon: News.items.length == 1 ? "close" : "next";
+        label: News.items.length == 1 ? "Больше не показывать" : "Открыть новости";
+        fill: transparent; hover: root.dark ? #ffffff18 : #11111112;
+        ink: root.ink;
+        clicked => {
+            if News.items.length == 1 { News.dismiss(News.items[0].id); }
+            else { News.reveal(true); }
+        }
+    }
+}
+
+// Короткая заставка со светом от волны и пластинкой. После появления
+// обложки ничего не анимируется до следующего действия пользователя.
+component CoverArt inherits Rectangle {
+    in property <string> kind;
+    in property <color> paper;
+    in property <length> inset;
+    in property <float> progress;
+    private property <color> accent: root.kind == "important" ? #ff986f : root.kind == "info" ? #82dbff : #ffe600;
+    clip: true;
+    background: #120b18;
+    Image {
+        x: -parent.width * (0.18 - 0.12 * root.progress);
+        width: parent.width * 1.24; height: parent.height * 1.56;
+        y: -parent.height * 0.24;
+        source: @image-url("update-wave.png");
+        image-fit: fill;
+    }
+    Rectangle { background: @linear-gradient(90deg, #18050f99, #10091300 62%); }
+    disc := Rectangle {
+        width: parent.height * 1.48; height: self.width;
+        x: parent.width * 0.726 - self.width / 2 + 28px * (1 - root.progress);
+        y: parent.height * 0.64 - self.height / 2;
+        border-radius: self.width * 0.5;
+        border-width: 1px; border-color: #ffdab877;
+        background: @linear-gradient(126deg, #71172b, #130d1c 18%, #37333d 26%, #100c14 33%,
+            #08080d 46%, #232332 52%, #100a13 58%, #260e18 72%, #d94858);
+        for i in 16: Rectangle {
+            width: parent.width * (0.97 - i * 0.036); height: self.width;
+            border-radius: self.width * 0.5;
+            border-width: 0.8px;
+            border-color: mod(i, 4) == 0 ? #ffdbc037 : #fff6ea15;
+        }
+        Rectangle {
+            width: parent.width * 0.388; height: self.width;
+            border-radius: self.width / 2;
+            background: root.accent;
+            Rectangle {
+                width: parent.width * 0.88; height: self.width;
+                border-radius: self.width / 2;
+                border-color: #24100345; border-width: 1px;
+            }
+            Rectangle {
+                width: parent.width * 0.135; height: self.width;
+                border-radius: self.width / 2; background: #13090f;
+            }
+        }
+    }
+    Rectangle { background: @linear-gradient(180deg, #00000035 0%, #00000000 43%, root.paper.transparentize(1) 65%, root.paper); }
+    HorizontalLayout {
+        x: root.inset; y: parent.height * 0.47 - self.height / 2;
+        width: self.preferred-width; height: 28px; spacing: 8px;
+        Rectangle {
+            width: 24px;
+            for h[i] in [7, 15, 23, 12, 6]: Rectangle {
+                x: i * 5px;
+                width: 3px; height: h * 1px; border-radius: 1.5px;
+                background: root.accent;
+            }
+        }
+        Text {
+            text: root.kind == "important" ? "Важное" : root.kind == "info" ? "Информация" : "Новости RS";
+            font-size: 16px; font-weight: 790; color: white; vertical-alignment: center;
+        }
+    }
+}
+
+component Paragraph inherits Rectangle {
+    in property <NoticeBlock> part;
+    in property <bool> dark;
+    in property <bool> desktop;
+    callback navigate(string);
+    private property <bool> quote: root.part.kind == "quote";
+    private property <bool> heading: root.part.kind == "heading";
+    private property <bool> rule: root.part.kind == "rule";
+    private property <length> offset: root.quote ? 15px : root.part.marker != "" ? 23px : 0px;
+    private property <color> accent: root.dark ? #ffe600 : #815100;
+    height: root.rule ? 9px : copy.preferred-height + (root.quote ? 22px : root.heading ? 6px : 0px);
+    if root.rule: Rectangle {
+        height: 1px; background: root.dark ? #ffffff22 : #11111d20;
+    }
+    if root.quote: Rectangle {
+        background: root.dark ? #ffe6000d : #ffe50022; border-radius: 10px;
+        Rectangle {
+            x: 0px; width: 3px; height: parent.height - 14px;
+            border-radius: 1.5px; background: root.accent;
+        }
+    }
+    if root.part.marker != "": Text {
+        x: 0px; y: 0px; width: 20px;
+        text: root.part.marker;
+        font-size: root.part.marker == "•" ? 19px : 15px; font-weight: 700;
+        color: root.accent; vertical-alignment: top;
+    }
+    copy := StyledText {
+        x: root.offset; y: root.quote ? 11px : root.heading ? 6px : 0px;
+        width: max(1px, parent.width - self.x - (root.quote ? 12px : 0px));
+        height: self.preferred-height;
+        text: root.part.text;
+        default-font-size: root.heading ? 19px : root.desktop ? 17px : 16px;
+        font-weight: root.heading ? 770 : 450;
+        default-color: root.dark ? (root.heading ? #fff : #dedee4) : (root.heading ? #111114 : #37373f);
+        link-color: root.dark ? #ffe600 : #755000;
+        wrap: word-wrap;
+        selectable: false;
+        accessible-role: text;
+        accessible-label: root.part.plain;
+        link-clicked(link) => {
+            if link == "#updates" || link == "#history" {
+                root.navigate(link == "#history" ? "history" : "updates");
+            }
+        }
+    }
+}
+
+component BulletinDialog inherits Rectangle {
+    in property <bool> desktop;
+    in property <bool> motion;
+    in property <bool> dark;
+    in property <bool> amoled;
+    in property <length> safe-top;
+    in property <length> safe-bottom;
+    callback navigate(string);
+    private property <Bulletin> item: News.items[News.index];
+    private property <bool> many: News.items.length > 1;
+    private property <length> room: max(150px, root.height - root.safe-top - root.safe-bottom - 24px);
+    private property <length> pad: root.desktop ? 28px : frame.width < 345px ? 18px : 22px;
+    private property <bool> short: root.room < 380px;
+    private property <color> paper: root.amoled ? #08080b : root.dark ? #18181e : #fff;
+    private property <color> ink: root.dark ? #fff : #141419;
+    private property <float> entry;
+    animate entry { duration: root.motion ? 320ms : 0ms; easing: ease-out; }
+    init => {
+        root.entry = 1;
+        if root.desktop { keys.focus(); }
+    }
+    keys := FocusScope {
+        width: 0px; height: 0px;
+        key-pressed(e) => {
+            if e.text == Key.Escape { News.open = false; }
+            else if e.text == Key.LeftArrow { News.step(-1); }
+            else if e.text == Key.RightArrow { News.step(1); }
+            else if e.text == Key.Return { root.follow(root.item.action); }
+            else if e.text == Key.UpArrow || e.text == Key.PageUp {
+                scroll.content-y = min(0px, scroll.content-y + (e.text == Key.PageUp ? scroll.height * 0.9 : 48px));
+            } else if e.text == Key.DownArrow || e.text == Key.PageDown {
+                scroll.content-y = max(scroll.height - scroll.content-height, scroll.content-y - (e.text == Key.PageDown ? scroll.height * 0.9 : 48px));
+            }
+            return accept;
+        }
+    }
+    changed item => { scroll.content-y = 0px; }
+    function follow(action: string) {
+        News.open = false;
+        if action == "updates" || action == "history" { root.navigate(action); }
+    }
+    TouchArea {
+        clicked => { News.open = false; }
+        scroll-event(e) => { accept }
+        Rectangle { background: #000000a8; opacity: root.entry; }
+    }
+    frame := Rectangle {
+        width: min(root.desktop ? 468px : 418px, root.width - (root.width < 364px ? 24px : 32px));
+        height: min(root.room, art.height + page.preferred-height + footer.height);
+        x: (parent.width - self.width) / 2;
+        y: root.safe-top + (root.height - root.safe-top - root.safe-bottom - self.height) / 2 + (1 - root.entry) * 28px;
+        opacity: root.entry;
+        clip: true;
+        accessible-role: groupbox; accessible-label: root.item.title;
+        border-radius: root.short ? 22px : 28px;
+        background: root.paper;
+        TouchArea { scroll-event(e) => { accept } }
+        art := CoverArt {
+            x: 0px; y: 0px;
+            width: parent.width;
+            height: root.short ? 58px : min(root.room * 0.235, root.desktop ? 148px : 124px, self.width * 0.36);
+            kind: root.item.kind; inset: root.pad;
+            paper: root.paper; progress: root.entry;
+        }
+        // Поворот подборки не перехватывает вертикальный жест в тексте.
+        if root.many && !root.desktop: SwipeGestureHandler {
+            x: 0px; y: 0px;
+            width: parent.width; height: art.height;
+            handle-swipe-left: true; handle-swipe-right: true;
+            swiped => {
+                if self.current-position.x < self.pressed-position.x - 42px { News.step(1); }
+                else if self.current-position.x > self.pressed-position.x + 42px { News.step(-1); }
+            }
+        }
+        scroll := Flickable {
+            x: 0px; y: art.height;
+            height: max(1px, parent.height - self.y - footer.height);
+            width: parent.width;
+            mouse-drag-pan-enabled: !root.desktop;
+            content-width: self.width;
+            content-height: max(self.height, page.preferred-height);
+            changed content-height => { self.content-y = clamp(self.content-y, self.height - self.content-height, 0px); }
+            page := VerticalLayout {
+                y: 0px;
+                width: scroll.width;
+                height: self.preferred-height;
+                alignment: start;
+                padding-left: root.pad; padding-right: root.pad;
+                padding-top: 4px; padding-bottom: 6px;
+                spacing: 11px;
+                Text {
+                    text: root.item.title;
+                    font-size: root.desktop ? 30px : root.short || frame.width < 330px ? 23px : 26px;
+                    font-weight: 850;
+                    letter-spacing: -0.65px;
+                    color: root.ink;
+                    wrap: word-wrap;
+                }
+                for part in root.item.blocks: Paragraph {
+                    part: part;
+                    desktop: root.desktop;
+                    dark: root.dark;
+                    navigate(action) => { root.follow(action); }
+                }
+                if News.from-updates: Rectangle {
+                    height: 44px;
+                    accessible-role: button;
+                    accessible-label: "Скрыть эту новость";
+                    accessible-action-default => { News.dismiss(root.item.id); }
+                    Text {
+                        text: "Скрыть эту новость";
+                        color: root.dark ? #b7b7c1 : #585860;
+                        font-size: 15px; font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { News.dismiss(root.item.id); } }
+                }
+            }
+        }
+        if scroll.content-height > scroll.height + 1px: Rectangle {
+            x: parent.width - 7px;
+            y: scroll.y + 2px - (scroll.height - self.height - 4px) * scroll.content-y / (scroll.content-height - scroll.height);
+            width: 3px; border-radius: 2px;
+            height: max(10px, (scroll.height - 4px) * scroll.height / scroll.content-height);
+            background: root.dark ? #ffffff55 : #13131a55;
+        }
+        if scroll.content-y < -1px: Rectangle {
+            y: scroll.y; height: 12px;
+            background: @linear-gradient(180deg, root.paper, root.paper.transparentize(1));
+        }
+        if scroll.content-height + scroll.content-y > scroll.height + 1px: Rectangle {
+            y: footer.y - self.height; height: 22px;
+            background: @linear-gradient(180deg, root.paper.transparentize(1), root.paper);
+        }
+        footer := Rectangle {
+            y: parent.height - self.height;
+            height: root.short ? 67px : 86px;
+            private property <length> left: root.many ? 126px : 0px;
+            private property <color> control: root.dark ? #ffffff11 : #1111110b;
+            private property <color> highlight: root.dark ? #ffffff27 : #1111111c;
+            if root.many: Rectangle {
+                x: root.pad - 5px;
+                width: 122px; height: 46px;
+                RoundButton {
+                    x: 0px; icon: "prev"; label: "Предыдущая новость";
+                    ink: root.ink; fill: footer.control; hover: footer.highlight;
+                    clicked => { News.step(-1); }
+                }
+                Text {
+                    text: (News.index + 1) + "/" + News.items.length;
+                    width: 32px;
+                    horizontal-alignment: center; vertical-alignment: center;
+                    font-size: 13px; font-weight: 700; color: root.ink;
+                }
+                RoundButton {
+                    x: parent.width - self.width; icon: "next"; label: "Следующая новость";
+                    ink: root.ink; fill: footer.control; hover: footer.highlight;
+                    clicked => { News.step(1); }
+                }
+            }
+            Rectangle {
+                x: root.pad + footer.left;
+                width: parent.width - self.x - root.pad;
+                height: root.short ? 46px : 50px;
+                border-radius: self.height / 2;
+                background: cta-touch.pressed ? #e6ca05 : cta-touch.has-hover ? #ffef52 : #ffe600;
+                accessible-role: button;
+                accessible-label: label.text;
+                accessible-action-default => { root.follow(root.item.action); }
+                label := Text {
+                    text: root.item.action == "updates" ? (parent.width < 196px ? "Обновления" : "Открыть обновления")
+                        : root.item.action == "history" ? (parent.width < 172px ? "История" : "История версий") : "Понятно";
+                    color: #141414; font-size: parent.width < 166px ? 15px : 16px; font-weight: 760;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                cta-touch := TouchArea { mouse-cursor: pointer; clicked => { root.follow(root.item.action); } }
+            }
+        }
+        RoundButton {
+            x: parent.width - self.width - 6px;
+            y: 6px;
+            icon: "close"; label: "Закрыть";
+            fill: #0c08159c; hover: #383341ee;
+            clicked => { News.open = false; }
+        }
+        Rectangle {
+            border-radius: frame.border-radius;
+            border-width: 1px; border-color: root.dark ? #ffffff20 : #0000000c;
+        }
+    }
+}
+
+export component NewsLayer inherits Rectangle {
+    in property <bool> active;
+    in property <bool> home;
+    in property <bool> desktop;
+    in property <bool> motion: true;
+    in property <bool> dark: true;
+    in property <bool> amoled;
+    in property <length> safe-top;
+    in property <length> safe-bottom;
+    callback navigate(string);
+    private property <bool> enabled: News.enabled;
+    init => { News.active = root.active; }
+    changed active => {
+        News.active = root.active;
+        News.refresh(false);
+    }
+    changed enabled => { News.refresh(false); }
+    // Не перехватываем первое касание, если пользователь сразу перешёл на другую страницу.
+    Timer {
+        interval: 650ms;
+        running: root.active && root.home && root.enabled && !News.loading
+            && !News.open && News.pending >= 0 && News.items.length > 0;
+        triggered => { News.reveal(false); }
+    }
+    if News.open && News.items.length > 0: BulletinDialog {
+        desktop: root.desktop; dark: root.dark; amoled: root.amoled; motion: root.motion;
+        safe-top: root.safe-top; safe-bottom: root.safe-bottom;
+        navigate(action) => { root.navigate(action); }
+    }
+}

@@ -2,6 +2,13 @@
 
 [**Скачать последнюю версию**](https://github.com/ExtraTools/YandereMusic/releases/latest)  ·  [Архив файлов](https://github.com/ExtraTools/YandereMusic/tree/releases)
 
+## [2.0.1](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.0.1-build25)
+
+<!-- rs:all -->
+- Новости RS открываются на главной один раз. Чтобы прочитать их снова, нажми на колокольчик.
+- На телефоне листай новости свайпом по обложке. На ПК работают стрелки клавиатуры.
+- Автопоказ новостей можно отключить в настройках обновлений.
+
 ## [2.0](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.0-build24)
 
 <!-- rs:all -->

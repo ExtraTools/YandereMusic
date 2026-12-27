@@ -1,3 +1,4 @@
+import { News, NewsBell } from "../shared/ui/news.slint";
 // Левая панель навигации с закреплёнными плейлистами.
 
 import { Theme } from "theme.slint";
@@ -63,6 +64,7 @@ component NavLink inherits Rectangle {
 // Навбар — сам TouchArea: так известно, что курсор над ним, и видна кнопка «Свернуть сайдбар».
 export component Navbar inherits TouchArea {
     property <bool> c: App.nav-collapsed;
+    private property <bool> news: News.items.length > 0;
     Rectangle {
         x: 12px;
         y: 8px;
@@ -116,12 +118,15 @@ export component Navbar inherits TouchArea {
         }
     }
 
+    // При свёрнутой панели колокольчик стоит отдельной кнопкой над настройками.
+    private property <bool> extra: root.news && root.c;
+    private property <bool> tight: root.extra && root.height < 640px;
     nav-links := VerticalLayout {
         x: 12px;
-        y: 73px;
+        y: root.tight ? 65px : 73px;
         width: c ? 48px : parent.width - 19px;
         height: self.preferred-height;
-        spacing: 3px;
+        spacing: root.tight ? 1px : 3px;
         NavLink { icon: Icons.nav-wave; icon-selected: Icons.nav-wave; text: T.t("Моя волна"); page: Page.wave; }
         NavLink { icon: Icons.nav-search; icon-selected: Icons.nav-search; text: T.t("Поиск"); page: Page.search; }
         NavLink { icon: Icons.nav-collection; icon-selected: Icons.nav-collection-selected; text: T.t("Коллекция"); page: Page.collection; }
@@ -160,7 +165,7 @@ export component Navbar inherits TouchArea {
         x: 0;
         y: nav-links.y + nav-links.height + 10px;
         width: parent.width;
-        height: max(0px, parent.height - self.y - 136px);
+        height: max(0px, parent.height - self.y - (root.extra ? 180px : 136px));
         content-height: App.pins.length * 56px;
         for pin[i] in App.pins: Rectangle {
             x: 6px;
@@ -256,7 +261,7 @@ export component Navbar inherits TouchArea {
     profile-ta := TouchArea {
         x: 15px;
         y: parent.height - 61px;
-        width: parent.width - 19px;
+        width: parent.width - 19px - (root.news && !root.c ? 46px : 0px);
         height: 42px;
         mouse-cursor: MouseCursor.pointer;
         clicked => { App.account-open = !App.account-open; }
@@ -264,7 +269,7 @@ export component Navbar inherits TouchArea {
     if !c: Text {
         x: 69px;
         y: parent.height - 62px;
-        width: parent.width - self.x - 4px;
+        width: parent.width - self.x - (root.news ? 50px : 4px);
         text: App.login;
         overflow: elide;
         font-size: Theme.font-size-label-m;
@@ -280,5 +285,11 @@ export component Navbar inherits TouchArea {
         background: @linear-gradient(90deg, #ff5c4d 0%, #eb469f 25%, #8341ef 72%, #4f4cf6 100%);
         Image { x: 4px; y: 3px; width: 14px; height: 14px; source: Icons.plus-badge; colorize: #fff; }
         Text { x: 21px; text: T.t("Плюс"); color: #fff; font-size: Theme.font-size-label-m; font-weight: 500; }
+    }
+    if root.news: NewsBell {
+        x: root.c ? 13px : root.width - 50px;
+        y: parent.height - (root.c ? 173px : 63px);
+        ink: Theme.dark ? #f5f5f7 : #17171e;
+        hover: Theme.dark ? #ffffff18 : #11111112;
     }
 }

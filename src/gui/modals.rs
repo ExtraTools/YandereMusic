@@ -401,6 +401,13 @@ impl Ctx {
                 st.cfg.update_notify_only = on;
                 st.cfg.save();
             }
+            "news" => {
+                let news = ui.global::<super::News>();
+                news.set_enabled(!news.get_enabled());
+                let mut st = self.st.borrow_mut();
+                st.cfg.announcements = Some(news.get_enabled());
+                st.cfg.save();
+            }
             "check-updates" => {
                 let on = !app.get_check_updates();
                 app.set_check_updates(on);
@@ -413,6 +420,7 @@ impl Ctx {
                     clear_update();
                 }
                 let mut st = self.st.borrow_mut();
+                st.cfg.announcements = Some(ui.global::<super::News>().get_enabled());
                 st.cfg.check_updates = on;
                 st.cfg.save();
             }

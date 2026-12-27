@@ -40,8 +40,11 @@ fn current_snapshot_includes_skipped_versions_in_order() {
 #[test]
 fn shared_history_keeps_platform_and_bullet_boundaries() {
     let list = history::releases();
-    assert_eq!(list[0].platform, "all");
-    assert_eq!(list[1].platform, "android");
+    // Новые выпуски сдвигают позиции, но не меняют платформы прежних версий.
+    for (version, platform) in [("2.0.1", "all"), ("2.0", "all"), ("1.9.5", "android")] {
+        let release = list.iter().find(|row| row.version == version).unwrap();
+        assert_eq!(release.platform, platform, "версия {version}");
+    }
     let lines = history::lines("• ПК\n\n• Android: Музыка: тест\n• Windows: ПК\n• Общее: Текст");
     assert_eq!(lines[0].text, "ПК");
     assert_eq!(lines[0].platform, "");

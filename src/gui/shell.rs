@@ -363,6 +363,7 @@ pub(super) fn schedule_update(ui: &AppWindow, delay: Duration) {
 
 /// Ручная проверка работает и при отключённой автоматической.
 pub(super) fn check_updates_now(ui: &AppWindow) {
+    ui.global::<super::News>().invoke_refresh(true);
     check_updates(ui, true);
 }
 
@@ -733,6 +734,7 @@ fn install_tray(ui: &AppWindow, player: &Player) {
                 Event::Next => p.send(Cmd::Next),
                 Event::Updates => {
                     reveal(&ui);
+                    ui.global::<super::News>().set_open(false);
                     let app = ui.global::<App>();
                     if !app.get_logged_out() && !app.get_panel_open() {
                         app.set_releases_open(true);
@@ -975,6 +977,9 @@ pub(super) fn bind_window(ui: &AppWindow, places: &Rc<Places>, player: &Player) 
     ui.window().on_winit_window_event(|_w, ev| {
         use slint::winit_030::EventResult;
         use winit::event::{ElementState, MouseButton, WindowEvent};
+        if let WindowEvent::Focused(focused) = ev {
+            with_ctx(|c| c.ui().set_news_focused(*focused));
+        }
         match ev {
             WindowEvent::CursorMoved { position, .. } => {
                 let p = position.to_logical::<f32>(_w.scale_factor() as f64);
@@ -1099,6 +1104,7 @@ fn refresh_window_state() {
     // после возврата в цикл событий, когда видимость уже определена.
     WINDOW_REFRESH.with(|t| t.start(TimerMode::SingleShot, Duration::ZERO, || with_ctx(|c| {
         let shown = window_shown(c.ui().window());
+        c.ui().set_news_visible(shown);
         if c.clock.view.borrow().as_ref().is_none_or(|v| v.shown != shown) {
             c.sync_player();
         }

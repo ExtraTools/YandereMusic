@@ -11,6 +11,11 @@ mod history;
 
 slint::include_modules!();
 
+// Макет Android исполняется на Linux с теми же глобальными свойствами.
+type AppWindow = App;
+#[path = "../shared/announcements.rs"]
+mod announcements;
+
 fn gesture(window: &slint::Window, from: (f32, f32), to: (f32, f32)) {
     let point =
         |t: f32| LogicalPosition::new(from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1));
@@ -47,6 +52,9 @@ fn main() {
     ui.set_logged_in(true);
     ui.set_tab(3);
     let pages = ui.global::<Pages>();
+    if std::env::args().nth(3).as_deref() == Some("news") {
+        return check_news(&ui, w, h);
+    }
     if std::env::args().nth(3).as_deref() == Some("updates") {
         return check_updates(&ui, w, h);
     }
@@ -340,7 +348,13 @@ fn check_updates(ui: &App, w: u32, h: u32) {
         move || action.set(name)
     };
     prof.on_check_update(record("проверить"));
-    prof.on_dismiss_notice(record("скрыть"));
+    ui.global::<News>().on_dismiss({
+        let hide = record("скрыть");
+        move |id| {
+            assert_eq!(id, "what-new");
+            hide();
+        }
+    });
     prof.on_set_release_alerts({
         let action = action.clone();
         move |enabled| {
@@ -410,18 +424,19 @@ fn check_updates(ui: &App, w: u32, h: u32) {
         tap(x / 2., release);
         assert_eq!(link(), "", "описание выпуска не открылось повторно");
 
-        prof.set_notice_title("Что нового".into());
-        prof.set_notice_body("Описание новости".into());
+        let news = ui.global::<News>();
+        news.set_items(ModelRc::new(VecModel::from(vec![Bulletin {
+            id: "what-new".into(),
+            title: "Что нового".into(),
+            ..Default::default()
+        }])));
         let notice = 24. + art_height + 12. + 23.;
         tap(x / 2., notice);
-        assert!(prof.get_notice_open(), "объявление не открылось");
-        prof.set_notice_open(false);
+        assert!(news.get_open(), "объявление не открылось");
+        news.set_open(false);
         assert_eq!(tap(x - 39., notice), "скрыть");
-        assert!(
-            !prof.get_notice_open(),
-            "крестик не должен открывать объявление"
-        );
-        prof.set_notice_title("".into());
+        assert!(!news.get_open(), "крестик не должен открывать объявление");
+        news.set_items(ModelRc::default());
 
         tap(x / 2., release);
         tap(x - 28., 52.);
@@ -1399,4 +1414,149 @@ fn check_stop(ui: &App, w: u32, h: u32, mut blocks: Vec<PBlock>) {
         },
     );
     slint::run_event_loop().unwrap();
+}
+
+/// Загружаем свежий локальный кэш через рабочий контроллер без обращения к сети.
+/// Все файлы лежат во временной папке этого запуска, отдельно от профиля.
+fn check_news(ui: &App, w: u32, h: u32) {
+    use serde_json::json;
+    use slint::Model;
+    use yamusic_core::config;
+    let base = std::env::temp_dir().join(format!("news-test-{}", std::process::id()));
+    std::fs::create_dir(&base).unwrap();
+    config::init(base.clone(), base.clone(), config::Secrets::noop());
+    let first = json!({
+        "id":"desktop","title":"Теперь и на ПК","kind":"news","action":"history",
+        "html":"<p>Слушай <b>Мою волну</b> на Windows. Лайки и плейлисты уже в коллекции.</p><blockquote>Войди с тем же Яндекс ID, что и на телефоне.</blockquote>"
+    });
+    let second = json!({
+        "id":"help","title":"Что нового","kind":"info","action":"updates",
+        "html":"<p>Слушай <i>свою музыку</i> где удобно.</p>".repeat(22)
+    });
+    let data = json!({
+        "checked":config::now_secs(),"etag":"test",
+        "notice":{"enabled":true, "items":[first,second]}
+    });
+    std::fs::write(
+        base.join("announcement-v1.json"),
+        serde_json::to_vec(&data).unwrap(),
+    )
+    .unwrap();
+    ui.set_tab(0);
+    ui.set_wave_ready(true);
+    ui.global::<T>().set_dark(w < 420);
+    ui.global::<T>().set_amoled(w == 320);
+    ui.set_system_motion(w == 390);
+    ui.global::<Prof>().set_wave_motion(true);
+    ui.global::<Nav>()
+        .set_bar(ModelRc::new(VecModel::from(vec![0, 3, 4])));
+    ui.global::<Now>()
+        .on_play_pause(|| panic!("нажатие прошло сквозь окно"));
+    ui.global::<Pages>().set_shown(true);
+    announcements::bind(ui, false);
+    let weak = ui.as_weak();
+    ui.show().unwrap();
+    let timer = slint::Timer::default();
+    let mut tick = 0;
+    let dir = base.clone();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(170),
+        move || {
+            let ui = weak.unwrap();
+            let news = ui.global::<News>();
+            let win = ui.window();
+            let snapshot = win.take_snapshot().unwrap();
+            let tap = |x, y| gesture(win, (x, y), (x, y));
+            let x = w as f32;
+            let y = h as f32;
+            let cta = || {
+                (0..h)
+                    .rev()
+                    .find(|row| {
+                        let p = snapshot.as_slice()[(row * w + w * 4 / 5) as usize];
+                        p.r > 240 && p.g > 212 && p.b < 72
+                    })
+                    .expect("кнопку не видно") as f32
+                    - 24.
+            };
+            match tick {
+                0 => {
+                    assert!(news.get_active());
+                    assert_eq!(news.get_items().row_count(), 0, "новости отключены");
+                    news.invoke_refresh(true);
+                }
+                3 => {
+                    assert_eq!(news.get_items().row_count(), 2);
+                    assert_eq!(news.get_pending(), 0);
+                    assert!(!news.get_open());
+                    news.set_enabled(true);
+                }
+                8 => {
+                    assert!(!news.get_open(), "окно поверх другой страницы");
+                    ui.set_foreground(false);
+                    ui.global::<Pages>().set_shown(false);
+                }
+                13 => {
+                    assert!(!news.get_active());
+                    assert!(!news.get_open(), "окно в фоне");
+                    ui.set_foreground(true);
+                }
+                21 => {
+                    assert!(news.get_open(), "автоматическое открытие с главной");
+                    assert_eq!(news.get_pending(), -1);
+                    assert!(!ui.get_wave_moving(), "фон продолжает рисоваться");
+                    assert_eq!(news.get_index(), 0);
+                    let top = cta();
+                    tap(131., top);
+                    assert_eq!(news.get_index(), 1);
+                }
+                23 => {
+                    assert!(cta() > y * 0.81);
+                    gesture(win, (x * 0.5, y * 0.72), (x * 0.5, y * 0.35));
+                    assert_eq!(news.get_index(), 1);
+                }
+                24 => {
+                    gesture(win, (x * 0.29, 85.), (x * 0.72, 85.));
+                    assert_eq!(news.get_index(), 0, "свайп по обложке");
+                }
+                25 => {
+                    assert!(news.get_open());
+                    win.dispatch_event(WindowEvent::KeyPressed {
+                        text: slint::platform::Key::Back.into(),
+                    });
+                    assert!(!news.get_open(), "Назад не закрыл окно");
+                    ui.set_foreground(false);
+                }
+                26 => ui.set_foreground(true),
+                32 => {
+                    assert!(!news.get_open(), "подборка показана повторно");
+                    tap(x - 75., 51.);
+                    assert!(news.get_open(), "кнопка новостей на главной");
+                }
+                35 => {
+                    let button_y = cta();
+                    tap(x * 0.75, button_y);
+                    assert!(!news.get_open());
+                    assert_eq!(ui.global::<Prof>().get_screen(), 5);
+                    news.invoke_dismiss("help".into());
+                }
+                38 => {
+                    assert!(!ui.global::<Prof>().get_notice_history());
+                    assert_eq!(news.get_items().row_count(), 1);
+                    assert_eq!(news.get_items().row_data(0).unwrap().id, "desktop");
+                    let stored = yamusic_core::announcements::load();
+                    assert_eq!(stored.presented.len(), 2);
+                    assert_eq!(stored.dismissed, ["help"]);
+                    assert!(dir.join("presented-notices.json").exists());
+                    println!("{w}×{h} · объявления, фон, возврат, переход и скрытие прошли");
+                    slint::quit_event_loop().unwrap();
+                }
+                _ => {}
+            }
+            tick += 1;
+        },
+    );
+    slint::run_event_loop().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
 }

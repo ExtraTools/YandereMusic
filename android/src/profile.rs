@@ -157,6 +157,7 @@ fn bind_release_alerts(ui: &App, enabled: bool) {
 /// Настройки из config.json в интерфейс и плеер, кнопки экранов настроек.
 pub fn bind(ui: &App, player: &Player) {
     let c = settings::load();
+    crate::announcements::bind(ui, c.announcements.unwrap_or(c.check_updates));
     let p = ui.global::<Prof>();
     bind_diagnostics(ui, c.diagnostics);
     p.set_theme(theme_index(&c.theme));
@@ -224,6 +225,7 @@ pub fn bind(ui: &App, player: &Player) {
         c.crossfade_len = p.get_fade_seconds().clamp(1, 10) as u32;
         let saving_changed = c.power_saving != p.get_saving();
         c.power_saving = p.get_saving();
+        c.announcements = Some(ui.global::<crate::News>().get_enabled());
         if c.check_updates != p.get_auto_check() {
             configure_release_alerts(&p, p.get_auto_check() && c.release_alerts);
         }

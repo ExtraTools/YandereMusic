@@ -1,13 +1,14 @@
+import { News, NewsBell, NewsLayer, Bulletin, NoticeBlock } from "../../shared/ui/news.slint";
 import { Nav, MoreTabs } from "navigation.slint";
 // Фон «Моей волны» рисует OpenGL под прозрачным окном.
 
 import { Icons, WheelCard, Row, ArtistCard, DeviceRow, TrackSignal, SignalMark, Now, Cover, MiniPlayer, T } from "common.slint";
 import { Player } from "player.slint";
 import { MenuSheet, QualitySheet, DevicesSheet, TimerSheet, TrackSheet, PickSheet, ArtistsSheet, AboutSheet, SortSheet } from "sheets.slint";
-import { Prof, VersionGlyph, ReleaseLine, ReleaseNote, NoticeBar, NoticeSheet, ProfileScreens, AboutPage, LogoutSheet, SaveSheet } from "profile.slint";
+import { Prof, VersionGlyph, ReleaseLine, ReleaseNote, ProfileScreens, AboutPage, LogoutSheet, SaveSheet } from "profile.slint";
 import { Pages, PageView, PCard, PRow, PBlock, PPage, ScrollPosition } from "pages.slint";
 
-export { Nav, Icons, WheelCard, Row, ArtistCard, DeviceRow, TrackSignal, ReleaseLine, ReleaseNote, VersionGlyph, Now, Pages, PCard, PRow, PBlock, PPage, ScrollPosition, Prof, T }
+export { News, Bulletin, NoticeBlock, Nav, Icons, WheelCard, Row, ArtistCard, DeviceRow, TrackSignal, ReleaseLine, ReleaseNote, VersionGlyph, Now, Pages, PCard, PRow, PBlock, PPage, ScrollPosition, Prof, T }
 
 component TitleShade inherits Rectangle {
     height: 164px;
@@ -222,6 +223,7 @@ export component App inherits EdgeSwipeGuard {
 
     in property <Icons> icons;
     in property <bool> logged-in;
+    changed logged-in => { if !root.logged-in { News.open = false; } }
     callback reveal-link();
     reveal-link => {
         Nav.open = false;
@@ -232,7 +234,7 @@ export component App inherits EdgeSwipeGuard {
         Pages.pick-open = false;
         Pages.about-open = false;
         Pages.sort-open = false;
-        Prof.notice-open = false;
+        News.open = false;
         Prof.about-open = false;
         Prof.logout-open = false;
         devices.open = false;
@@ -300,7 +302,7 @@ export component App inherits EdgeSwipeGuard {
     }
     // Обложка или плеер могут быть тёмными, а низ страницы или шторка — светлыми.
     private property <bool> light-page: !T.dark && root.logged-in && root.on-page && !player.open && !Pages.viewer-open;
-    private property <bool> sheet-open: Prof.notice-open || Nav.open || Prof.logout-open || Prof.save-dialog
+    private property <bool> sheet-open: News.open || Nav.open || Prof.logout-open || Prof.save-dialog
         || Pages.menu-open || Pages.pick-open || Pages.sort-open || Pages.about-open || Pages.artists-open
         || menu.open || quality.open || devices.open || timer.open;
     out property <bool> light-status: root.light-page && Prof.screen != 5 && !root.sheet-open
@@ -403,7 +405,7 @@ export component App inherits EdgeSwipeGuard {
             x: root.wide-wave ? 0px : (wave.width - self.width) / 2;
             width: root.wide-wave ? min(600px, wave.width * 0.52) : min(560px, wave.width);
             property <length> edge: wave.current ? clamp((self.width - 284px) / 3.4, 10px, 32px) : clamp(self.width * 0.076, 12px, 32px);
-            property <length> title-limit: max(100px, self.width - 116px);
+            property <length> title-limit: max(100px, self.width - (News.items.length > 0 && !root.wide-wave ? 200px : 116px));
             height: wave.height;
             // На невысоком экране заголовок оказывается у светлого центра.
             if !wave.current && wave.play-y - wave.header-y >= 85px: TitleShade {
@@ -519,16 +521,10 @@ export component App inherits EdgeSwipeGuard {
                 }
             }
 
-            // Объявление занимает только свободное место между шапкой и заголовком.
-            if Prof.notice-title != "" && wave.play-y - wave.header-y >= 202px
-                    && !(wave.current && Now.artwork && Now.cutout.width > 0): NoticeBar {
-                immersive: true;
-                y: wave.header-y + 51px;
-                width: min(358px, parent.width - 32px);
-            }
-
             // Рисуем шапку поверх затемнения под исполнителем и названием.
             if !wave.current: MusicTitle {
+                width: min(187px, parent.title-limit);
+                font-size: min(32px, self.width / 4.1);
                 x: (parent.width - self.width) / 2;
                 y: wave.header-y;
             }
@@ -813,6 +809,10 @@ export component App inherits EdgeSwipeGuard {
             TouchArea { clicked => { Prof.screen = 1; } }
         }
 
+        if News.items.length > 0: NewsBell {
+            x: parent.width - 98px;
+            y: wave.header-y;
+        }
         Rectangle {
             accessible-role: button;
             accessible-label: "Поиск";
@@ -1122,7 +1122,6 @@ export component App inherits EdgeSwipeGuard {
         height: root.height;
     }
 
-    if Prof.notice-title != "": NoticeSheet { width: root.width; height: root.height; }
     SaveSheet { width: root.width; height: root.height; }
 
     if Now.toast != "": Rectangle {
@@ -1142,6 +1141,19 @@ export component App inherits EdgeSwipeGuard {
         }
     }
 
+    NewsLayer {
+        width: root.width; height: root.height;
+        active: root.foreground && root.logged-in;
+        home: !root.on-page && !player.open && !root.sheet-open && !Pages.viewer-open && !Prof.about-open;
+        motion: root.transitions; dark: T.dark; amoled: T.amoled;
+        safe-top: root.safe-top; safe-bottom: root.safe-bottom;
+        navigate(action) => {
+            if Prof.screen != 5 { Prof.shortcut = true; }
+            Prof.notice-history = action == "history";
+            Prof.screen = 5;
+        }
+    }
+
     // «Назад» закрывает то, что открыто сверху; если ничего, Android сворачивает приложение.
     back := FocusScope {
         width: 0;
@@ -1150,8 +1162,8 @@ export component App inherits EdgeSwipeGuard {
             if e.text != Key.Back {
                 return reject;
             }
-            if Prof.notice-open {
-                Prof.notice-open = false;
+            if News.open {
+                News.open = false;
             } else if Nav.open {
                 Nav.open = false;
             } else if Prof.save-dialog {

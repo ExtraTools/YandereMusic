@@ -2,6 +2,7 @@
 // Размеры и цвета — из его разметки (MusicApplicationFrameTemplate, MiniPlayerControl, Colors.Dark /
 // Colors.Light). Данные и колбэки — те же, что у основного интерфейса.
 
+import { News, NewsBell } from "../shared/ui/news.slint";
 import { Icons, Icon, Cover, Field, ScrollBar, ArtistLinks } from "widgets.slint";
 import { App, T } from "state.slint";
 import { Page } from "models.slint";
@@ -682,6 +683,11 @@ export component ClassicShell inherits Rectangle {
             }
             Rectangle {
                 height: 80px;
+                if News.items.length > 0: NewsBell {
+                    x: parent.width - 47px; y: root.compact ? 17px : 33px;
+                    ink: Classic.dark ? #fafafa : #17171e;
+                    hover: Classic.dark ? #ffffff18 : #11111112;
+                }
                 if !compact: Text {
                     x: 10px;
                     y: 50.4px;

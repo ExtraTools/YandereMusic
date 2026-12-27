@@ -71,6 +71,8 @@ pub struct Config {
     // До Android 1.6 в файле сохранялось неиспользуемое значение для desktop.
     #[cfg_attr(target_os = "android", serde(rename = "android_check_updates"))]
     pub check_updates: bool,
+    /// На старых установках наследуем выбор автоматической проверки до первого изменения.
+    pub announcements: Option<bool>,
     /// Открывать страницу релиза вместо установки обновления из приложения.
     pub update_notify_only: bool,
     /// «Треки 18+» в меню профиля.
@@ -159,6 +161,7 @@ impl Default for Config {
             log_volume: false,
             hidden_blocks: Vec::new(),
             check_updates: true,
+            announcements: None,
             update_notify_only: false,
             allow_explicit: true,
             add_to_end: false,

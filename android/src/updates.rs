@@ -6,7 +6,6 @@ pub(crate) mod history;
 mod history_feed;
 #[path = "../../shared/version.rs"]
 mod version;
-mod announcement;
 
 use crate::{sys, App, Prof, VersionGlyph};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -88,7 +87,6 @@ pub fn bind(ui: &App, staged: bool, previous: &str, synced: Vec<Change>) {
     p.on_cancel_update(cancel);
     p.on_install_ready(sys::install_ready);
     p.on_pick_update(sys::pick_update);
-    announcement::bind(ui);
     if staged && sys::restore_update() {
         p.set_downloading(true);
         p.set_update_status("Проверяем сохранённое обновление…".into());
@@ -137,7 +135,6 @@ pub fn resume() {
         return;
     };
     let p = ui.global::<Prof>();
-    announcement::refresh(&ui, false);
     if !p.get_auto_check() || p.get_checking_update() || p.get_downloading() {
         return;
     }
@@ -184,7 +181,7 @@ fn check(manual: bool) {
     if p.get_checking_update() || p.get_downloading() {
         return;
     }
-    if manual { announcement::refresh(&ui, true); }
+    if manual { ui.global::<crate::News>().invoke_refresh(true); }
     let check_id = STATE.with_borrow_mut(|state| {
         state.checked = Some(Instant::now());
         state.check_id += 1;

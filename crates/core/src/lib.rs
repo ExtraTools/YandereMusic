@@ -1,5 +1,6 @@
 //! Общее ядро YandereMusic: клиент API, звук, плеер, кэш и настройки без UI.
 
+pub mod announcements;
 pub mod api;
 pub mod audio;
 pub mod config;

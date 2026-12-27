@@ -10,7 +10,7 @@ use yamusic_core::player::{Cmd, Source};
 
 use crate::platform::sys;
 
-use crate::gui::{with_ctx, App, AppWindow, Ctx, Page, WaveOption, WaveSettingGroup, WheelEntry};
+use crate::gui::{with_ctx, App, AppWindow, Ctx, News, Page, WaveOption, WaveSettingGroup, WheelEntry};
 use crate::gui::player_ui::{hsl, rgb};
 
 /// В группе настроек волны ничего не выбрано (у «Под занятие» нет варианта «Любое»).
@@ -480,7 +480,9 @@ impl Ctx {
         let shown = sys::is_shown(w) && !sys::is_minimized(w);
         #[cfg(not(windows))]
         let shown = w.is_visible();
-        let visible = sys::created(w) && shown && !app.get_fullscreen() && !app.get_mini();
+        // Во время чтения новости оставляем последний кадр и усыпляем поток волны.
+        let visible = sys::created(w) && shown && !app.get_fullscreen() && !app.get_mini()
+            && !ui.global::<News>().get_open();
         app.set_vibe_anim(on);
         if !mounted && self.st.borrow().wave.vibe.handle.is_none() {
             return;

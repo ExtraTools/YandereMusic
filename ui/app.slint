@@ -1,3 +1,4 @@
+import { News, NewsLayer, Bulletin, NoticeBlock } from "../shared/ui/news.slint";
 // Главное окно: своя рамка, навбар, страницы, нижний плеер и всплывающие слои поверх.
 
 import { Theme } from "theme.slint";
@@ -35,7 +36,7 @@ import { ClassicRadio, ClassicTune } from "classic_radio.slint";
 import { ClassicHome } from "classic_home.slint";
 import { ClassicArtist, ClassicSearch, ClassicItems, ClassicChart, ClassicGrid, ClassicQueue } from "classic_pages.slint";
 
-export { VersionGlyph, ReleaseLine, ReleaseNote, Theme, Icons, App, Classic, Dialogs, T, Page, PickItem, TrackItem, PinItem, CardItem, TopArtistItem, WheelEntry, ChartRow, LyricLine, MenuEntry, InfoLine, PlaylistCardAction, PlaylistCardState }
+export { News, Bulletin, NoticeBlock, VersionGlyph, ReleaseLine, ReleaseNote, Theme, Icons, App, Classic, Dialogs, T, Page, PickItem, TrackItem, PinItem, CardItem, TopArtistItem, WheelEntry, ChartRow, LyricLine, MenuEntry, InfoLine, PlaylistCardAction, PlaylistCardState }
 
 component CaptionButton inherits Rectangle {
     in property <int> kind; // 0 свернуть, 1 развернуть, 2 закрыть, 3 мини-плеер
@@ -90,6 +91,12 @@ component ResizeEdge inherits TouchArea {
 
 export component AppWindow inherits Window {
     title: App.app-name;
+    in property <bool> news-visible: true;
+    in property <bool> news-focused;
+    private property <bool> news-hidden: App.logged-out || App.mini;
+    private property <bool> reading-news: News.open;
+    changed reading-news => { if root.new-vibe { App.vibe-mount(); } }
+    changed news-hidden => { if root.news-hidden { News.open = false; } }
     // Своя рамка по умолчанию. «Системная рамка» — оформление KDE (и другого окружения)
     // или стандартное окно Windows. В мини-плеере рамка всегда своя.
     property <bool> own-frame: !App.system-frame || App.mini;
@@ -726,6 +733,28 @@ export component AppWindow inherits Window {
             font-size: App.classic ? 14px : Theme.font-size-label-m;
             font-weight: App.classic ? 400 : 500;
             color: #ffffffe6;
+        }
+    }
+
+    NewsLayer {
+        y: root.own-frame ? 32px : 0px;
+        height: parent.height - self.y;
+        width: parent.width;
+        desktop: true; dark: Theme.dark; amoled: Theme.amoled; motion: App.motion;
+        active: root.news-visible && root.news-focused && !root.news-hidden;
+        // В классическом режиме после входа открывается «Главное», а Page.wave — «Радио».
+        home: (App.classic ? App.page == Page.trends : App.page == Page.wave)
+            && !App.fullscreen && !App.panel-open && !App.text-focused
+            && !App.account-open && !App.overview-open && !App.vibe-invite-open && !App.shortcuts-open
+            && !App.about-open && !App.menu-open && !App.eq-open && !App.suggest-open
+            && !App.track-card-open && !App.track-about-open && !App.cover-open
+            && !App.wave-settings-open && !App.wave-menu-open && !Dialogs.lyrics-open
+            && !Dialogs.picker-open && Dialogs.prompt == "" && !App.hint-open
+            && (!App.classic || (!Classic.page-open && !Classic.volume-open && !Classic.combo-open));
+        navigate(action) => {
+            App.update-settings-open = false;
+            News.history = action == "history";
+            App.releases-open = true;
         }
     }
 

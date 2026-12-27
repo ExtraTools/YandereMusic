@@ -3,14 +3,16 @@
 </p>
 
 <p align="center">
-  <strong>Яндекс Музыка RS 2.0</strong><br>
+  <strong>Яндекс Музыка RS 2.0.1</strong><br>
   Неофициальный клиент для Android и Windows на Rust и Slint
 </p>
 
 | Платформа | Скачать |
 | --- | --- |
-| Android 8+ · ARM64 | [**APK**](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0-build24/Music-2.0-build24-arm64.apk) · [Патч с 1.9.5](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0-build24/Music-1.9.5-to-2.0-arm64.ympatch) |
-| Windows 10 и 11 · x64 | [**Установщик**](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0-build24/YandereMusic-2.0-Windows-x64-Setup.exe) · [Переносная версия](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0-build24/YandereMusic-2.0-Windows-x64-Portable.zip) |
+| Android 8+ · ARM64 | [**APK**](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0.1-build25/Music-2.0.1-build25-arm64.apk) · [Патч с 2.0](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0.1-build25/Music-2.0-to-2.0.1-arm64.ympatch) |
+| Windows 10 и 11 · x64 | [**Установщик**](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0.1-build25/YandereMusic-2.0.1-Windows-x64-Setup.exe) · [Переносная версия](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0.1-build25/YandereMusic-2.0.1-Windows-x64-Portable.zip) |
+
+**Новое в 2.0.1** · [Новости RS](docs/ANNOUNCEMENTS.md) открываются на главной. Перечитать их можно через колокольчик, отключить автопоказ — в настройках обновлений.
 
 ## Теперь и на ПК
 

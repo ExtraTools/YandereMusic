@@ -386,7 +386,7 @@ pub(super) fn on_key(code: KeyCode, pressed: bool, repeat: bool) -> bool {
     }
     let mut done = capture(code);
     with_ctx(|c| {
-        if done || c.ui().global::<App>().get_text_focused() {
+        if done || c.ui().global::<super::News>().get_open() || c.ui().global::<App>().get_text_focused() {
             return;
         }
         if let Some(a) = action(code, MODS.get(), repeat) {
