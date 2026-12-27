@@ -24,10 +24,16 @@ use symphonia::core::units::{Time, Timestamp};
 /// Сколько битых пакетов подряд пропустить, прежде чем считать трек оборвавшимся (как у rodio).
 const MAX_DECODE_RETRIES: usize = 3;
 
-/// Поток трека для symphonia. Пока формат открывается, перемотки «нет»: с ней демультиплексор
-/// MP4 обходит все атомы до конца файла и ждёт, пока докачается весь трек (FLAC — 30–40 МБ), а
-/// без неё читает заголовок до `mdat` и начинает играть. MP3 и AAC без длины файла открываются
-/// так же, как у rodio. После открытия перемотка нужна для seek.
+// Для готового MP4 таблица фрагментов может находиться после звука.
+// Сетевой поток до окончания загрузки не перематываем в конец при открытии.
+// Исключение — быстрый поиск в MP3 с известной длиной.
+#[derive(Clone, Copy)]
+enum Probe {
+    Complete,
+    Streaming,
+    Mp3,
+}
+
 struct Input<R> {
     inner: R,
     length: Option<u64>,
@@ -92,23 +98,31 @@ pub struct Decoded {
 }
 
 impl Decoded {
-    /// Формат определяется по первым байтам, как у rodio.
+    /// Готовая запись с доступом к концу файла. Для растущего файла нужен open_buffer.
     pub fn open<R: Read + Seek + Send + Sync + 'static>(inner: R) -> Result<Decoded, String> {
         Self::open_stream(inner, false)
     }
 
     pub(crate) fn open_stream<R: Read + Seek + Send + Sync + 'static>(inner: R, expect_flac: bool) -> Result<Decoded, String> {
-        Self::open_sized(inner, expect_flac, None, false)
+        Self::open_sized(inner, expect_flac, None, Probe::Complete)
     }
 
     pub(crate) fn open_buffer(buf: &Arc<super::stream::Buf>, expect_flac: bool, mp3: bool) -> Result<Self, String> {
-        Self::open_sized(buf.reader(), expect_flac, buf.length(), mp3 && !buf.done())
+        let length = buf.length();
+        let probe = if buf.done() {
+            if buf.error().is_none() { Probe::Complete } else { Probe::Streaming }
+        } else if mp3 && length.is_some() {
+            Probe::Mp3
+        } else {
+            Probe::Streaming
+        };
+        Self::open_sized(buf.reader(), expect_flac, length, probe)
     }
 
     fn open_sized<R: Read + Seek + Send + Sync + 'static>(
-        inner: R, expect_flac: bool, length: Option<u64>, fast_mp3: bool,
+        inner: R, expect_flac: bool, length: Option<u64>, probe: Probe,
     ) -> Result<Self, String> {
-        let seekable = Arc::new(AtomicBool::new(fast_mp3 && length.is_some()));
+        let seekable = Arc::new(AtomicBool::new(!matches!(probe, Probe::Streaming)));
         let input = Input { inner, length, seekable: seekable.clone() };
         let mss = MediaSourceStream::new(Box::new(input), Default::default());
         let format = symphonia::default::get_probe()
@@ -128,7 +142,7 @@ impl Decoded {
             .make_audio_decoder(params, &AudioDecoderOptions::default())
             .map_err(|e| format!("кодек: {e}"))?;
         // Для сетевого MP3 Accurate линейно перебирает пакеты с начала файла.
-        let seek_mode = if fast_mp3 && length.is_some() && total.is_some()
+        let seek_mode = if matches!(probe, Probe::Mp3) && length.is_some() && total.is_some()
             && params.codec == CODEC_ID_MP3 {
             SeekMode::Coarse
         } else {
@@ -307,4 +321,48 @@ fn signal_metadata_comes_from_the_first_decoded_packet() {
     let audio = Decoded::open(Cursor::new(&mp3[..])).unwrap();
     let info = audio.signal_info(Some(0));
     assert_eq!((info.codec, info.bits, info.estimated_kbps), ("MP3", None, None));
+}
+
+#[test]
+fn completed_mp4_can_read_index_after_media_without_changing_samples() {
+    use std::io::Cursor;
+    let original = include_bytes!("../../tests/fixtures/flac24.m4a");
+    // У тестового файла один блок звука. Переносим moov за mdat и правим
+    // единственный адрес stco. Сами данные FLAC оставляем без изменений.
+    let mut bytes = original.to_vec();
+    let atom = |name| original.windows(4).position(|w| w == name).unwrap();
+    let moov = atom(b"moov") - 4;
+    let len = u32::from_be_bytes(bytes[moov..moov + 4].try_into().unwrap()) as usize;
+    let stco = atom(b"stco") + 12;
+    let start = u32::from_be_bytes(bytes[stco..stco + 4].try_into().unwrap()) as usize;
+    assert_eq!(start, atom(b"mdat") + 4);
+    bytes[stco..stco + 4].copy_from_slice(&((start - len) as u32).to_be_bytes());
+    bytes[moov..].rotate_left(len);
+    let expected = Decoded::open(Cursor::new(&original[..])).unwrap().map(f32::to_bits).collect::<Vec<_>>();
+    assert!(!expected.is_empty());
+    let file = Decoded::open_stream(Cursor::new(bytes.clone()), true).unwrap();
+    assert!(file.map(f32::to_bits).eq(expected.iter().copied()));
+    let cached = super::stream::Buf::from_bytes(&bytes);
+    let file = Decoded::open_buffer(&cached, true, false).unwrap();
+    assert!(file.map(f32::to_bits).eq(expected));
+}
+
+#[test]
+fn streaming_probe_never_seeks_to_the_end_of_mp4() {
+    use std::io::{Cursor, SeekFrom};
+    struct Growing(Cursor<&'static [u8]>);
+    impl Read for Growing {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> { self.0.read(out) }
+    }
+    impl Seek for Growing {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            assert!(!matches!(pos, SeekFrom::End(_)));
+            self.0.seek(pos)
+        }
+    }
+    let bytes = include_bytes!("../../tests/fixtures/flac24.m4a");
+    let stream = Growing(Cursor::new(&bytes[..]));
+    let audio = Decoded::open_sized(stream, true, Some(bytes.len() as u64), Probe::Streaming).unwrap();
+    let file = Decoded::open(Cursor::new(&bytes[..])).unwrap();
+    assert!(audio.map(f32::to_bits).eq(file.map(f32::to_bits)));
 }

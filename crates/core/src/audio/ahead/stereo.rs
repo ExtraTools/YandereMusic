@@ -1,6 +1,9 @@
-//! Стерео 44,1 → 48 кГц на Android. Ускоряем только построение коэффициентов.
+//! Стерео 44,1 → 48 кГц на Android. Общие коэффициенты для двух каналов.
 //! Те же таблицы, кубические веса и скалярные произведения, что у Rubato 5.1.
 //! Все вычисления и память принадлежат одному потоку декодирования.
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+mod neon;
 
 use super::{INPUT_CHUNK, TAPS};
 use rubato::interpolation::{get_nearest_times_4, interp_cubic_weights};
@@ -33,9 +36,17 @@ pub(super) struct Stereo {
 impl Stereo {
     pub(super) fn new(ratio: f64, params: &SincInterpolationParameters) -> Self {
         let filter = make_interpolator(
-            TAPS, ratio, params.f_cutoff, params.oversampling_factor, params.window,
+            TAPS,
+            ratio,
+            params.f_cutoff,
+            params.oversampling_factor,
+            params.window,
         );
-        let empty = Kernel { taps: [0.0; TAPS + 1], phase: -1, fraction: 0 };
+        let empty = Kernel {
+            taps: [0.0; TAPS + 1],
+            phase: -1,
+            fraction: 0,
+        };
         Self {
             filter,
             kernels: vec![empty; PERIOD].into_boxed_slice(),
@@ -62,7 +73,11 @@ impl Stereo {
         left.copy_within(INPUT_CHUNK.., 0);
         right.copy_within(INPUT_CHUNK.., 0);
         let end = HISTORY + stereo.len();
-        for ((l, r), &[a, b]) in left[HISTORY..end].iter_mut().zip(&mut right[HISTORY..end]).zip(stereo) {
+        for ((l, r), &[a, b]) in left[HISTORY..end]
+            .iter_mut()
+            .zip(&mut right[HISTORY..end])
+            .zip(stereo)
+        {
             *l = a;
             *r = b;
         }
@@ -92,15 +107,28 @@ impl Stereo {
                 let mut nearest = [(0, 0); 4];
                 get_nearest_times_4(self.position, factor as isize, &mut nearest);
                 let weights = interp_cubic_weights(fraction);
-                self.filter.make_combined_sinc(&nearest, &weights, &mut kernel.taps);
+                self.filter
+                    .make_combined_sinc(&nearest, &weights, &mut kernel.taps);
                 kernel.phase = phase;
                 kernel.fraction = fraction.to_bits();
             }
             // Первая из четырёх точек на одну фазу левее центральной.
             let start = (HISTORY as isize + index as isize - isize::from(phase == 0)) as usize;
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            if matches!(self.filter, AnyInterpolator::Neon(_)) {
+                let [l, r] = &self.channels;
+                let left = l[start..=start + TAPS].try_into().unwrap();
+                let right = r[start..=start + TAPS].try_into().unwrap();
+                // NEON включён в целевой архитектуре. Путь применяется только
+                // при выборе того же набора инструкций самой библиотекой.
+                *frame = unsafe { neon::dot_stereo(left, right, &kernel.taps) };
+                continue;
+            }
             for (dst, channel) in frame.iter_mut().zip(&self.channels) {
                 let wave = &channel[start..=start + TAPS];
-                *dst = self.filter.get_sinc_dot_product(wave, 0, &kernel.taps[..TAPS])
+                *dst = self
+                    .filter
+                    .get_sinc_dot_product(wave, 0, &kernel.taps[..TAPS])
                     + kernel.taps[TAPS] * wave[TAPS];
             }
         }

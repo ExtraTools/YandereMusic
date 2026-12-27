@@ -12,6 +12,7 @@ mod now;
 mod original;
 mod pages;
 mod profile;
+mod progress;
 mod settings;
 mod sys;
 mod updates;
@@ -332,7 +333,8 @@ fn run() -> Result<(), slint::PlatformError> {
             ui.global::<Now>().set_signal(state.signal.map_or_else(TrackSignal::default, now::track_signal));
         }
         sync(&ui, player, &state, &wave, &queue);
-        update_position(&ui, state.position, state.duration, state.sleep_timer.as_ref());
+        let clock = progress::Clock::default();
+        update_position(&ui, &clock, state.position, state.duration, state.sleep_timer.as_ref());
         // Ссылка из уведомления может прийти ещё до bind или входа по коду.
         // Забираем её только здесь, когда окно видно и обработчики уже подключены.
         let target = LINK_TARGET.lock().ok().and_then(|mut slot| slot.take());
@@ -360,7 +362,7 @@ fn run() -> Result<(), slint::PlatformError> {
                     return;
                 }
                 let (pos, duration, sleep) = player.progress();
-                update_position(&ui, pos, duration, sleep.as_ref());
+                update_position(&ui, &clock, pos, duration, sleep.as_ref());
             });
         }
     });
@@ -612,10 +614,12 @@ pub(crate) fn track_link(t: &Track) -> String {
 }
 
 /// Изменение позиции не требует копирования трека или следующих 30 записей.
-fn update_position(ui: &App, position: f32, duration: f32, sleep: Option<&SleepTimer>) {
+fn update_position(ui: &App, clock: &progress::Clock, position: f32, duration: f32, sleep: Option<&SleepTimer>) {
     let now = ui.global::<Now>();
     now.set_progress(if duration > 0.0 { (position / duration).clamp(0.0, 1.0) } else { 0.0 });
-    now.set_position_text(now::time(position).into());
+    if clock.position_changed(position) {
+        now.set_position_text(now::time(position).into());
+    }
     now.set_lyric(now::lyric_at(position));
     now.set_timer_on(sleep.is_some());
     now.set_timer_after_track(matches!(sleep, Some(SleepTimer::AfterTrack(_))));
@@ -624,7 +628,9 @@ fn update_position(ui: &App, position: f32, duration: f32, sleep: Option<&SleepT
         Some(SleepTimer::AfterTrack(_)) => (duration - position).max(0.0),
         None => return,
     };
-    now.set_timer_left(timer_text(left.ceil()).into());
+    if clock.countdown_changed(left) {
+        now.set_timer_left(timer_text(left.ceil()).into());
+    }
 }
 
 fn timer_text(sec: f32) -> String {

@@ -3,7 +3,12 @@
 use crate::config::log;
 use rodio::cpal::traits::{DeviceTrait, StreamTrait};
 use rodio::cpal::{self, FromSample, SampleFormat, SizedSample, StreamConfig, SupportedStreamConfig};
+#[cfg(not(target_os = "android"))]
 use rodio::mixer::{mixer, Mixer, MixerSource};
+#[cfg(any(target_os = "android", test))]
+mod mobile;
+#[cfg(target_os = "android")]
+use mobile::{mixer, Mixer, MixerSource};
 use rodio::{ChannelCount, Player as Sink, SampleRate};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -64,6 +69,12 @@ fn hold_peak(sample: f32) -> f32 {
     (PEAK_KNEE + rise).copysign(sample)
 }
 
+#[cfg(target_os = "android")]
+fn fill<T: SizedSample + FromSample<f32>>(data: &mut [T], mixer: &mut MixerSource, _: usize) {
+    mixer.fill(data, |x| T::from_sample(hold_peak(x)));
+}
+
+#[cfg(not(target_os = "android"))]
 /// Заполнить буфер звуковой карты из микшера. Пока отвод слушают, последние `TAP_LEN` кадров
 /// буфера (среднее по каналам, как сводит в моно анализатор) уходят в [`TAP`].
 fn fill<T: SizedSample + FromSample<f32>>(data: &mut [T], mixer: &mut MixerSource, channels: usize) {
@@ -204,7 +215,10 @@ impl Output {
 
     /// Новый Sink на этом выходе.
     pub fn sink(&self) -> Sink {
-        Sink::connect_new(&self.mixer)
+        #[cfg(target_os = "android")]
+        { self.mixer.sink() }
+        #[cfg(not(target_os = "android"))]
+        { Sink::connect_new(&self.mixer) }
     }
 
     pub(crate) fn on_broken(&self, wake: impl Fn() + Send + Sync + 'static) {

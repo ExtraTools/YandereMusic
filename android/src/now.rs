@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
-use yamusic_core::api::{self, Api, Playlist, SyncLine, Track};
+use yamusic_core::api::{self, Api, Playlist, Track};
 use yamusic_core::audio::decode::SignalInfo;
 use yamusic_core::config::log;
 use yamusic_core::player::AudioOrigin;
@@ -48,7 +48,7 @@ struct State {
     images: Images,
     uid: String,
     track: Option<Track>,
-    synced: Vec<SyncLine>,
+    synced: crate::progress::Lyrics,
     artists: Vec<String>,
     liked_artists: HashSet<String>,
     disliked_artists: HashSet<String>,
@@ -127,7 +127,7 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
             images,
             uid: String::new(),
             track: None,
-            synced: Vec::new(),
+            synced: Default::default(),
             artists: Vec::new(),
             liked_artists: HashSet::new(),
             disliked_artists: HashSet::new(),
@@ -238,7 +238,7 @@ pub fn track_changed(track: Option<&Track>) {
         }) { return; }
         s.track = track.cloned();
         if track.is_none() { ART_GENERATION.set(ART_GENERATION.get().wrapping_add(1)); }
-        s.synced.clear();
+        s.synced = Default::default();
         s.artists.clear();
         s.similar.clear();
         let Some(ui) = s.ui.upgrade() else { return };
@@ -281,7 +281,7 @@ pub fn track_changed(track: Option<&Track>) {
                     } else {
                         l.synced.iter().map(|x| x.text.as_str().into()).collect()
                     };
-                    s.synced = l.synced;
+                    s.synced = crate::progress::Lyrics::new(l.synced.into_iter().map(|line| line.from));
                     let now = ui.global::<Now>();
                     now.set_has_lyrics(!lines.is_empty());
                     now.set_lyrics(ModelRc::new(VecModel::from(lines)));
@@ -308,7 +308,7 @@ pub fn track_changed(track: Option<&Track>) {
 
 /// Номер строки, которая поётся на секунде `pos`; -1 — текст без времени.
 pub fn lyric_at(pos: f32) -> i32 {
-    with(|s| s.synced.iter().rposition(|l| l.from <= pos + 0.2).map_or(if s.synced.is_empty() { -1 } else { 0 }, |i| i as i32)).unwrap_or(-1)
+    with(|s| s.synced.line(pos)).unwrap_or(-1)
 }
 
 pub fn api() -> Option<Arc<Api>> {

@@ -110,6 +110,7 @@ pub struct Ahead<S> {
     padding: usize,
     silence_frames: usize,
     refill_chunks: usize,
+    batch: usize,
     staged: VecDeque<(u64, Vec<f32>)>,
 }
 
@@ -131,7 +132,10 @@ impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
         let chunk_size = (CHUNK / width).max(1) * width;
         let capacity = (output_rate as usize * width * AHEAD.as_millis() as usize / 1000 / chunk_size).max(2);
         let refill_chunks = if realtime { (capacity / 4).clamp(2, 16) } else { 0 };
-        let (tx, rx) = sync_channel(capacity);
+        // Освобождаем декодеру несколько мест за раз. Места в локальном
+        // запасе вычитаем из очереди, чтобы не увеличивать задержку эквалайзера.
+        let batch = if realtime { (capacity / 4).clamp(1, 4) } else { 1 };
+        let (tx, rx) = sync_channel(capacity - (batch - 1));
         let (recycle, free) = sync_channel::<Vec<f32>>(capacity + refill_chunks + 2);
         // Пересчитываем частоту до очереди, чтобы микшер не сбрасывал фазу на каждой границе.
         let resampler = Arc::new(Mutex::new(Resampler::new(inner, output_rate)));
@@ -175,7 +179,7 @@ impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
         Ahead {
             resampler, shared, rx, recycle, worker, chunk: Vec::new(), at: 0, ended: false, channels,
             rate: output_rate, total, realtime, generation: 0, start_us: 0, frames: 0,
-            padding: 0, silence_frames: 0, refill_chunks, staged: VecDeque::with_capacity(refill_chunks),
+            padding: 0, silence_frames: 0, refill_chunks, batch, staged: VecDeque::with_capacity(refill_chunks),
         }
     }
 }
@@ -188,25 +192,40 @@ impl<S> Ahead<S> {
     /// После длительного обрыва не выдаём одиночные порции по 10 мс вперемешку с тишиной.
     /// При 48 кГц стерео собираем примерно 53 мс. Перемотка и короткий хвост не ждут запаса.
     fn ready_chunk(&mut self) -> Result<(u64, Vec<f32>), TryRecvError> {
-        if self.shared.buffering.load(Ordering::Relaxed) {
-            let generation = self.shared.gen.load(Ordering::Acquire);
-            if self.generation == generation {
-                while self.staged.len() < self.refill_chunks {
-                    let (gen, chunk) = self.rx.try_recv()?;
-                    if gen != generation {
-                        if gen == self.shared.gen.load(Ordering::Acquire) {
-                            while let Some((_, stale)) = self.staged.pop_front() {
-                                let _ = self.recycle.try_send(stale);
-                            }
-                            return Ok((gen, chunk));
-                        }
-                        let _ = self.recycle.try_send(chunk);
-                        continue;
-                    }
-                    let end = chunk.is_empty();
-                    self.staged.push_back((gen, chunk));
+        if !self.shared.buffering.load(Ordering::Relaxed) {
+            if let Some(next) = self.staged.pop_front() {
+                return Ok(next);
+            }
+            // Берём только уже готовые порции. Первый звук не ждёт набора
+            // группы, а время и номер перемотки сверяются на каждой порции.
+            let first = self.rx.try_recv()?;
+            if !first.1.is_empty() {
+                for _ in 1..self.batch {
+                    let Ok(next) = self.rx.try_recv() else { break };
+                    let end = next.1.is_empty();
+                    self.staged.push_back(next);
                     if end { break; }
                 }
+            }
+            return Ok(first);
+        }
+        let generation = self.shared.gen.load(Ordering::Acquire);
+        if self.generation == generation {
+            while self.staged.len() < self.refill_chunks {
+                let (gen, chunk) = self.rx.try_recv()?;
+                if gen != generation {
+                    if gen == self.shared.gen.load(Ordering::Acquire) {
+                        while let Some((_, stale)) = self.staged.pop_front() {
+                            let _ = self.recycle.try_send(stale);
+                        }
+                        return Ok((gen, chunk));
+                    }
+                    let _ = self.recycle.try_send(chunk);
+                    continue;
+                }
+                let end = chunk.is_empty();
+                self.staged.push_back((gen, chunk));
+                if end { break; }
             }
         }
         self.staged.pop_front().map_or_else(|| self.rx.try_recv(), Ok)
@@ -626,6 +645,33 @@ mod tests {
         assert_eq!(clock.position(), Duration::from_micros(3_010_666));
         assert_eq!(clock.rendered().seconds(), 512.0 / 48_000.0);
         assert!(!clock.failed());
+    }
+
+    #[test]
+    fn batching_never_holds_the_first_sample_or_plays_stale_frames() {
+        let src = rodio::buffer::SamplesBuffer::new(
+            rodio::ChannelCount::new(2).unwrap(), rodio::SampleRate::new(48_000).unwrap(), vec![0.0; 8],
+        );
+        let (mut output, clock) = Ahead::playback(src, 48_000, read_samples);
+        let (tx, rx) = sync_channel(16);
+        output.rx = rx;
+        tx.send((0, vec![0.125; CHUNK])).unwrap();
+        assert!(output.by_ref().take(CHUNK).all(|x| x == 0.125));
+        assert!(output.staged.is_empty());
+
+        for _ in 0..6 {
+            tx.send((0, vec![0.25; CHUNK])).unwrap();
+        }
+        assert_eq!(output.next(), Some(0.25));
+        assert_eq!(output.staged.len(), 3);
+        assert_eq!(clock.rendered().seconds(), 512.0 / 48_000.0);
+        clock.seek(Duration::from_secs(2));
+        tx.send((1, vec![0.75, -0.75])).unwrap();
+        tx.send((1, Vec::new())).unwrap();
+        assert_eq!(output.by_ref().take(CHUNK - 1).filter(|x| *x == 0.25).count(), CHUNK - 1);
+        assert_eq!(output.by_ref().take(6).collect::<Vec<_>>(), vec![0.75, -0.75]);
+        assert_eq!(clock.rendered().seconds(), 1025.0 / 48_000.0);
+        assert_eq!(clock.position(), Duration::from_micros(2_000_020));
     }
 
     #[test]
