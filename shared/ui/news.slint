@@ -126,7 +126,7 @@ export component NewsRow inherits Rectangle {
     }
 }
 
-// Короткая заставка со светом от волны и пластинкой. После появления
+// Короткая заставка с переливом волны. После появления
 // обложки ничего не анимируется до следующего действия пользователя.
 component CoverArt inherits Rectangle {
     in property <string> kind;
@@ -144,35 +144,6 @@ component CoverArt inherits Rectangle {
         image-fit: fill;
     }
     Rectangle { background: @linear-gradient(90deg, #18050f99, #10091300 62%); }
-    disc := Rectangle {
-        width: parent.height * 1.48; height: self.width;
-        x: parent.width * 0.726 - self.width / 2 + 28px * (1 - root.progress);
-        y: parent.height * 0.64 - self.height / 2;
-        border-radius: self.width * 0.5;
-        border-width: 1px; border-color: #ffdab877;
-        background: @linear-gradient(126deg, #71172b, #130d1c 18%, #37333d 26%, #100c14 33%,
-            #08080d 46%, #232332 52%, #100a13 58%, #260e18 72%, #d94858);
-        for i in 16: Rectangle {
-            width: parent.width * (0.97 - i * 0.036); height: self.width;
-            border-radius: self.width * 0.5;
-            border-width: 0.8px;
-            border-color: mod(i, 4) == 0 ? #ffdbc037 : #fff6ea15;
-        }
-        Rectangle {
-            width: parent.width * 0.388; height: self.width;
-            border-radius: self.width / 2;
-            background: root.accent;
-            Rectangle {
-                width: parent.width * 0.88; height: self.width;
-                border-radius: self.width / 2;
-                border-color: #24100345; border-width: 1px;
-            }
-            Rectangle {
-                width: parent.width * 0.135; height: self.width;
-                border-radius: self.width / 2; background: #13090f;
-            }
-        }
-    }
     Rectangle { background: @linear-gradient(180deg, #00000035 0%, #00000000 43%, root.paper.transparentize(1) 65%, root.paper); }
     HorizontalLayout {
         x: root.inset; y: parent.height * 0.47 - self.height / 2;

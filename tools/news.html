@@ -69,10 +69,8 @@ details p{line-height:1.6}
 .light .card{--paper:#fff;--ink:#121217;--copy:#37373f;--link:#795000}
 .art{height:124px;position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse 66% 64% at 2% 55%,#a65606,#5e1c0c 46%,transparent 85%),radial-gradient(ellipse 54% 123% at 99% 38%,#e82f8f 3%,#83224a 28%,transparent 72%),#190c15}
 .art:after{content:"";position:absolute;inset:0;background:linear-gradient(transparent 62%,var(--paper));pointer-events:none}
-.art>.wave{position:absolute;width:118%;height:96%;top:24%;left:-6%;stroke:#ffd6477a;filter:blur(2px);stroke-width:3px}
+.art>.wave{position:absolute;width:118%;height:96%;top:2%;left:-6%;fill:none;stroke:#ffdd70a8;filter:drop-shadow(0 0 6px #ff602d);stroke-width:2px}
 .wide .art{height:148px}
-.disc{position:absolute;left:72.6%;top:64%;height:148%;aspect-ratio:1;border-radius:50%;transform:translate(-50%,-50%);border:1px solid #ffd1c560;display:grid;place-items:center;background:repeating-radial-gradient(circle,#fff1 0 1px,transparent 1px 3.4px),linear-gradient(126deg,#72172b,#140d1c 18%,#413b44 26%,#100c14 33%,#08080d 46%,#232332 52%,#100a13 58%,#260e18 72%,#d94858)}
-.disc:before{content:"";width:39%;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle,#110a15 9%,var(--tone) 10% 60%,#0003 61% 62%,var(--tone) 63%),var(--tone)}
 .art .brand{position:absolute;top:45%;left:6%;transform:translateY(-50%);font-size:16px;font-weight:780;letter-spacing:-.5px;gap:7px;color:white}
 .art .brand svg{color:var(--tone);width:24px;height:24px}
 #close{position:absolute;right:11px;top:11px;background:#10071791;color:white;width:36px;min-height:36px}
@@ -256,8 +254,7 @@ footer{padding-top:15px;flex-wrap:wrap}
   <div class="stage" id="stage">
     <article class="card" id="card">
       <div class="art">
-        <svg class="wave" viewBox="0 0 450 140" preserveAspectRatio="none"><path d="M0 50Q82 65 144 99T262 85T452 24"/></svg>
-        <div class="disc"></div>
+        <svg class="wave" viewBox="0 0 450 140" preserveAspectRatio="none"><path d="M0 76 C104 106 174 158 265 76 S369 8 452 48"/><path stroke="#ff9ace88" d="M0 98 C132 64 194 155 288 88 S394 18 452 38"/></svg>
         <div class="brand"><svg><use href="#bars"/></svg><span id="badge"></span></div>
         <button class="icon" id="close" aria-label="Закрыть окно"><svg><use href="#cross"/></svg></button>
       </div>
@@ -290,8 +287,7 @@ const lengthOf = s => Array.from(s).length;
 const allowed = (ok, message) => { if (!ok) throw new Error(message); };
 const uid = () => 'rs-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e4);
 const initial = () => ({ id:uid(), title:'', kind:'news', enabled:true, platform:'all', html:'', action:'' });
-let items = [{...initial(), title:'Теперь и на ПК', action:'history',
-  html:'<p>Слушай <b>Мою волну</b> на Windows. Лайки и плейлисты уже в коллекции.</p>\n<blockquote>Войди с тем же Яндекс ID, что и на телефоне.</blockquote>'}];
+let items = [{...initial(), title:'Яндекс Музыка RS теперь и на ПК', html:"<p>Включай <b>Мою волну</b> за компьютером. Войди с тем же Яндекс ID, что и на телефоне, и в коллекции появятся твои лайки и плейлисты.</p>\n<blockquote>Для Windows 10 и 11 есть две версии. Установщик работает без прав администратора, а переносную версию достаточно распаковать из ZIP.</blockquote>\n<p>Скачать можно на GitHub в разделе <b>Releases</b> проекта <b>ExtraTools/YandereMusic</b>.</p>"}];
 let current = 0, timeout, dirty = false;
 function toast(message) {
   clearTimeout(timeout);
