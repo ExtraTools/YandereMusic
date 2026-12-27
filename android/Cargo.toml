@@ -45,6 +45,29 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
+# Для постоянно работающего аудиотракта важна скорость обработки.
+# Остальной код, включая интерфейс, по-прежнему оптимизируется по размеру.
+[profile.release.package.yamusic-core]
+opt-level = 3
+
+[profile.release.package.rodio]
+opt-level = 3
+
+[profile.release.package.rubato]
+opt-level = 3
+
+[profile.release.package.symphonia-core]
+opt-level = 3
+
+[profile.release.package.symphonia-bundle-flac]
+opt-level = 3
+
+[profile.release.package.symphonia-bundle-mp3]
+opt-level = 3
+
+[profile.release.package.symphonia-codec-aac]
+opt-level = 3
+
 # Для проверок в эмуляторе: без LTO сборка в разы быстрее.
 [profile.fast]
 inherits = "release"
