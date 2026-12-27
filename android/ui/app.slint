@@ -321,6 +321,16 @@ export component App inherits EdgeSwipeGuard {
     // Оставляем место для ползунков эквалайзера и выбора файла под статусом обновления.
     property <length> min-body: Prof.screen == 5 ? 254px : Prof.screen == 4 ? (root.width - root.rail-width >= 488px ? 214px : 342px) : 80px;
     property <bool> show-mini: Now.has-track && root.page-space >= (root.rail ? 0px : 64px) + 84px + root.min-body;
+    private property <length> mini-width: min(root.width - root.rail-width - 24px, 680px);
+    private property <length> track-column: root.wide-wave
+        ? min(600px, (root.width - root.rail-width) * 0.52) : min(560px, root.width - root.rail-width);
+    private property <length> track-edge: clamp((root.track-column - 284px) / 3.4, 10px, 32px);
+    // В плеере перемотка идёт с полной точностью. На неподвижном фоне
+    // нет смысла рисовать заново весь экран, пока край полосы в том же пикселе.
+    out property <length> progress-bar-width: player.open || !Now.has-track ? 0px
+        : root.on-page ? max(0px, root.mini-width - 36px)
+        : !root.started || root.wave-moving ? 0px
+        : max(0px, root.track-column - 2 * (root.track-edge + 62px));
     property <length> page-bottom: root.nav-height + (root.show-mini ? 84px : 16px);
     in property <bool> login-retry;
     in property <string> login-code;
@@ -403,8 +413,8 @@ export component App inherits EdgeSwipeGuard {
         }
         Rectangle {
             x: root.wide-wave ? 0px : (wave.width - self.width) / 2;
-            width: root.wide-wave ? min(600px, wave.width * 0.52) : min(560px, wave.width);
-            property <length> edge: wave.current ? clamp((self.width - 284px) / 3.4, 10px, 32px) : clamp(self.width * 0.076, 12px, 32px);
+            width: root.track-column;
+            property <length> edge: wave.current ? root.track-edge : clamp(self.width * 0.076, 12px, 32px);
             property <length> title-limit: max(100px, self.width - (News.items.length > 0 && !root.wide-wave ? 200px : 116px));
             height: wave.height;
             // На невысоком экране заголовок оказывается у светлого центра.
@@ -994,7 +1004,7 @@ export component App inherits EdgeSwipeGuard {
     if root.logged-in && root.on-page && root.show-mini && !Pages.viewer-open: MiniPlayer {
         x: root.rail-width + (root.width - root.rail-width - self.width) / 2;
         y: root.height - root.nav-height - self.height - 6px;
-        width: min(root.width - root.rail-width - 24px, 680px);
+        width: root.mini-width;
         open => { player.open = true; }
     }
 

@@ -685,6 +685,7 @@ fn check_controls(ui: &App, w: u32, h: u32) {
                 now.set_pill("А".into());
             }
             1 => {
+                assert!(ui.get_progress_bar_width() > 0., "ширина статичной полосы");
                 tap(x / 2. + 14., 52.);
                 assert_eq!(signal.replace(""), "волна");
                 tap(x - 47., row);
@@ -692,6 +693,7 @@ fn check_controls(ui: &App, w: u32, h: u32) {
                 tap(x / 2., row);
             }
             2 => {
+                assert_eq!(ui.get_progress_bar_width(), 0., "точная позиция в плеере");
                 tap(x - 24., 48.);
                 assert!(ui.get_queue_visible(), "кнопка очереди");
                 now.set_queue(ModelRc::new(VecModel::from(vec![Row::default(); 30])));

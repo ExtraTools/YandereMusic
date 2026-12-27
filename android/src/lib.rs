@@ -621,7 +621,10 @@ pub(crate) fn track_link(t: &Track) -> String {
 /// Изменение позиции не требует копирования трека или следующих 30 записей.
 fn update_position(ui: &App, clock: &progress::Clock, position: f32, duration: f32, sleep: Option<&SleepTimer>) {
     let now = ui.global::<Now>();
-    now.set_progress(if duration > 0.0 { (position / duration).clamp(0.0, 1.0) } else { 0.0 });
+    let fraction = if duration > 0.0 { (position / duration).clamp(0.0, 1.0) } else { 0.0 };
+    if clock.bar_changed(fraction, ui.get_progress_bar_width() * ui.window().scale_factor()) {
+        now.set_progress(fraction);
+    }
     if clock.position_changed(position) {
         now.set_position_text(now::time(position).into());
     }

@@ -5,11 +5,25 @@ use std::cell::Cell;
 
 #[derive(Default)]
 pub(crate) struct Clock {
+    bar: Cell<Option<(f32, f32)>>,
     position: Cell<Option<u64>>,
     countdown: Cell<Option<u64>>,
 }
 
 impl Clock {
+    /// Запоминаем только последнее выведенное значение. После открытия плеера,
+    /// изменения размера и полного обновления состояния снова передаём точную долю.
+    pub fn bar_changed(&self, fraction: f32, pixels: f32) -> bool {
+        if let Some((old, width)) = self.bar.get() {
+            if pixels >= 1.0 && width == pixels && fraction > 0.0 && fraction < 1.0
+                && (old * width).round() == (fraction * pixels).round() {
+                return false;
+            }
+        }
+        self.bar.set(Some((fraction, pixels)));
+        true
+    }
+
     pub fn position_changed(&self, seconds: f32) -> bool {
         let value = Some(seconds.max(0.0) as u64);
         self.position.replace(value) != value
@@ -54,6 +68,40 @@ impl Lyrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_skips_only_the_same_pixel_and_keeps_seek_precision() {
+        let clock = Clock::default();
+        assert!(clock.bar_changed(0.5, 400.0));
+        assert!(!clock.bar_changed(0.501, 400.0));
+        assert!(clock.bar_changed(0.502, 400.0));
+        assert!(clock.bar_changed(0.5, 400.0));
+        assert!(clock.bar_changed(0.5, 800.0));
+        assert!(clock.bar_changed(0.50001, 0.0));
+        assert!(clock.bar_changed(0.50002, 0.0));
+        assert!(clock.bar_changed(0.99999, 800.0));
+        assert!(clock.bar_changed(1.0, 800.0));
+        assert!(clock.bar_changed(0.00001, 800.0));
+        assert!(clock.bar_changed(0.0, 800.0));
+    }
+
+    #[test]
+    fn passive_bar_tracks_each_physical_pixel() {
+        for width in [275.5_f32, 383.0, 555.5, 1184.0, 1792.0] {
+            let clock = Clock::default();
+            let mut shown = -1.0_f32;
+            let mut updates = 0;
+            for step in (0..=1200).chain((0..1200).rev()) {
+                let fraction = step as f32 / 1200.0;
+                if clock.bar_changed(fraction, width) {
+                    shown = fraction;
+                    updates += 1;
+                }
+                assert_eq!((fraction * width).round(), (shown * width).round());
+            }
+            if width == 383.0 { assert!(updates <= 772); }
+        }
+    }
 
     #[test]
     fn only_reformat_when_visible_seconds_change() {
