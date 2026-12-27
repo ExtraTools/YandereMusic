@@ -22,6 +22,7 @@ f0ce14f8f41afea2efc06c70cd538ed262dad77a06e69b98a7483abcacebe216  apk/Music-1.9.
 216bb27ad127a4d9c282e2576676175aae8ddcb03f154948d9e56c51502eaad8  apk/Music-2.0-build24-arm64.apk
 1f2ac01f7226d1b17a80c3b3d2571438301914ee99a88daf1e105c06b761f7cc  apk/Music-2.0.1-build25-arm64.apk
 3d7173f290df680cc7df49248c5eb3acbf3250f11c4e724bd0465f73710bfdf0  apk/Music-2.0.2-build26-arm64.apk
+a129be0e4cbee3398f5700d23b3174c20d0184a32e9d9d73cd5e7e679e6d916a  apk/Music-2.1-build27-arm64.apk
 1df94c215a4936677241669cf0e845b7749d994b46f3b7c120489ae917c2ba45  apk/YandexMusic-1.0-build1-arm64.apk
 61cb2ff2606a1392555948045488cfd904d94e0de9a9ad92a45beb35d4dc2366  patches/Music-1.3-to-1.4-arm64.ympatch
 723d6405cc48f00950d066f12524212098cfad3a4d37c1b554302d4303016b25  patches/Music-1.4-to-1.5-arm64.ympatch
@@ -43,6 +44,7 @@ da26cc75fdb8449c6a44d819eafa4568ad68679154f0a307e04a125bead4ebd0  patches/Music-
 4d32060d29b088221cd52ba837533174a9d912fd783b861004d23d7c81596913  patches/Music-1.9.5-to-2.0-arm64.ympatch
 a9ceccd248293c1a3258d31192dbf47f5e8180e86d66135472d5a0d1922b1a8a  patches/Music-2.0-to-2.0.1-arm64.ympatch
 f1b82cc78368f78baecf325281d93bf2983fcef44fe92d10015ce00fb8a3e3c0  patches/Music-2.0.1-to-2.0.2-arm64.ympatch
+4d9dc1d2a3e7c428f01d011d7eb2a9256db61e376ca3435d455fbe6db59a6a1b  patches/Music-2.0.2-to-2.1-arm64.ympatch
 d3ba75fe47c19ef5798828c12eb039f50f7674b2294195d8d6659ade0bf2367e  sources/YandereMusic-1.3-build4-source.zip
 9e2a8b3de8d35d1b43f3649b454f8a533e27b71b666ee3a2a8cdec2cc61af371  sources/YandereMusic-1.4-build5-source.zip
 b99433d8d79e72cbc8f9fd6930b7f437c27dad5b1cf777d051d29a8c97c30d65  sources/YandereMusic-1.5-build6-source.zip
@@ -65,6 +67,7 @@ a698299a25ebe0942e07f6b64322048dbb21b3900863f85b64c9ac126e695419  sources/Yander
 6b09b4eafa1fa5bb846692000f5d95bb5713662d63a78d06614e9df4444801fc  sources/YandereMusic-2.0-build24-source.zip
 e6e3423b6523cd6ca92bd13b0d85c0a0f208a17b5b714071b30463f75360ab83  sources/YandereMusic-2.0.1-build25-source.zip
 0732c7a1ed6c75ba4d259b7e05774a80f25355ea5ef1f1cc1f80acf0215646fd  sources/YandereMusic-2.0.2-build26-source.zip
+6d8be741e3556554cd02f76dfcc73f7f1cdef266bb0334fbdf3c40f9f8ad4ef7  sources/YandereMusic-2.1-build27-source.zip
 9998dd22e0939205abb321eef8c9bccea5b26766e9dead8edeb3f38e74729c60  tools/Music-1.3-to-1.4.jar
 e172ca57f82569278417b5634797803bea3e1bea1fae4d041709f92b661b8a75  tools/Music-1.4-to-1.5.jar
 476c0fa8870f1713c99ae86cbe8eb7714b3d0e1a0cc1821f76ec94382f432fdc  tools/Music-1.5-to-1.6.jar
@@ -85,6 +88,7 @@ ba06bcf1078633877215cfd73ee4d9c87a8421911d98996c282aa24d626419bf  tools/Music-1.
 4edb775e0d7dd9eaf6be1f3e88b94bf0810f826bb07f5bb4d4e1189e41c623d8  tools/Music-1.9.5-to-2.0.jar
 a19c6b6a8b952548a64942a51ca88e187aa933b7757a8201685a0dd85feefc65  tools/Music-2.0-to-2.0.1.jar
 e07e813757dc5aa87dc6f4b13a71260131b6286d7699a9e59e8278393b3931a5  tools/Music-2.0.1-to-2.0.2.jar
+c80303bace0c202bf59e0f27f78e2857afd4ce6f73bc5fe2a45bdb788cee38a9  tools/Music-2.0.2-to-2.1.jar
 3424d0eb89443ac45101cfa860dee734a287a535bd40e4914d034791a3f0789d  windows/2.0.1/YandereMusic-2.0.1-Windows-x64-Portable.zip
 0ece8bc2868a4cab54f78fabc54710c1b798459cdc072e51255258cbb3d80959  windows/2.0.1/YandereMusic-2.0.1-Windows-x64-Setup.exe
 03ff829cc733076e82d4bfc9ceb1334c78eddc0818c8f908d4999dcaa85f4d5a  windows/2.0.1/yamusic-rs.exe
@@ -94,3 +98,6 @@ a45d3f979c4e0a49e9ddbe0dcbf465901bf15fa23269d9d15d2f919eaa91f205  windows/2.0.2/
 2aa997bb752fabee91d8ca11e1cf05b997096585ddb59ef2e187f4aa17acdc38  windows/2.0/YandereMusic-2.0-Windows-x64-Portable.zip
 544a5a333ae522619dd423c8ba2444139668c630947dc7a48c18b88af41d4fc8  windows/2.0/YandereMusic-2.0-Windows-x64-Setup.exe
 4fd2234a480fd17d202237aea16f591421d1dcdc52c1bb3711dfd5d77347cf9b  windows/2.0/yamusic-rs.exe
+82091d5507304621289b5631b8967508b55a7e246d7c64cf58289f62450cff4e  windows/2.1/YandereMusic-2.1-Windows-x64-Portable.zip
+ad7fe3bbe984534026a51d5f30c03caaec40264df53cbe3eb7ff6bff53a66c3d  windows/2.1/YandereMusic-2.1-Windows-x64-Setup.exe
+ed207cb0b94e9f7d4cab034d3783bdcf3e6369260e4f6a6bcce01493115ab53f  windows/2.1/yamusic-rs.exe
