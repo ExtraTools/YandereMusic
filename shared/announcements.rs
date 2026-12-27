@@ -55,7 +55,28 @@ fn format_notice(n: &Notice) -> Bulletin {
     } else {
         Vec::new()
     };
+    let poster = n.poster.as_ref().and_then(|p| p.pixels()).map(|img| {
+        slint::Image::from_rgb8(
+            slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(
+                img.as_raw(),
+                img.width(),
+                img.height(),
+            ),
+        )
+    });
+    let poster_description = if poster.is_some() {
+        blocks
+            .iter()
+            .map(|b| b.plain.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into()
+    } else {
+        Default::default()
+    };
     Bulletin {
+        poster: poster.unwrap_or_default(),
+        poster_description,
         id: n.id.as_str().into(),
         title: n.title.as_str().into(),
         kind: n.kind.as_str().into(),
@@ -138,7 +159,13 @@ fn refresh(ui: &Window, manual: bool) {
     if std::thread::Builder::new()
         .name("announcements".into())
         .spawn(move || {
-            let store = STORE.get_or_init(|| Mutex::new(announcements::load()));
+            let store = STORE.get_or_init(|| {
+                let state = announcements::load();
+                if let Some(cache) = &state.cache {
+                    cache.prepare_posters(audience());
+                }
+                Mutex::new(state)
+            });
             let mut state = store.lock().unwrap();
             let time = now();
             if state.wait(time, manual) == 0 {
@@ -146,6 +173,7 @@ fn refresh(ui: &Window, manual: bool) {
                 let cached = state.cache.clone();
                 drop(state);
                 if let Some(cache) = announcements::fetch(cached) {
+                    cache.prepare_posters(audience());
                     store.lock().unwrap().cache = Some(cache);
                 }
             } else {
@@ -189,10 +217,12 @@ fn remember(ui: &Window, hidden: Option<&str>) {
         .spawn(move || announcements::save_ids(store, dismissed));
 }
 
-pub(super) fn bind(ui: &Window, enabled: bool) {
+pub(super) fn bind(ui: &Window, enabled: bool, open_url: fn(&str)) {
     SHOWN.set(Vec::new());
     let news = ui.global::<News>();
     news.set_enabled(enabled);
+    // В ленте разрешено только имя действия. Адрес задаётся при сборке.
+    news.on_windows(move || open_url("https://github.com/ExtraTools/YandereMusic/releases"));
     let weak = ui.as_weak();
     news.on_refresh(move |manual| {
         if let Some(ui) = weak.upgrade() {

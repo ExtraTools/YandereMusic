@@ -12,6 +12,8 @@ export struct Bulletin {
     kind: string,
     action: string,
     blocks: [NoticeBlock],
+    poster: image,
+    poster-description: string,
 }
 
 export global News {
@@ -27,6 +29,7 @@ export global News {
     callback refresh(bool);
     callback presented();
     callback dismiss(string);
+    callback windows();
     public function reveal(archive: bool) {
         if self.items.length > 0 {
             self.from-updates = archive;
@@ -221,11 +224,18 @@ component BulletinDialog inherits Rectangle {
     callback navigate(string);
     private property <Bulletin> item: News.items[News.index];
     private property <bool> many: News.items.length > 1;
+    private property <bool> has-poster: root.item.poster.width > 0;
+    private property <bool> dark-card: root.dark || root.has-poster;
     private property <length> room: max(150px, root.height - root.safe-top - root.safe-bottom - 24px);
-    private property <length> pad: root.desktop ? 28px : frame.width < 345px ? 18px : 22px;
+    private property <length> pad: root.has-poster ? frame.width * 22 / 360
+        : root.desktop ? 28px : frame.width < 345px ? 18px : 22px;
     private property <bool> short: root.room < 380px;
-    private property <color> paper: root.amoled ? #08080b : root.dark ? #18181e : #fff;
-    private property <color> ink: root.dark ? #fff : #141419;
+    private property <color> paper: root.has-poster ? #100915 : root.amoled ? #08080b : root.dark ? #18181e : #fff;
+    private property <color> ink: root.dark-card ? #fff : #141419;
+    // У макета 360 × 396 кнопки не входят в изображение. Если высоты мало,
+    // прокручивается только содержание, действие и крестик остаются доступны.
+    private property <length> body-height: root.has-poster ? frame.width * 396 / 360 : page.preferred-height;
+    private property <length> hide-height: News.from-updates ? 44px : 0px;
     private property <float> entry;
     animate entry { duration: root.motion ? 320ms : 0ms; easing: ease-out; }
     init => {
@@ -251,6 +261,7 @@ component BulletinDialog inherits Rectangle {
     function follow(action: string) {
         News.open = false;
         if action == "updates" || action == "history" { root.navigate(action); }
+        else if action == "windows" { News.windows(); }
     }
     TouchArea {
         clicked => { News.open = false; }
@@ -258,8 +269,9 @@ component BulletinDialog inherits Rectangle {
         Rectangle { background: #000000a8; opacity: root.entry; }
     }
     frame := Rectangle {
-        width: min(root.desktop ? 468px : 418px, root.width - (root.width < 364px ? 24px : 32px));
-        height: min(root.room, art.height + page.preferred-height + footer.height);
+        private property <length> available: min(root.desktop ? 468px : 418px, root.width - (root.width < 364px ? 24px : 32px));
+        width: root.has-poster ? min(self.available, max(300px, (root.room - root.hide-height - 80px) * 360 / 396)) : self.available;
+        height: min(root.room, art.height + root.body-height + root.hide-height + footer.height);
         x: (parent.width - self.width) / 2;
         y: root.safe-top + (root.height - root.safe-top - root.safe-bottom - self.height) / 2 + (1 - root.entry) * 28px;
         opacity: root.entry;
@@ -271,19 +283,10 @@ component BulletinDialog inherits Rectangle {
         art := CoverArt {
             x: 0px; y: 0px;
             width: parent.width;
-            height: root.short ? 58px : min(root.room * 0.235, root.desktop ? 148px : 124px, self.width * 0.36);
+            visible: !root.has-poster;
+            height: root.has-poster ? 0px : root.short ? 58px : min(root.room * 0.235, root.desktop ? 148px : 124px, self.width * 0.36);
             kind: root.item.kind; inset: root.pad;
             paper: root.paper; progress: root.entry;
-        }
-        // Поворот подборки не перехватывает вертикальный жест в тексте.
-        if root.many && !root.desktop: SwipeGestureHandler {
-            x: 0px; y: 0px;
-            width: parent.width; height: art.height;
-            handle-swipe-left: true; handle-swipe-right: true;
-            swiped => {
-                if self.current-position.x < self.pressed-position.x - 42px { News.step(1); }
-                else if self.current-position.x > self.pressed-position.x + 42px { News.step(-1); }
-            }
         }
         scroll := Flickable {
             x: 0px; y: art.height;
@@ -291,9 +294,18 @@ component BulletinDialog inherits Rectangle {
             width: parent.width;
             mouse-drag-pan-enabled: !root.desktop;
             content-width: self.width;
-            content-height: max(self.height, page.preferred-height);
+            content-height: max(self.height, root.body-height + root.hide-height);
             changed content-height => { self.content-y = clamp(self.content-y, self.height - self.content-height, 0px); }
+            if root.has-poster: Image {
+                x: 0px; y: 0px;
+                width: scroll.width; height: root.body-height;
+                source: root.item.poster;
+                image-fit: fill;
+                accessible-role: text;
+                accessible-label: root.item.poster-description;
+            }
             page := VerticalLayout {
+                visible: !root.has-poster;
                 y: 0px;
                 width: scroll.width;
                 height: self.preferred-height;
@@ -315,19 +327,30 @@ component BulletinDialog inherits Rectangle {
                     dark: root.dark;
                     navigate(action) => { root.follow(action); }
                 }
-                if News.from-updates: Rectangle {
-                    height: 44px;
-                    accessible-role: button;
-                    accessible-label: "Скрыть эту новость";
-                    accessible-action-default => { News.dismiss(root.item.id); }
-                    Text {
-                        text: "Скрыть эту новость";
-                        color: root.dark ? #b7b7c1 : #585860;
-                        font-size: 15px; font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                    TouchArea { mouse-cursor: pointer; clicked => { News.dismiss(root.item.id); } }
+            }
+            if News.from-updates: Rectangle {
+                x: root.pad; y: root.body-height;
+                width: scroll.width - 2 * root.pad; height: root.hide-height;
+                accessible-role: button;
+                accessible-label: "Скрыть эту новость";
+                accessible-action-default => { News.dismiss(root.item.id); }
+                Text {
+                    text: "Скрыть эту новость";
+                    color: root.dark-card ? #b7b7c1 : #585860;
+                    font-size: 15px; font-weight: 600;
+                    horizontal-alignment: center; vertical-alignment: center;
                 }
+                TouchArea { mouse-cursor: pointer; clicked => { News.dismiss(root.item.id); } }
+            }
+        }
+        // Если карточка не поместилась, отдаём вертикальный жест прокрутке.
+        if root.many && !root.desktop && (!root.has-poster || scroll.content-height <= scroll.height): SwipeGestureHandler {
+            x: 0px; y: 0px;
+            width: parent.width; height: root.has-poster ? min(scroll.height, root.body-height) : art.height;
+            handle-swipe-left: true; handle-swipe-right: true;
+            swiped => {
+                if self.current-position.x < self.pressed-position.x - 42px { News.step(1); }
+                else if self.current-position.x > self.pressed-position.x + 42px { News.step(-1); }
             }
         }
         if scroll.content-height > scroll.height + 1px: Rectangle {
@@ -335,7 +358,7 @@ component BulletinDialog inherits Rectangle {
             y: scroll.y + 2px - (scroll.height - self.height - 4px) * scroll.content-y / (scroll.content-height - scroll.height);
             width: 3px; border-radius: 2px;
             height: max(10px, (scroll.height - 4px) * scroll.height / scroll.content-height);
-            background: root.dark ? #ffffff55 : #13131a55;
+            background: root.dark-card ? #ffffff55 : #13131a55;
         }
         if scroll.content-y < -1px: Rectangle {
             y: scroll.y; height: 12px;
@@ -347,10 +370,10 @@ component BulletinDialog inherits Rectangle {
         }
         footer := Rectangle {
             y: parent.height - self.height;
-            height: root.short ? 67px : 86px;
+            height: root.short ? 67px : root.has-poster ? 52px + root.pad : 86px;
             private property <length> left: root.many ? 126px : 0px;
-            private property <color> control: root.dark ? #ffffff11 : #1111110b;
-            private property <color> highlight: root.dark ? #ffffff27 : #1111111c;
+            private property <color> control: root.dark-card ? #ffffff11 : #1111110b;
+            private property <color> highlight: root.dark-card ? #ffffff27 : #1111111c;
             if root.many: Rectangle {
                 x: root.pad - 5px;
                 width: 122px; height: 46px;
@@ -371,20 +394,38 @@ component BulletinDialog inherits Rectangle {
                     clicked => { News.step(1); }
                 }
             }
-            Rectangle {
+            cta := Rectangle {
+                private property <bool> windows: root.item.action == "windows";
+                private property <bool> show-logo: self.windows && self.width >= 228px;
                 x: root.pad + footer.left;
                 width: parent.width - self.x - root.pad;
-                height: root.short ? 46px : 50px;
+                height: root.short ? 46px : root.has-poster ? 52px : 50px;
+                y: root.has-poster && !root.short ? 0px : (parent.height - self.height) / 2;
                 border-radius: self.height / 2;
                 background: cta-touch.pressed ? #e6ca05 : cta-touch.has-hover ? #ffef52 : #ffe600;
                 accessible-role: button;
-                accessible-label: label.text;
+                accessible-label: self.windows ? "Скачать для Windows" : label.text;
                 accessible-action-default => { root.follow(root.item.action); }
-                label := Text {
-                    text: root.item.action == "updates" ? (parent.width < 196px ? "Обновления" : "Открыть обновления")
-                        : root.item.action == "history" ? (parent.width < 172px ? "История" : "История версий") : "Понятно";
-                    color: #141414; font-size: parent.width < 166px ? 15px : 16px; font-weight: 760;
-                    horizontal-alignment: center; vertical-alignment: center;
+                HorizontalLayout {
+                    width: self.preferred-width; height: parent.height;
+                    spacing: 10px;
+                    if cta.show-logo: Rectangle {
+                        width: 18px; height: cta.height;
+                        Path {
+                            width: 18px; height: 18px;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 20; viewbox-height: 20;
+                            fill: #101013;
+                            commands: "M0 0h9v9H0zM11 0h9v9h-9zM0 11h9v9H0zM11 11h9v9h-9z";
+                        }
+                    }
+                    label := Text {
+                        text: root.item.action == "updates" ? (cta.width < 196px ? "Обновления" : "Открыть обновления")
+                            : root.item.action == "history" ? (cta.width < 172px ? "История" : "История версий")
+                            : cta.windows ? (cta.width < 200px ? "Для Windows" : "Скачать для Windows") : "Понятно";
+                        color: #141414; font-size: cta.width < 166px ? 15px : 16px; font-weight: 800;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
                 }
                 cta-touch := TouchArea { mouse-cursor: pointer; clicked => { root.follow(root.item.action); } }
             }
@@ -398,7 +439,7 @@ component BulletinDialog inherits Rectangle {
         }
         Rectangle {
             border-radius: frame.border-radius;
-            border-width: 1px; border-color: root.dark ? #ffffff20 : #0000000c;
+            border-width: 1px; border-color: root.dark-card ? #ffffff20 : #0000000c;
         }
     }
 }

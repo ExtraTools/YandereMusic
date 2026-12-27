@@ -1438,7 +1438,7 @@ fn check_news(ui: &App, w: u32, h: u32) {
         "notice":{"enabled":true, "items":[first,second]}
     });
     std::fs::write(
-        base.join("announcement-v1.json"),
+        base.join("announcement-v2.json"),
         serde_json::to_vec(&data).unwrap(),
     )
     .unwrap();
@@ -1453,7 +1453,7 @@ fn check_news(ui: &App, w: u32, h: u32) {
     ui.global::<Now>()
         .on_play_pause(|| panic!("нажатие прошло сквозь окно"));
     ui.global::<Pages>().set_shown(true);
-    announcements::bind(ui, false);
+    announcements::bind(ui, false, |_| panic!("переход без нажатия"));
     let weak = ui.as_weak();
     ui.show().unwrap();
     let timer = slint::Timer::default();

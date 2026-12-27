@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0c0c10">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Новости RS · Редактор объявлений</title>
 <style>
 *{box-sizing:border-box}
@@ -126,6 +126,19 @@ footer{padding-top:15px;flex-wrap:wrap}
 }
 #format{width:auto;height:32px;padding:2px 6px;font-size:13px;border-radius:8px}
 #compat{margin-top:7px}
+.card.illustrated{--paper:#100915;--ink:white}
+.illustrated .art,.illustrated #copy{display:none}
+.illustrated .controls{padding-block:0 22px}
+.illustrated #cta{min-height:52px}
+#poster-image{display:block;width:100%;aspect-ratio:10/11}
+#cta.windows:before{content:"";height:16px;flex:none;width:16px;background:conic-gradient(#101015 0 0) 0 0/7px 7px space}
+#poster p{font-size:14px;line-height:1.55;color:#c8c8d3}
+#poster .group{flex-wrap:wrap;gap:7px}
+#poster button{padding-inline:13px;font-size:14px}
+#poster-source{resize:vertical;font:13px/1.53 ui-monospace,Consolas,monospace;display:block;margin-top:8px}
+#poster-state{display:block;margin-top:9px}
+#poster-state.error{color:#ffae91}
+@media(max-width:510px){#modes button{flex:auto;padding:5px 2px;font-size:12px}.stage #nav:not([hidden])+#cta.windows:before{display:none}}
 #mobile-preview{display:none}
 @media(max-width:840px){
  #mobile-preview{display:flex;width:100%;margin-top:12px}
@@ -172,6 +185,7 @@ footer{padding-top:15px;flex-wrap:wrap}
   </div>
   <div class="mode" id="modes">
     <button aria-pressed="true" aria-controls="content">Содержание</button>
+    <button aria-pressed="false" aria-controls="poster">Постер</button>
     <button aria-pressed="false" aria-controls="target">Условия показа</button>
   </div>
   <div class="page" id="content">
@@ -204,7 +218,37 @@ footer{padding-top:15px;flex-wrap:wrap}
     </div>
     <div class="grid">
       <label>Категория<select id="kind"><option value="news">Новости RS</option><option value="info">Информация</option><option value="important">Важное</option></select></label>
-      <label>Кнопка<select id="action"><option value="">Понятно</option><option value="updates">Обновления</option><option value="history">История версий</option></select></label>
+      <label>Кнопка<select id="action"><option value="">Понятно</option><option value="updates">Обновления</option><option value="history">История версий</option><option value="windows">Скачать для Windows</option></select></label>
+    </div>
+    <small id="alternative" hidden>На постере текст уже нарисован. Заголовок и текст здесь нужны для доступности. Чтобы изменить изображение, открой «Постер».</small>
+  </div>
+  <div class="page" id="poster" hidden>
+    <div>
+      <h2>Свой дизайн</h2>
+      <p>Собери постер из HTML и CSS или открой готовый WebP. Постер заменяет обложку и текст. Кнопку и крестик добавит приложение.</p>
+    </div>
+    <div>
+      <div class="group">
+        <button id="template">Вставить пример</button>
+        <button id="import-poster">Открыть файл</button>
+        <button id="clear-poster">Снять постер</button>
+        <input hidden type="file" id="poster-file" accept=".txt,.webp,.html,text/plain,text/html,image/webp">
+      </div>
+      <small id="poster-state" role="status"></small>
+    </div>
+    <div>
+      <label for="poster-source">HTML + CSS · 360 × 396</label>
+      <textarea id="poster-source" rows="11" spellcheck="false" autocapitalize="off" placeholder="Вставь фрагмент с парными тегами или выбери пример"></textarea>
+      <details>
+        <summary>Размеры, стили и ограничения</summary>
+        <p>Оставь 56 × 56 пикселей справа сверху для крестика. Подложка и нижняя панель имеют цвет #100915. Разметка со стилями и встроенным SVG преобразуется в статичный WebP при нажатии «Применить». Закрывай теги, включая &lt;br/&gt;. Внешние ресурсы, скрипты и ссылки отключены.</p>
+        <p>Готовый файл должен быть WebP 720 × 792 до 120 КиБ, без прозрачности, анимации и метаданных. Для пересылки нужен только JSON. Если захочешь править исходник, сохрани его отдельно.</p>
+      </details>
+    </div>
+    <div class="group">
+      <button class="primary" id="render-poster">Применить</button>
+      <button id="save-source">Скачать исходник</button>
+      <button id="save-poster">Скачать WebP</button>
     </div>
   </div>
   <div class="page" id="target" hidden>
@@ -256,8 +300,9 @@ footer{padding-top:15px;flex-wrap:wrap}
       <div class="art">
         <svg class="wave" viewBox="0 0 450 140" preserveAspectRatio="none"><path d="M0 76 C104 106 174 158 265 76 S369 8 452 48"/><path stroke="#ff9ace88" d="M0 98 C132 64 194 155 288 88 S394 18 452 38"/></svg>
         <div class="brand"><svg><use href="#bars"/></svg><span id="badge"></span></div>
-        <button class="icon" id="close" aria-label="Закрыть окно"><svg><use href="#cross"/></svg></button>
       </div>
+      <img id="poster-image" hidden alt="">
+      <button class="icon" id="close" aria-label="Закрыть окно"><svg><use href="#cross"/></svg></button>
       <div id="copy"><h2 id="heading"></h2><div id="body"></div></div>
       <div class="controls">
         <div id="nav" class="group">
@@ -287,7 +332,7 @@ const lengthOf = s => Array.from(s).length;
 const allowed = (ok, message) => { if (!ok) throw new Error(message); };
 const uid = () => 'rs-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e4);
 const initial = () => ({ id:uid(), title:'', kind:'news', enabled:true, platform:'all', html:'', action:'' });
-let items = [{...initial(), title:'Яндекс Музыка RS теперь и на ПК', html:"<p>Включай <b>Мою волну</b> за компьютером. Войди с тем же Яндекс ID, что и на телефоне, и в коллекции появятся твои лайки и плейлисты.</p>\n<blockquote>Для Windows 10 и 11 есть две версии. Установщик работает без прав администратора, а переносную версию достаточно распаковать из ZIP.</blockquote>\n<p>Скачать можно на GitHub в разделе <b>Releases</b> проекта <b>ExtraTools/YandereMusic</b>.</p>"}];
+let items = [{...initial(), title:'Новости RS', html:'<p>Все изменения доступны в <a href="#history">истории версий</a>.</p>',action:'history'}];
 let current = 0, timeout, dirty = false;
 function toast(message) {
   clearTimeout(timeout);
@@ -296,7 +341,7 @@ function toast(message) {
   timeout = setTimeout(() => $('toast').hidden = true, 2800);
 }
 const names = {news:'Новости RS', important:'Важное', info:'Информация'};
-const buttons = {'':'Понятно', history:'История версий', updates:'Открыть обновления'};
+const buttons = {'':'Понятно', history:'История версий', updates:'Открыть обновления', windows:'Скачать для Windows'};
 const devices = {all:'Android и ПК', android:'Только Android', windows:'Только Windows'};
 const fields = ['id','title','html','kind','action','platform','enabled','starts_at','expires_at',
                 'min_version','max_version','min_build','max_build'];
@@ -357,8 +402,205 @@ function version(v) {
   if (a.length === 2) a.push(0);
   return a;
 }
+// Изображение остаётся статичным и не зависит от движка HTML на устройстве.
+const maxFile=512*1024, maxPoster=120*1024, maxSource=64*1024;
+const prefix='data:image/webp;base64,';
+const encode = bytes => {
+  let binary='';
+  for (let i=0;i<bytes.length;i+=8192) binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  return btoa(binary);
+};
+async function checkPoster(value) {
+  const format='Нужен обычный WebP 720 × 792 без прозрачности, анимации и метаданных.';
+  allowed(value.length<=maxPoster*4/3,'Постер занимает больше 120 КиБ.');
+  let raw;
+  try {raw=atob(value);} catch {throw new Error('В поле poster нужен WebP в Base64.');}
+  const u8 = i => raw.charCodeAt(i);
+  const u16 = i => u8(i)+256*u8(i+1);
+  const u32 = i => u16(i)+65536*u16(i+2);
+  allowed(btoa(raw)===value && raw.length>=30 && raw.slice(0,4)==='RIFF' &&
+    u32(4)+8===raw.length && raw.slice(8,16)==='WEBPVP8 ' &&
+    20+u32(16)+(u32(16)%2)===raw.length && !(u8(20)&1) && raw.slice(23,26)==='\x9d\x01\x2a' &&
+    u16(26)===720 && u16(28)===792,format);
+  const img=new Image();
+  img.src=prefix+value;
+  try {await img.decode();} catch {throw new Error('Не удалось прочитать изображение WebP.');}
+  allowed(img.naturalWidth===720 && img.naturalHeight===792,format);
+}
+function artwork(source) {
+  allowed(source.trim() && bytes(source)<=maxSource,'Вставь фрагмент HTML до 64 КиБ.');
+  allowed(!/<[!?]/.test(source),'Для постера нужен фрагмент без деклараций и комментариев.');
+  const xhtml='http://www.w3.org/1999/xhtml', svg='http://www.w3.org/2000/svg';
+  const fragment='<div xmlns="'+xhtml+'" style="position:relative;width:360px;height:396px;overflow:hidden;background:#100915;color:white;font:16px/1.35 system-ui,sans-serif">'+source+'</div>';
+  const doc=new DOMParser().parseFromString(fragment,'application/xml');
+  allowed(!doc.getElementsByTagNameNS('*','parsererror').length,'Проверь парные теги и кавычки. Пиши <br/> и &amp;.');
+  const tags=new Set('div section article main aside header footer figure figcaption span p h1 h2 h3 h4 h5 h6 style br hr ul ol li b strong em i u s small sup sub blockquote pre code mark'.split(' '));
+  const shapes=new Set('svg g defs rect circle ellipse line polyline polygon path text tspan linearGradient radialGradient stop clipPath mask'.split(' '));
+  const noNetwork=s=>allowed(!/(?:@|\\|url\s*\(\s*(?!#[\w-]+\))|image-set\s*\(|\/\*)/i.test(s),'Убери внешние ресурсы, директивы и комментарии CSS.');
+  const nodes=doc.getElementsByTagName('*');
+  allowed(nodes.length<=512,'Используй до 512 элементов.');
+  for(const n of nodes) {
+    allowed((n.namespaceURI===xhtml && tags.has(n.localName)) ||
+            (n.namespaceURI===svg && shapes.has(n.localName)),'Недопустимый тег <'+n.nodeName+'>. Для svg укажи xmlns="'+svg+'".');
+    if(n.localName==='style') noNetwork(n.textContent);
+    for(const a of n.attributes){
+      if(a.name==='xmlns')continue;
+      allowed(!a.namespaceURI && !/^(?:on|href$|src|action$|formaction$|ping$|target$|background$)/i.test(a.name),
+        'Недопустимый атрибут '+a.name+'.');
+      noNetwork(a.value);
+    }
+  }
+  // Передаём только в Image через data: — SVG в этом режиме не исполняет скрипты
+  // и не запрашивает внешние файлы. Узлы автора никогда не попадают в DOM редактора.
+  return '<svg xmlns="'+svg+'" width="720" height="792" viewBox="0 0 360 396"><foreignObject width="360" height="396">'+fragment+'</foreignObject></svg>';
+}
+// Chrome добавляет профиль sRGB в контейнер VP8X даже у непрозрачного холста.
+// В результирующий файл переносим только сжатый кадр без перекодирования.
+function canvasFrame(uri) {
+  const raw=Uint8Array.from(atob(uri.slice(prefix.length)),s=>s.charCodeAt(0));
+  const view=new DataView(raw.buffer);
+  for(let i=12;i+8<=raw.length;) {
+    const len=view.getUint32(i+4,true);
+    const end=i+8+len+(len%2);
+    if(end>raw.length)break;
+    if(view.getUint32(i)===0x56503820) {
+      const file=new Uint8Array(12+end-i);
+      file.set(raw.subarray(0,12));
+      new DataView(file.buffer).setUint32(4,file.length-8,true);
+      file.set(raw.subarray(i,end),12);
+      return encode(file);
+    }
+    i=end;
+  }
+  throw new Error('В WebP нет кадра VP8.');
+}
+async function renderArtwork(source) {
+  const image=new Image();
+  image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(artwork(source));
+  const canvas=document.createElement('canvas');
+  canvas.width=720;
+  canvas.height=792;
+  const ctx=canvas.getContext('2d',{alpha:false});
+  try {
+    await image.decode();
+    ctx.fillStyle='#100915';
+    ctx.fillRect(0,0,720,792);
+    ctx.drawImage(image,0,0);
+    for(const quality of [.94,.87,.79,.69]) {
+      const uri=canvas.toDataURL('image/webp',quality);
+      if(!uri.startsWith(prefix)) break;
+      const base64=canvasFrame(uri);
+      if(base64.length<=maxPoster*4/3) return base64;
+    }
+  } catch {throw new Error('Не удалось нарисовать постер. Открой редактор в Chrome или Edge либо загрузи WebP.');}
+  throw new Error('Проверь поддержку WebP в браузере или упрости постер до 120 КиБ.');
+}
+function posterControls(m) {
+  const src=m.source||'';
+  const output=$('poster-image');
+  if(m.poster){
+    if(output.getAttribute('src')!==prefix+m.poster)output.src=prefix+m.poster;
+    output.alt=m.title;
+  } else output.removeAttribute('src');
+  output.hidden=!m.poster;
+  $('card').classList.toggle('illustrated',!!m.poster);
+  $('alternative').hidden=!m.poster;
+  $('clear-poster').disabled=!m.poster&&!src&&!m.rendering;
+  $('render-poster').disabled=m.rendering||!src.trim();
+  $('save-source').disabled=!src.trim();
+  $('save-poster').disabled=!m.poster;
+  const hint=$('poster-state');
+  hint.textContent=m.posterError || (m.rendering?'Подготавливаю постер…':m.pending?'Нажми «Применить», чтобы увидеть изменения.':m.poster?
+    'WebP · 720 × 792 · '+(atob(m.poster).length/1024).toLocaleString('ru',{maximumFractionDigits:1})+' КиБ':'Сейчас используется обычная карточка.');
+  hint.classList.toggle('error',!!m.posterError);
+}
+function editPoster(source) {
+  const m=items[current];
+  m.source=source;
+  m.pending=true;
+  m.rendering=false;
+  m.posterError='';
+  m.job=null;
+  dirty=true;
+  update();
+}
+async function setPoster(make, fromFile=false) {
+  const m=items[current], job={};
+  m.job=job;
+  m.rendering=true;
+  m.posterError='';
+  update();
+  try {
+    const value=await make();
+    await checkPoster(value);
+    if(m.job!==job)return;
+    if(fromFile) {
+      delete m.source;
+      if(items[current]===m)$('poster-source').value='';
+    }
+    m.poster=value;
+    m.pending=false;
+    dirty=true;
+  } catch (e) {
+    if(m.job===job)m.posterError=e.message;
+  } finally {
+    if(m.job===job){
+      m.rendering=false;
+      update();
+    }
+  }
+}
+$('poster-source').oninput=()=>editPoster($('poster-source').value);
+$('render-poster').onclick=()=>setPoster(()=>renderArtwork(items[current].source));
+$('clear-poster').onclick=()=>{
+  const m=items[current];
+  if(m.source && !confirm('Убрать постер вместе с его исходником?'))return;
+  delete m.poster;
+  delete m.source;
+  m.job=null;
+  m.posterError='';
+  m.rendering=m.pending=false;
+  dirty=true;
+  show(current);
+};
+function changeSource(source) {
+  if(items[current].source && !confirm('Заменить исходник текущего постера?'))return;
+  $('poster-source').value=source;
+  editPoster(source);
+}
+$('template').onclick=()=>changeSource([
+  '<style>',
+  '.cover { height:396px; box-sizing:border-box; padding:24px; background:radial-gradient(ellipse at 18% 24%, #ffad2e, transparent 39%), radial-gradient(ellipse at 84% 23%, #e71778, transparent 48%), #100915; }',
+  'h1 { margin:142px 0 14px; font-size:36px; line-height:1.04; letter-spacing:-1.6px; }',
+  'p { color:#ede1ed; }',
+  '</style>',
+  '<div class="cover">',
+  '  <strong>Яндекс Музыка RS</strong>',
+  '  <h1>Твоя волна<br/>теперь на ПК</h1>',
+  '  <p>Войди с тем же Яндекс ID и слушай любимые треки на Windows 10 и 11.</p>',
+  '</div>'
+].join('\n'));
+$('import-poster').onclick=()=>$('poster-file').click();
+$('poster-file').onchange=async()=>{
+  const file=$('poster-file').files[0],m=items[current];
+  $('poster-file').value='';
+  if(!file)return;
+  try {
+    if(file.type==='image/webp'||/\.webp$/i.test(file.name)) {
+      allowed(file.size<=maxPoster,'Постер занимает больше 120 КиБ.');
+      if(m.source && !confirm('Заменить исходник готовым изображением?'))return;
+      await setPoster(async()=>encode(new Uint8Array(await file.arrayBuffer())),true);
+    } else {
+      allowed(file.size<=maxSource,'Фрагмент HTML занимает больше 64 КиБ.');
+      const source=await file.text();
+      if(m===items[current])changeSource(source);
+    }
+  } catch(e) {toast(e.message);}
+};
+$('save-source').onclick=()=>download(items[current].source,'poster.txt','text/plain;charset=utf-8');
+$('save-poster').onclick=()=>download(Uint8Array.from(atob(items[current].poster),s=>s.charCodeAt(0)),'poster.webp','image/webp');
 function compatible(m) {
-  return items.length===1 && (m.plain || !m.html) && m.platform!=='windows'
+  return !m.poster && m.action!=='windows' && items.length===1 && (m.plain || !m.html) && m.platform!=='windows'
     && !m.min_version && !m.max_version && !m.starts_at;
 }
 function serialize(m) {
@@ -374,6 +616,8 @@ function serialize(m) {
       m.html.replace(/\n$/,'').split('\n').length<=8,'Обычный текст может содержать до 480 символов и 8 строк без табуляции.');
     if (m.html) o.body=m.html;
   } else if (m.html) { rich(m.html); o.html = m.html; }
+  allowed(!m.rendering && !m.pending,'Примени изменения на вкладке «Постер» или сними постер.');
+  if (m.poster) o.poster=m.poster;
   if (m.action) o.action = m.action;
   if (m.platform !== 'all') o.platform = m.platform;
   for (const key of dates) if (m[key]) {
@@ -412,7 +656,7 @@ function payload() {
   });
   const result = messages.length === 1 ? {enabled:true,...messages[0]} : {enabled:true,items:messages};
   const json=JSON.stringify(result,null,2)+'\n';
-  allowed(bytes(json)<=32768,'Файл превышает 32 КиБ. Сократи подборку.');
+  allowed(bytes(json)<=maxFile,'Файл превышает 512 КиБ. Сократи подборку.');
   return json;
 }
 function update() {
@@ -430,14 +674,15 @@ function update() {
   $('badge').textContent=names[m.kind];
   $('heading').textContent=m.title||'Заголовок';
   $('cta').textContent=buttons[m.action];
+  $('cta').classList.toggle('windows',m.action==='windows');
+  posterControls(m);
   $('destination').textContent=devices[m.platform];
   const result=$('result');
   try {
     $('body').style.whiteSpace=m.plain?'pre-wrap':'normal';
     $('body').replaceChildren(m.plain ? text(m.html) : rich(m.html));
     const file=payload();
-    $('compat').textContent=compatible(m) ? 'Этот формат также поддерживает Android-версия 2.0.' :
-      'Для этого формата нужен клиент с поддержкой новых объявлений.';
+    $('compat').textContent='Лента announcement-v2.json · для RS с версии 2.0.2.';
     const status=!m.enabled ? 'Показ выключен' : m.expires_at && new Date(m.expires_at)<=Date.now() ?
       'Показ завершён' : m.starts_at && new Date(m.starts_at)>Date.now() ? 'Запланировано' : 'Готово к экспорту';
     result.textContent=status+' · '+(bytes(file)/1024).toLocaleString('ru',{maximumFractionDigits:1})+' КиБ';
@@ -470,6 +715,7 @@ function show(index) {
   $('card').hidden=false;
   $('again').hidden=true;
   $('copy').scrollTop=0;
+  $('poster-source').value=m.source||'';
   update();
 }
 function switcher(id, change) {
@@ -479,7 +725,7 @@ function switcher(id, change) {
     change(i);
   });
 }
-switcher('modes', i => { $('target').hidden=!i; $('content').hidden=!!i; });
+switcher('modes', i => ['content','poster','target'].forEach((id,index)=>$(id).hidden=i!==index));
 switcher('devices', i => $('stage').classList.toggle('wide',!!i));
 $('theme').onclick = () => $('theme').setAttribute('aria-pressed',String($('stage').classList.toggle('light')));
 $('zone').textContent='Время на устройстве · '+Intl.DateTimeFormat().resolvedOptions().timeZone+
@@ -509,6 +755,7 @@ $('again').onclick=()=>show(current);
 $('cta').onclick=()=>{
   const action=items[current].action;
   if (!action) $('close').click();
+  else if (action==='windows') toast('В приложении откроется страница выпусков RS на GitHub');
   else toast(action==='history' ? 'В приложении откроется история версий' : 'В приложении откроется страница обновлений');
 };
 document.querySelectorAll('[data-tag]').forEach(button=>button.onclick=()=>{
@@ -566,7 +813,7 @@ function readMessage(obj) {
   allowed(obj && typeof obj==='object' && !Array.isArray(obj),'Нужен объект объявления.');
   const m=initial();
   for (const [k,v] of Object.entries(obj)) {
-    allowed(fields.includes(k)||k==='body','Неизвестное поле '+k);
+    allowed(fields.includes(k)||k==='body'||k==='poster','Неизвестное поле '+k);
     if (k==='enabled') { allowed(typeof v==='boolean','Проверь enabled.'); m.enabled=v; }
     else if (dates.includes(k)) {
       allowed(typeof v==='string' && /(Z|[+-]\d\d:\d\d)$/i.test(v),'В дате нужен часовой пояс.');
@@ -595,7 +842,7 @@ $('file').onchange=async()=>{
   const f=$('file').files[0];
   if (!f) return;
   try {
-    allowed(f.size<=32768,'Файл превышает 32 КиБ.');
+    allowed(f.size<=maxFile,'Файл превышает 512 КиБ.');
     const data=JSON.parse(await f.text());
     allowed(data && typeof data.enabled==='boolean','В файле нет поля enabled.');
     const many=Object.hasOwn(data,'items');
@@ -604,6 +851,7 @@ $('file').onchange=async()=>{
     allowed(Array.isArray(arr) && arr.length>0 && arr.length<=6,'Выбери файл с 1–6 сообщениями.');
     const next=!data.enabled && Object.keys(data).length===1
       ? [initial()] : arr.map(readMessage);
+    for (const m of next) if (Object.hasOwn(m,'poster')) await checkPoster(m.poster);
     if (!data.enabled) next.forEach(m=>m.enabled=false);
     if (dirty && !confirm('Заменить текущий черновик содержимым файла?')) return;
     items=next; dirty=false; show(0);
@@ -611,10 +859,10 @@ $('file').onchange=async()=>{
   } catch(e) { toast(e.message); }
   finally { $('file').value=''; }
 };
-function download(json) {
-  const url=URL.createObjectURL(new Blob([json],{type:'application/json;charset=utf-8'}));
+function download(content, name='announcement-v2.json', type='application/json;charset=utf-8') {
+  const url=URL.createObjectURL(new Blob([content],{type}));
   const link=document.createElement('a');
-  link.href=url; link.download='announcement.json';
+  link.href=url; link.download=name;
   document.body.append(link); link.click(); link.remove();
   setTimeout(()=>URL.revokeObjectURL(url),2000);
 }

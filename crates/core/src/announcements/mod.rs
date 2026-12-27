@@ -1,6 +1,7 @@
 //! Новости проекта. Никаких заголовков музыкального сервиса и данных аккаунта.
 mod data;
 mod html;
+mod poster;
 
 pub use data::{Audience, Cache, Notice, State};
 
@@ -11,10 +12,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 const URL: &str =
-    "https://raw.githubusercontent.com/ExtraTools/YandereMusic/main/announcement.json";
+    "https://raw.githubusercontent.com/ExtraTools/YandereMusic/main/announcement-v2.json";
 
 fn cache_path() -> PathBuf {
-    config::cache_dir().join("announcement-v1.json")
+    config::cache_dir().join("announcement-v2.json")
 }
 
 fn ids_path(hidden: bool) -> PathBuf {

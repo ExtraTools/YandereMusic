@@ -2,6 +2,12 @@
 
 [**Скачать последнюю версию**](https://github.com/ExtraTools/YandereMusic/releases/latest)  ·  [Архив файлов](https://github.com/ExtraTools/YandereMusic/tree/releases)
 
+## [2.0.2](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.0.2-build26)
+
+<!-- rs:all -->
+- В новостях RS на Android и ПК появились постеры. Оформление можно менять без обновления приложения.
+- На Android кнопка в новости «Твоя волна теперь на ПК» открывает страницу загрузки RS для Windows.
+
 ## [2.0.1](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.0.1-build25)
 
 <!-- rs:all -->

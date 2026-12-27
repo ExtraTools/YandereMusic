@@ -157,7 +157,7 @@ fn bind_release_alerts(ui: &App, enabled: bool) {
 /// Настройки из config.json в интерфейс и плеер, кнопки экранов настроек.
 pub fn bind(ui: &App, player: &Player) {
     let c = settings::load();
-    crate::announcements::bind(ui, c.announcements.unwrap_or(c.check_updates));
+    crate::announcements::bind(ui, c.announcements.unwrap_or(c.check_updates), sys::open_url);
     let p = ui.global::<Prof>();
     bind_diagnostics(ui, c.diagnostics);
     p.set_theme(theme_index(&c.theme));

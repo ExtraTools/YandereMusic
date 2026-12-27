@@ -41,7 +41,12 @@ fn current_snapshot_includes_skipped_versions_in_order() {
 fn shared_history_keeps_platform_and_bullet_boundaries() {
     let list = history::releases();
     // Новые выпуски сдвигают позиции, но не меняют платформы прежних версий.
-    for (version, platform) in [("2.0.1", "all"), ("2.0", "all"), ("1.9.5", "android")] {
+    for (version, platform) in [
+        ("2.0.2", "all"),
+        ("2.0.1", "all"),
+        ("2.0", "all"),
+        ("1.9.5", "android"),
+    ] {
         let release = list.iter().find(|row| row.version == version).unwrap();
         assert_eq!(release.platform, platform, "версия {version}");
     }

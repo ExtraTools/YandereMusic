@@ -1,11 +1,11 @@
 //! Общие правила показа. Время в секундах UTC передаёт вызывающая сторона.
-use super::html::Html;
+use super::{html::Html, poster::Poster};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
 const HOUR: u64 = 3600;
 const MAX_AGE: u64 = 7 * 24 * HOUR;
-pub const LIMIT: u64 = 32768;
+pub const LIMIT: u64 = 512 * 1024;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -15,6 +15,7 @@ pub struct Notice {
     pub title: String,
     pub body: String,
     pub html: Option<Html>,
+    pub poster: Option<Poster>,
     pub kind: String,
     pub action: String,
     platform: String,
@@ -108,7 +109,7 @@ impl Notice {
             && plain(&self.body, 480, true)
             && self.body.lines().count() <= 8
             && matches!(self.kind.as_str(), "info" | "news" | "important")
-            && matches!(self.action.as_str(), "" | "updates" | "history")
+            && matches!(self.action.as_str(), "" | "updates" | "history" | "windows")
             && matches!(self.platform.as_str(), "" | "all" | "android" | "windows")
             && self.min_build.unwrap_or(1) > 0
             && self.min_build.unwrap_or(1) <= self.max_build.unwrap_or(u32::MAX)
@@ -278,6 +279,14 @@ impl State {
 }
 
 impl Cache {
+    pub fn prepare_posters(&self, user: Audience) {
+        for item in self.notice.items().iter().filter(|n| n.applies(user)) {
+            if let Some(poster) = &item.poster {
+                poster.prepare();
+            }
+        }
+    }
+
     // Только подтверждённое удаление или отключение очищает рабочую копию.
     pub fn from_response(
         status: u16,
