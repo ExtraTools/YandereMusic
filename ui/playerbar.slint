@@ -14,16 +14,18 @@ component BarPlayButton inherits TransportButton {
     width: 40px;
     height: 40px;
     icon-size: 40px;
-    icon: App.playing ? Icons.pause-filled : Icons.play-filled;
-    ink: Theme.logo-color-primary-player;
+    property <bool> can-pause: App.playing || (App.loading && !App.user-paused);
+    icon: can-pause ? Icons.pause-filled : Icons.play-filled;
+    tip: can-pause ? T.t("Пауза") : T.t("Воспроизведение");
+    ink: #ffe000;
     ink-hover: self.ink;
     ink-off: self.ink;
     clicked => { App.play-pause(); }
 }
 
-// Нижний плеер. Фон — цвет обложки (hsl с яркостью 20%), прогресс закрашивает фон слева направо.
+// Цвет обложки переходит в нейтральный фон. При перемотке меняется только тонкая полоса.
 export component PlayerBar inherits Rectangle {
-    property <float> progress: App.duration > 0 ? App.position / App.duration : 0;
+    property <float> progress: App.duration > 0 ? max(0, min(1, App.position / App.duration)) : 0;
     property <float> drag-progress: -1;
     property <float> shown: drag-progress >= 0 ? drag-progress : progress;
     property <brush> ink: #ffffff80;
@@ -34,33 +36,27 @@ export component PlayerBar inherits Rectangle {
     property <bool> dragging: drag-progress >= 0;
     // Полоса и бегунок видны при наведении на плеер или на зону перемотки.
     property <bool> show-progress: on && (bar-ta.has-hover || seek-ta.has-hover || dragging);
-    property <float> rail-alpha: show-progress ? 1 : 0;
+    property <float> rail-alpha: show-progress ? 1 : on ? 0.72 : 0;
     animate rail-alpha { duration: App.motion && !dragging ? Theme.duration-transition : 0ms; easing: ease; }
     property <float> hover-progress: max(0, min(1, seek-ta.mouse-x / root.width));
 
     inner := Rectangle {
-        border-radius: Theme.radius-size-l;
+        border-radius: 22px;
         border-width: 1px;
         border-color: #ffffff0a;
-        background: on ? App.tint : Theme.background-color-primary-enabled-player;
+        background: on ? @linear-gradient(95deg, App.tint.mix(#19181f, 0.32) 0%, #222129 76%) : Theme.background-color-primary-enabled-player;
         clip: true;
         animate background { duration: App.motion ? Theme.duration-transition : 0ms; }
 
-        if on: Rectangle {
-            x: 0;
-            width: parent.width * shown;
-            height: parent.height;
-            background: #ffffff0d;
-        }
-        // Полоса прогресса сверху: видна при наведении на плеер.
+        // Высота увеличивается на время перемотки.
         if rail-alpha > 0: Rectangle {
             y: 0;
-            height: 4px;
+            height: show-progress ? 4px : 2px;
             background: #ffffff.with-alpha(0.12 * root.rail-alpha);
             Rectangle {
                 x: 0;
                 width: parent.width * shown;
-                background: seek-ta.has-hover || dragging ? Theme.controls-color-primary-default-enabled : #ffffff29;
+                background: #ffe000;
                 opacity: root.rail-alpha;
             }
         }
@@ -114,7 +110,7 @@ export component PlayerBar inherits Rectangle {
                         horizontal-stretch: 0;
                         vertical-alignment: center;
                         font-size: Theme.font-size-label-m;
-                        font-weight: 500;
+                        font-weight: 750;
                         color: #ffffff;
                         clicked => { App.open-current-album(); }
             if title.has-hover: Rectangle {
@@ -176,25 +172,37 @@ export component PlayerBar inherits Rectangle {
                 color: #ffffff80;
             }
 
-            BarButton { x: c - 188px; y: 18px; width: 44px; height: 44px; icon: App.disliked ? Icons.disliked : Icons.dislike; tip: T.t("Не нравится"); enabled: on; clicked => { App.dislike(); } }
+            BarButton { x: c - 188px; y: 18px; width: 44px; height: 44px; icon: App.disliked ? Icons.disliked : Icons.dislike; active: App.disliked; ink-active: #ff7770; tip: T.t("Не нравится"); enabled: on; clicked => { App.dislike(); } }
             TransportButton { x: c - 128px; y: 24px; icon: Icons.shuffle; tip: T.t("Перемешать"); enabled: on && !App.is-wave && !App.nonmusic; active: App.shuffle; ink-hover: self.ink; clicked => { App.toggle-shuffle(); } }
             TransportButton { x: c - 80px; y: 18px; width: 44px; height: 44px; icon: Icons.prev-small; icon-size: 20px; tip: T.t("Предыдущая песня"); enabled: on && App.can-prev; clicked => { App.prev(); } }
             BarPlayButton { x: c - 32px; y: 20px; }
             TransportButton { x: c + 12px; y: 18px; width: 44px; height: 44px; icon: Icons.next-small; icon-size: 20px; tip: T.t("Следующая песня"); enabled: on; clicked => { App.next(); } }
             TransportButton { x: c + 72px; y: 24px; icon: App.repeat == 2 ? Icons.repeat-one : Icons.repeat; tip: App.repeat == 2 ? T.t("Повтор трека") : T.t("Повтор"); enabled: on && !App.nonmusic; active: App.repeat > 0; ink-hover: self.ink; clicked => { App.cycle-repeat(); } }
-            BarButton { x: c + 120px; y: 18px; width: 44px; height: 44px; icon: App.liked ? Icons.liked : Icons.like; tip: T.t("Нравится"); animate-like: true; enabled: on; clicked => { App.like(); } }
+            BarButton { x: c + 120px; y: 18px; width: 44px; height: 44px; icon: App.liked ? Icons.liked : Icons.like; active: App.liked; ink-active: #ffe000; tip: T.t("Нравится"); animate-like: true; enabled: on; clicked => { App.like(); } }
 
-            // По высоте кнопок справа (y 24, 32 px), чтобы надпись стояла на их середине.
-            if on && App.track-format != "": Label {
-                x: parent.width - 201px - self.width;
-                visible: self.x >= c + 172px;
-                y: 24px;
-                height: 32px;
-                text: App.track-format;
-                vertical-alignment: center;
-                font-size: Theme.font-size-label-s;
-                font-weight: 500;
-                color: #ffffff66;
+            if on && App.track-format != "": Rectangle {
+                x: parent.width - 200px - self.width;
+                y: 25px;
+                height: 30px;
+                width: max(20px, min(format.preferred-width + 20px, parent.width - c - 372px));
+                // Короткое название вроде FLAC занимает меньше 98 пикселей даже на широком экране.
+                visible: self.width >= format.preferred-width + 20px;
+                border-radius: 15px;
+                background: info.has-hover ? #ffffff22 : #ffffff0f;
+                format := Text {
+                    width: parent.width - 16px;
+                    text: App.track-format;
+                    font-size: 12px;
+                    font-weight: 620;
+                    overflow: elide;
+                    color: #ffffffcc;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                info := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { App.eq-open = !App.eq-open; }
+                }
             }
             BarButton { x: parent.width - 193px; y: 24px; icon: Icons.lyrics; tip: T.t("Текст песни"); enabled: on && App.has-lyrics; clicked => { App.open-fullscreen(2); } }
             BarButton { x: parent.width - 145px; y: 24px; icon: Icons.queue; tip: T.t("Очередь"); enabled: on; clicked => { App.open-fullscreen(1); } }
@@ -217,7 +225,7 @@ export component PlayerBar inherits Rectangle {
         y: -6px;
         width: root.width;
         height: 16px;
-        enabled: on;
+        enabled: on && App.duration > 0;
         mouse-cursor: MouseCursor.pointer;
         pointer-event(e) => {
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
@@ -236,7 +244,7 @@ export component PlayerBar inherits Rectangle {
         }
     }
 
-    if rail-alpha > 0: Rectangle {
+    if show-progress: Rectangle {
         opacity: root.rail-alpha;
         x: root.width * shown - self.width / 2;
         y: 2px - self.height / 2;
@@ -245,7 +253,7 @@ export component PlayerBar inherits Rectangle {
         border-radius: self.width / 2;
         background: Theme.controls-color-primary-default-enabled;
     }
-    if rail-alpha > 0: Rectangle {
+    if show-progress: Rectangle {
         opacity: root.rail-alpha;
         property <float> at: root.shown;
         x: max(0px, min(root.width - self.width, root.width * at - self.width / 2));
@@ -275,7 +283,7 @@ export component MiniPlayer inherits Rectangle {
     property <bool> on: App.has-track;
     property <float> seek-fraction: max(0, min(1, seek.mouse-x / seek.width));
     property <bool> seeking;
-    property <float> shown: seeking ? seek-fraction : App.duration > 0 ? App.position / App.duration : 0;
+    property <float> shown: seeking ? seek-fraction : App.duration > 0 ? max(0, min(1, App.position / App.duration)) : 0;
     meta-fade := FadeOnKey { width: 0px; height: 0px; key: App.title + "\n" + App.artists; }
     cover-fade := FadeOnKey { width: 0px; height: 0px; key: meta-fade.key; duration: 1s; }
     background: on ? App.tint : Theme.background-color-primary-enabled-player;
@@ -333,7 +341,7 @@ export component MiniPlayer inherits Rectangle {
             }
         }
 
-        BarButton { x: parent.width - 180px; y: 26px; width: 36px; height: 36px; icon: App.liked ? Icons.liked : Icons.like; tip: T.t("Нравится"); animate-like: true; icon-size: 20px; enabled: on; clicked => { App.like(); } }
+        BarButton { x: parent.width - 180px; y: 26px; width: 36px; height: 36px; icon: App.liked ? Icons.liked : Icons.like; active: App.liked; ink-active: #ffe000; tip: T.t("Нравится"); animate-like: true; icon-size: 20px; enabled: on; clicked => { App.like(); } }
         TransportButton { x: parent.width - 136px; y: 28px; icon: Icons.prev-small; icon-size: 20px; enabled: on && App.can-prev; clicked => { App.prev(); } }
         BarPlayButton { x: parent.width - 96px; y: 24px; enabled: on; }
         TransportButton { x: parent.width - 48px; y: 28px; icon: Icons.next-small; icon-size: 20px; enabled: on; clicked => { App.next(); } }

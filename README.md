@@ -3,16 +3,24 @@
 </p>
 
 <p align="center">
-  Неофициальный клиент Яндекс Музыки для Android<br>
-  <sub>Android 8+ · ARM64 · Rust и Slint</sub>
+  <strong>Яндекс Музыка RS 2.0</strong><br>
+  Неофициальный клиент для Android и Windows на Rust и Slint
 </p>
 
-<p align="center">
-  <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.5-build23/Music-1.9.5-build23-arm64.apk"><strong>↓ Скачать APK 1.9.5</strong></a>
-   · <a href="https://github.com/ExtraTools/YandereMusic/releases">Все версии</a>
-</p>
+| Платформа | Скачать |
+| --- | --- |
+| Android 8+ · ARM64 | [**APK**](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0-build24/Music-2.0-build24-arm64.apk) · [Патч с 1.9.5](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0-build24/Music-1.9.5-to-2.0-arm64.ympatch) |
+| Windows 10 и 11 · x64 | [**Установщик**](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0-build24/YandereMusic-2.0-Windows-x64-Setup.exe) · [Переносная версия](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0-build24/YandereMusic-2.0-Windows-x64-Portable.zip) |
 
-## Слушай по-своему
+## Теперь и на ПК
+
+«Моя волна», поиск, коллекция, лайки и загрузки доступны на Windows. Установщик работает без прав администратора. Для запуска из папки распакуй ZIP целиком и открой `yamusic-rs.exe`.
+
+У обеих платформ общий журнал версий. Метки у каждого выпуска показывают, где появились изменения. Если обновилась только другая платформа, RS меняет номер при проверке без скачивания файлов.
+
+[Установка и сборка для Windows](docs/WINDOWS.md)
+
+## Музыка для Android
 
 - **Моя волна** — возвращайся к рекомендациям одним касанием.
 - **Коллекция** — скачивай лайки в MP3 или FLAC. Можно ограничить загрузки сетью Wi-Fi и продолжить очередь после перезапуска.
@@ -21,7 +29,7 @@
 
 > Для обновления открой **Настройки → Обновления**. Полный APK устанавливается поверх стабильных версий с 1.2.
 
-[Что нового](CHANGELOG.md) · [Инструкция](docs/ANDROID.md) · [Архив и SHA-256](https://github.com/ExtraTools/YandereMusic/tree/releases)
+[История версий](CHANGELOG.md) · [Инструкция для Android](docs/ANDROID.md) · [Архив и SHA-256](https://github.com/ExtraTools/YandereMusic/tree/releases)
 
 ---
 

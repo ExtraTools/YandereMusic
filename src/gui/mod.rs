@@ -5,8 +5,10 @@ slint::include_modules!();
 mod album_about;
 mod classic;
 mod covers;
+mod downloads;
 mod fullscreen;
 mod keys;
+mod light;
 mod menus;
 mod modals;
 mod nav;
@@ -15,7 +17,11 @@ mod player_ui;
 mod playlist_cards;
 mod scroll_memory;
 mod shell;
+#[path = "../../shared/history.rs"]
+mod release_history;
 mod state;
+#[path = "../../shared/version.rs"]
+mod version;
 mod track_about;
 mod track_card;
 mod wheel;
@@ -27,7 +33,7 @@ use crate::platform::{sys, PlatformHandles};
 use yamusic_core::player::{Cmd, Loudness, Player};
 use covers::{CoverModel, Images};
 use modals::music_dir;
-use shell::{apply_mode, load_assets, load_id_icons, notifier, Places, retry_assets, reveal, save_places, set_icons, start_updates};
+use shell::{apply_mode, load_assets, load_id_icons, notifier, Places, reveal, save_places, start_updates};
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use state::State;
 use std::cell::{Cell, RefCell};
@@ -39,6 +45,7 @@ struct Ctx {
     /// Лёгкий режим работы: без анимаций, кэши меньше.
     lite: Cell<bool>,
     player: Player,
+    clock: shell::Clock,
     platform: PlatformHandles,
     images: Images,
     tracks: Rc<VecModel<TrackItem>>,
@@ -111,7 +118,7 @@ impl Ctx {
             num: 0,
             date: SharedString::new(),
             soon: false,
-            dl_state: 0,
+            local_key: downloads::local_key(t).into(),
         }
     }
 
@@ -158,6 +165,8 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     // он сохраняется вместе с остальными настройками и уже не меняется сам.
     let first_run = !yamusic_core::config::dir().join("config.json").exists();
     let mut cfg = Config::load();
+    yamusic_core::diagnostics::init(cfg.diagnostics);
+    yamusic_core::diagnostics::event("Приложение", "Запуск");
     if first_run {
         let preferred = sys::preferred_languages();
         cfg.lang = crate::i18n::system_lang(&preferred, crate::i18n::available()).into();
@@ -166,28 +175,21 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     yamusic_core::api::set_lang(&cfg.lang);
     crate::i18n::set_lang(&cfg.lang);
     let dark = match cfg.theme.as_str() {
-        "dark" => true,
+        "dark" | "amoled" => true,
         "light" => false,
         _ => !sys::system_light_theme(),
     };
-    let assets = load_assets();
-    if assets.is_none() {
-        log("шрифты и иконки недоступны — нет ни оригинала, ни сети, пробуем ещё в фоне");
-    }
-
+    crate::sprites::register_defaults();
     let ui = AppWindow::new()?;
+    ui.global::<Theme>().set_amoled(cfg.theme == "amoled");
     ui.global::<Theme>().set_dark(dark || cfg.skin != "classic");
     let lite = cfg.mode == "lite";
     apply_mode(&ui, lite);
-    match &assets {
-        Some(sprite) => set_icons(&ui, sprite),
-        None => retry_assets(&ui),
-    }
+    load_assets(&ui);
     load_id_icons(&ui);
-    yamusic_core::update::ENABLED.store(cfg.check_updates, Ordering::Relaxed);
-    start_updates(&ui);
 
     yamusic_core::api::ALLOW_EXPLICIT.store(cfg.allow_explicit, Ordering::Relaxed);
+    downloads::init(&cfg);
     let player = Player::spawn(notifier());
     player.send(Cmd::Volume(cfg.volume));
     if cfg.log_volume {
@@ -200,8 +202,9 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
 
     let tracks = Rc::new(VecModel::<TrackItem>::default());
     let app = ui.global::<App>();
+    app.set_aura(light::glow());
     app.set_tracks(ModelRc::from(tracks.clone()));
-    app.set_version(env!("CARGO_PKG_VERSION").into());
+    app.set_version(env!("APP_VERSION").into());
     app.set_app_name(env!("APP_NAME").into());
     app.set_repository(env!("CARGO_PKG_REPOSITORY").into());
     app.set_theme_mode(cfg.theme.clone().into());
@@ -212,6 +215,7 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     app.set_hide_nav_trends(cfg.hide_nav_trends);
     app.set_hide_nav_concerts(cfg.hide_nav_concerts);
     app.set_hide_nav_nonmusic(cfg.hide_nav_nonmusic);
+    app.set_wide_wave(cfg.skin == "wide");
     app.set_classic(cfg.skin == "classic");
     app.set_system_frame(cfg.system_frame);
     yamusic_core::api::CLASSIC.store(cfg.skin == "classic", Ordering::Relaxed);
@@ -219,7 +223,9 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     let platform = PlatformHandles::spawn(&player, cfg.discord_enabled, cfg.discord_app_id.clone());
     app.set_discord_on(cfg.discord_enabled);
     app.set_autostart(sys::autostart_enabled());
+    app.set_diagnostics(cfg.diagnostics);
     app.set_check_updates(cfg.check_updates);
+    start_updates(&ui);
     app.set_update_install_supported(cfg!(windows));
     app.set_update_notify_only(cfg.update_notify_only);
     app.set_allow_explicit(cfg.allow_explicit);
@@ -252,6 +258,7 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
         ui: ui.as_weak(),
         lite: Cell::new(lite),
         player: player.clone(),
+        clock: shell::Clock::default(),
         platform,
         images: Images::new(lite),
         tracks,
@@ -270,6 +277,7 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     fullscreen::bind(&app);
     menus::bind(&app);
     modals::bind(&app);
+    downloads::bind(&app);
     pages::bind(&app);
     playlist_cards::register(&app);
     classic::register(&app);
@@ -279,15 +287,18 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     track_about::register(&app);
     pages::landing::load_concert_assets(&app);
 
-    let _timers = shell::bind_window(&ui, &places, &player);
+    shell::bind_window(&ui, &places, &player);
 
     if !start_hidden || !crate::platform::tray_active() {
         reveal(&ui);
     }
     slint::run_event_loop_until_quit()?;
+    downloads::flush();
     player.leave();
     save_places(&ui, &places);
     sys::cleanup();
+    yamusic_core::diagnostics::event("Приложение", "Выход");
+    yamusic_core::diagnostics::finish();
     // Фоновые потоки (аудио, сеть, обложки) не ждём: иначе процесс может остаться
     // без окна и держать мьютекс, и следующий запуск молча закроется.
     std::process::exit(0)

@@ -1,8 +1,6 @@
 //! Настройки (config.json), папка данных приложения и лог.
 
 use serde::{Deserialize, Serialize};
-#[cfg(not(target_os = "android"))]
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -55,10 +53,16 @@ pub struct Config {
     pub skin: String,
     /// Рамка оконного окружения: на Linux — как у KDE, на Windows — стандартное окно. Иначе своя.
     pub system_frame: bool,
-    /// Куда скачивать треки. Пусто — Музыка\Яндекс Музыка.
+    /// Куда скачивать треки. Пусто — Музыка\YandexMusic.
     pub download_dir: String,
     /// Скачивать FLAC, если он есть у трека.
     pub download_flac: bool,
+    #[cfg(not(target_os = "android"))]
+    pub save_quality: Option<u8>,
+    #[cfg(not(target_os = "android"))]
+    pub auto_save_likes: bool,
+    #[cfg(not(target_os = "android"))]
+    pub downloads_wifi_only: bool,
     /// Громкость в децибелах, а не квадратом положения ползунка.
     pub log_volume: bool,
     /// Блоки главной и «Книг и подкастов», которые скрыл пользователь.
@@ -87,8 +91,7 @@ pub struct Config {
     /// Предпочтение пользователя. Системное разрешение Android проверяется отдельно.
     #[cfg_attr(not(any(target_os = "android", test)), serde(skip))]
     pub release_alerts: bool,
-    /// Локальный журнал Android. Не отправляется по сети.
-    #[cfg_attr(not(any(target_os = "android", test)), serde(skip))]
+    /// Локальный журнал. Не отправляется по сети.
     pub diagnostics: bool,
     pub power_saving: bool,
     pub save_allow_art: bool,
@@ -147,9 +150,15 @@ impl Default for Config {
             system_frame: false,
             download_dir: String::new(),
             download_flac: false,
+            #[cfg(not(target_os = "android"))]
+            save_quality: None,
+            #[cfg(not(target_os = "android"))]
+            auto_save_likes: false,
+            #[cfg(not(target_os = "android"))]
+            downloads_wifi_only: false,
             log_volume: false,
             hidden_blocks: Vec::new(),
-            check_updates: cfg!(target_os = "android"),
+            check_updates: true,
             update_notify_only: false,
             allow_explicit: true,
             add_to_end: false,
@@ -158,7 +167,7 @@ impl Default for Config {
             android_tabs: vec![0, 1, 2, 3],
             cover_cache_mb: 128,
             audio_cache_mb: 256,
-            cache_audio: cfg!(target_os = "android"),
+            cache_audio: true,
             update_on_wifi: false,
             release_alerts: true,
             diagnostics: true,
@@ -259,7 +268,7 @@ impl Config {
     pub fn load() -> Self {
         let path = dir().join("config.json");
         let backup = dir().join("config.json.bad");
-        if cfg!(target_os = "android") {
+        if cfg!(any(windows, target_os = "android")) {
             // В старой копии повреждённых настроек мог остаться вход открытым текстом.
             if let Ok(raw) = std::fs::read_to_string(&backup) {
                 if let Some(clean) = sanitized_copy(&raw) {
@@ -273,7 +282,7 @@ impl Config {
         let mut c = match std::fs::read_to_string(&path) {
             Ok(s) => Self::parse(&s).unwrap_or_else(|| {
                 let (c, bad) = Self::parse_by_field(&s);
-                if cfg!(target_os = "android") {
+                if cfg!(any(windows, target_os = "android")) {
                     // Если JSON вообще не разобрать, вход нельзя безопасно отделить от настроек.
                     if let Some(clean) = sanitized_copy(&s) {
                         let _ = write_private(&backup, &clean);
@@ -349,8 +358,9 @@ impl Config {
         }
         // Спрятать некуда (Linux без связки ключей) — открытым текстом, в файле только для владельца.
         disk.token_plain = if disk.token_sealed.is_none() { self.token.clone() } else { None };
-        if cfg!(target_os = "android") && (disk.token_plain.is_some() || (self.refresh_token.is_some() && disk.refresh_sealed.is_none())) {
-            return Err(std::io::Error::other("не удалось защитить вход в Android Keystore"));
+        if cfg!(any(windows, target_os = "android")) && (disk.token_plain.is_some() || (self.refresh_token.is_some() && disk.refresh_sealed.is_none())) {
+            return Err(std::io::Error::other(if cfg!(windows) { "не удалось защитить вход через DPAPI" }
+                else { "не удалось защитить вход в Android Keystore" }));
         }
         let bytes = serde_json::to_vec_pretty(&disk)?;
         let path = dir().join("config.json");
@@ -414,36 +424,11 @@ pub fn chain(e: &dyn std::error::Error) -> String {
     s
 }
 
-/// Старые вызовы могут содержать адрес, идентификатор или текст ответа сервера.
-/// На Android оставляем только место, где обнаружена ошибка.
-#[cfg(target_os = "android")]
+/// Старые вызовы могут содержать адрес, идентификатор или текст ответа
+/// сервера. В журнал передаём только место вызова, без содержимого строки.
 #[track_caller]
 pub fn log(_: impl AsRef<str>) {
     crate::diagnostics::fault(std::panic::Location::caller());
-}
-
-/// Лог в log.txt папки настроек.
-#[cfg(not(target_os = "android"))]
-pub fn log(msg: impl AsRef<str>) {
-    let msg = msg.as_ref();
-    #[cfg(debug_assertions)]
-    eprintln!("{msg}");
-    // Тесты нарочно вызывают ошибки («Лайк не сохранился: offline»): настоящему журналу они не нужны.
-    if cfg!(test) {
-        return;
-    }
-    let _ = std::fs::create_dir_all(dir());
-    let path = dir().join("log.txt");
-    if std::fs::metadata(&path).map(|m| m.len() > 512 * 1024).unwrap_or(false) {
-        let _ = std::fs::remove_file(&path);
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let _ = writeln!(f, "[{t}] {msg}");
-    }
 }
 
 pub fn now_secs() -> u64 {

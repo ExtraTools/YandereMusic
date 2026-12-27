@@ -1,6 +1,8 @@
 // Общее состояние интерфейса (глобал App) и переводы (T).
 // Rust пишет сюда данные и подписывается на колбэки.
 
+import { VersionGlyph } from "../shared/ui/update.slint";
+import { ReleaseLine, ReleaseNote } from "../shared/ui/release.slint";
 import { Page, PlaylistCardAction, PlaylistCardState, ShortcutItem, TrackItem, DiskRow, AboutLine, PinItem, CardItem, ChartRow, SearchHistoryRow, HistRow, HistTab, LTab, LBlock, LyricLine, MenuEntry, WaveSettingGroup, WheelEntry, TopArtistItem, InfoLine, VibeRoomItem, PickItem, RadioItem, RadioGroup } from "models.slint";
 
 // Перевод: русская строка → строка выбранного языка (словари оригинала, см. src/i18n.rs).
@@ -35,8 +37,16 @@ export global App {
     // Значок на месте обложки (тосты повтора и перемешивания); приглушён, когда режим выключен.
     in property <image> toast-icon;
     in property <bool> toast-icon-unset;
-    // Новая версия на GitHub (src/update.rs): пусто — обновлений нет.
+    // Номер RS общий с Android. update-version заполняется только для обновлений ПК.
     in property <string> update-version;
+    in property <string> update-platform;
+    in property <string> update-notes;
+    in property <string> version-info;
+    in property <[ReleaseNote]> history;
+    pure callback release-lines(string) -> [ReleaseLine];
+    in property <[VersionGlyph]> installed-glyphs;
+    in property <[VersionGlyph]> available-glyphs;
+    in property <bool> update-checking;
     // Установщик скачивается.
     in property <bool> update-busy;
     in property <bool> update-install-supported;
@@ -130,6 +140,7 @@ export global App {
     in property <bool> wave-context;
     // Формат играющего файла, как у мода PulseSync: «MP3 320».
     in property <string> track-format;
+    in property <string> signal-desc;
     in property <[WaveSettingGroup]> wave-settings;
     in-out property <bool> wave-settings-open;
     in property <[RadioItem]> radio-tiles;
@@ -492,8 +503,54 @@ export global App {
     in property <bool> less-ai;
     in property <string> download-dir;
     in property <bool> download-flac;
+    in property <bool> fonts-ready;
+    in property <image> aura;
+    in property <bool> portable;
+    in property <string> downloading-id;
+    in property <int> local-revision;
+    pure callback saved(string, int) -> bool;
+    in property <int> save-quality;
+    in property <bool> auto-save;
+    in property <bool> wifi-only;
+    in property <bool> queue-active;
+    in property <bool> queue-paused;
+    in property <string> queue-status;
+    in property <string> queue-resume;
+    in property <string> queue-retry;
+    in property <string> queue-likes;
+    in property <[string]> save-paths;
+    in-out property <bool> releases-open;
+    in-out property <bool> update-settings-open;
+    changed releases-open => { if !self.releases-open { self.update-settings-open = false; } }
+    in-out property <bool> log-open;
+    in property <bool> reading-log;
+    in property <bool> diagnostics;
+    in property <string> log-text;
+    in-out property <bool> timer-open;
+    in property <string> sleep-left;
+    in property <bool> sleep-after-track;
+    callback sleep-timer(int);
+    out property <bool> panel-open: releases-open || memory-open || downloads-open || save-dialog || log-open || timer-open;
+    in property <float> queue-fraction;
+    in property <string> save-title;
+    in property <string> save-description;
+    in-out property <bool> save-dialog;
+    in-out property <bool> save-prefs;
+    in-out property <bool> downloads-open;
+    in-out property <bool> memory-open;
+    in property <bool> cache-audio;
+    in property <int> music-limit;
+    in property <int> art-limit;
+    in property <string> audio-usage;
+    in property <string> cover-usage;
+    in property <string> local-status;
+    callback storage-action(string);
+    callback choose-save(int);
+    callback cache-limit(bool, int);
+
     in property <bool> log-volume;
     in property <bool> wave-motion;
+    in property <bool> wide-wave;
     in property <bool> crossfade;
     in property <int> crossfade-secs;
     // Режим работы: «Плавный» — анимации и кэш слоёв, «Лёгкий» — без них.

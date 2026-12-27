@@ -426,7 +426,8 @@ component QualityItem inherits Rectangle {
 // «Настройки звука»: выбор качества и эквалайзер.
 component SoundSettingsContent inherits Rectangle {
     width: 430px;
-    height: 353px + eq-block.height;
+    property <length> extra: App.has-track && App.track-format != "" ? (App.signal-desc == "" ? 48px : 72px) : 0px;
+    height: 353px + eq-block.height + extra;
     property <bool> presets-open;
     in property <length> visible-top;
     in property <length> visible-height;
@@ -455,9 +456,38 @@ component SoundSettingsContent inherits Rectangle {
         }
     }
 
+    if root.extra > 0px: Rectangle {
+        x: 20px;
+        y: 62px;
+        width: parent.width - 40px;
+        height: root.extra - 6px;
+        border-radius: 15px;
+        background: Theme.controls-color-secondary-default-enabled;
+        Icon { x: 13px; size: 20px; source: Icons.nav-wave; colorize: Theme.dark ? #ffe000 : #221905; }
+        VerticalLayout {
+            x: 43px;
+            width: parent.width - 54px;
+            spacing: 2px;
+            alignment: center;
+            Text {
+                text: App.track-format;
+                overflow: elide;
+                font-weight: 680;
+                font-size: 15px;
+                color: Theme.controls-color-primary-text-enabled-variant;
+            }
+            if App.signal-desc != "": Text {
+                text: App.signal-desc;
+                color: Theme.controls-color-primary-text-enabled;
+                font-size: 13px;
+                overflow: elide;
+            }
+        }
+    }
+
     QualityItem {
         x: 1px;
-        y: 69px;
+        y: 69px + root.extra;
         width: 428px;
         height: 82px;
         title: T.t("Превосходное");
@@ -467,7 +497,7 @@ component SoundSettingsContent inherits Rectangle {
     }
     QualityItem {
         x: 1px;
-        y: 151px;
+        y: 151px + root.extra;
         width: 428px;
         height: 64px;
         title: T.t("Оптимальное");
@@ -477,7 +507,7 @@ component SoundSettingsContent inherits Rectangle {
     }
     QualityItem {
         x: 1px;
-        y: 215px;
+        y: 215px + root.extra;
         width: 428px;
         height: 64px;
         title: T.t("Экономичное");
@@ -488,7 +518,7 @@ component SoundSettingsContent inherits Rectangle {
 
     Label {
         x: 25px;
-        y: 303px;
+        y: 303px + root.extra;
         text: T.t("Эквалайзер");
         font-size: Theme.font-size-label-l;
         font-weight: 500;
@@ -496,7 +526,7 @@ component SoundSettingsContent inherits Rectangle {
     }
     Rectangle {
         x: 373px;
-        y: 305px;
+        y: 305px + root.extra;
         width: 32px;
         height: 20px;
         border-radius: 10px;
@@ -521,7 +551,7 @@ component SoundSettingsContent inherits Rectangle {
 
     // Как у оригинала: выключенный эквалайзер сворачивается за 0,2 с, окно становится ниже.
     eq-block := Rectangle {
-        y: 325px;
+        y: 325px + root.extra;
         height: App.eq-on ? 259px : 0;
         clip: true;
         opacity: App.eq-on ? 1 : 0;

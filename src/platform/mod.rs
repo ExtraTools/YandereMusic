@@ -72,7 +72,11 @@ impl PlatformHandles {
 
 /// Инициализировать папки данных и хранилище секретов десктопа.
 pub fn init_config() {
-    let dir = yamusic_core::config::resolve_app_dir(&sys::config_base());
+    let standard = || yamusic_core::config::resolve_app_dir(&sys::config_base());
+    #[cfg(windows)]
+    let dir = portable_dir().unwrap_or_else(standard);
+    #[cfg(not(windows))]
+    let dir = standard();
     #[cfg(windows)]
     let cache_dir = dir.clone();
     #[cfg(not(windows))]
@@ -82,6 +86,14 @@ pub fn init_config() {
         seal: secret::seal,
         forget: secret::forget,
     });
+}
+
+/// Маркер поставляется только в ZIP. Запуск установленной копии не меняет профиль ZIP.
+#[cfg(windows)]
+pub fn portable_dir() -> Option<std::path::PathBuf> {
+    let path = std::env::current_exe().ok()?;
+    let folder = path.parent()?;
+    folder.join("portable.flag").is_file().then(|| folder.join("Data"))
 }
 
 /// Ранняя настройка процесса до создания окна (AUMID на Windows, имя аудиопотока на Linux).

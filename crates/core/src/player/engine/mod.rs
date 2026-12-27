@@ -754,7 +754,6 @@ impl Engine {
                 s.uid.clear();
             }
             Cmd::SetSleepTimer(timer) => self.sh().sleep_timer = timer,
-            #[cfg(any(target_os = "android", test))]
             Cmd::Visible(visible) => self.visible = visible,
             Cmd::Pause if self.paused => {}
             Cmd::Resume => self.resume(),

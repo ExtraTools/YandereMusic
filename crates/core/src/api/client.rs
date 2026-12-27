@@ -158,13 +158,11 @@ fn error_kind(error: &reqwest::Error) -> &'static str {
 }
 
 /// Время до заголовков. В журнал не попадают ни сам запрос, ни тело ответа.
-fn request(rb: RequestBuilder, _class: &'static str) -> Res<reqwest::blocking::Response> {
-    #[cfg(any(target_os = "android", test))]
+fn request(rb: RequestBuilder, class: &'static str) -> Res<reqwest::blocking::Response> {
     let start = std::time::Instant::now();
     let result = rb.send();
-    #[cfg(any(target_os = "android", test))]
     crate::diagnostics::http(
-        _class,
+        class,
         result.as_ref().map(|r| r.status().as_u16()).map_err(error_kind),
         start.elapsed(),
     );
@@ -323,7 +321,6 @@ impl Api {
 
     /// В очереди остаётся только непрозрачная метка входа. Для чтения
     /// сохранённых задач не нужен запрос к серверу или расшифровка токена на диске.
-    #[cfg(target_os = "android")]
     pub fn download_scope(&self) -> Option<String> {
         if self.token.is_empty() { return None; }
         let mut digest = Sha256::new();
@@ -334,7 +331,6 @@ impl Api {
 
     /// Отдельный пул загрузки не заимствует мобильные соединения плеера.
     /// При пропаже адреса Wi-Fi сокет не сможет перейти на сотовую сеть.
-    #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
     pub fn on_wifi(&self, address: std::net::IpAddr) -> Res<Self> {
         let http = Self::api_builder().timeout(STREAM_TIMEOUT).local_address(address).build().map_err(network_error)?;
         Ok(Self { stream_http: http.clone(), http, token: self.token.clone(), #[cfg(test)] test_base: self.test_base.clone() })

@@ -1,5 +1,8 @@
 //! Проверяем исходные модули истории и номера версии без рендера Slint.
+struct ReleaseLine { platform: String, text: String }
+
 struct ReleaseNote {
+    platform: String,
     version: String,
     notes: String,
 }
@@ -30,5 +33,20 @@ fn current_snapshot_includes_skipped_versions_in_order() {
         let note = ReleaseNote::from(row);
         assert_eq!(note.version, bundled.version);
         assert_eq!(note.notes, bundled.notes);
+        assert_eq!(note.platform, bundled.platform);
     }
+}
+
+#[test]
+fn shared_history_keeps_platform_and_bullet_boundaries() {
+    let list = history::releases();
+    assert_eq!(list[0].platform, "all");
+    assert_eq!(list[1].platform, "android");
+    let lines = history::lines("• ПК\n\n• Android: Музыка: тест\n• Windows: ПК\n• Общее: Текст");
+    assert_eq!(lines[0].text, "ПК");
+    assert_eq!(lines[0].platform, "");
+    assert_eq!(lines[1].text, "Музыка: тест");
+    assert_eq!(lines[1].platform, "android");
+    assert_eq!(lines[2].platform, "pc");
+    assert_eq!(lines[3].platform, "all");
 }

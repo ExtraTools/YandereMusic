@@ -1,6 +1,6 @@
 [package]
 name = "yamusic-rs"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
 rust-version = "1.101"
 license = "GPL-3.0-only"
@@ -16,9 +16,10 @@ exclude = ["android"]
 [dependencies]
 yamusic-core = { path = "crates/core", features = ["socks"] }
 skia-safe = { version = "0.159.0", default-features = false }
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "unstable-fontique-012", "unstable-winit-030"] }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia-software", "unstable-fontique-012", "unstable-winit-030"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls", "form", "query", "gzip", "socks"] }
 serde_json = "1"
+serde = { version = "1", features = ["derive", "rc"] }
 sha2 = "0.11"
 base64 = "0.23"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
@@ -38,6 +39,10 @@ features = [
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_DataExchange",
+  "Win32_Storage_FileSystem",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
   "Win32_UI_Shell",
   "Win32_System_Registry",
   "Win32_Security_Cryptography",

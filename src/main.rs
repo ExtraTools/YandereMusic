@@ -10,14 +10,16 @@ mod sprites;
 mod vibe;
 mod yandex_id;
 
-/// С `panic = "abort"` и без консоли паника закрывает приложение без следа. Пишем в log.txt
-/// поток, сообщение и место: стек в сборке со `strip` — одни адреса.
+/// Событие сбоя не содержит текст исключения, токены или пути пользователя.
 fn log_panics() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let thread = std::thread::current();
-        yamusic_core::config::log(format!("паника в потоке «{}»: {}", thread.name().unwrap_or("без имени"), info.to_string().replace('\n', " ")));
+        yamusic_core::diagnostics::event("Приложение", "Аварийное завершение");
+        yamusic_core::diagnostics::finish();
+        #[cfg(debug_assertions)]
         default(info);
+        #[cfg(not(debug_assertions))]
+        let _ = (&default, info);
     }));
 }
 

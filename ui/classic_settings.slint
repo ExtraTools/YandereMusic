@@ -367,7 +367,7 @@ export component ClassicSettings inherits Rectangle {
             Rectangle { height: 16px; }
             Rectangle {
                 height: 220px;
-                LinkText { x: 0px; y: 0px; width: 372px; text: T.t("Проверить обновления"); clicked => { App.setting("update-check"); } }
+                LinkText { x: 0px; y: 0px; width: 372px; text: T.t("Обновления"); clicked => { App.releases-open = true; } }
                 LinkText { x: 372px; y: 0px; width: 372px; text: T.t("Написать разработчикам"); clicked => { App.open-url(App.repository + "/issues"); } }
                 LinkText { x: 0px; y: 44px; width: 372px; text: T.t("Исходный код"); clicked => { App.open-url(App.repository); } }
                 LinkText { x: 372px; y: 44px; width: 372px; text: T.t("Лицензионное соглашение"); clicked => { App.open-url("https://yandex.ru/legal/music_mobile_agreement?lang=" + T.lang); } }

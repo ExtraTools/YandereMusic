@@ -2,45 +2,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer, Timer};
-use yamusic_core::api::{target, Album, Card, Pin, Playlist, RadioStation, SearchHistoryEntry, Track};
+use yamusic_core::api::{Album, Card, Pin, Playlist, RadioStation, SearchHistoryEntry, Track};
 use yamusic_core::config::Config;
 use yamusic_core::data::net_store::{Data, Net};
 use yamusic_core::player::trailer::Trailer;
 
 use super::scroll_memory;
-
-/// Активная загрузка списка треков, которую можно отменить.
-pub(super) struct ListDownload {
-    pub uid: String,
-    pub list_key: String,
-    pub stop: Arc<AtomicBool>,
-    pub done: usize,
-    pub total: usize,
-    pub active_id: Option<String>,
-}
-
-impl ListDownload {
-    pub(super) fn matches(&self, uid: &str, list_key: Option<&str>) -> bool {
-        let Some(key) = list_key else { return false };
-        self.uid == uid && self.list_key == Self::key(uid, key)
-    }
-
-    pub(super) fn stop_for(&self, uid: &str, list_key: Option<&str>) -> Option<&AtomicBool> {
-        self.matches(uid, list_key).then_some(&self.stop)
-    }
-
-    pub(super) fn pct(&self) -> i32 {
-        (self.done * 100).checked_div(self.total).map_or(0, |p| p.min(100) as i32)
-    }
-
-    pub(super) fn key(uid: &str, key: &str) -> String {
-        if key == "likes" { target::playlist(uid, 3) } else { key.to_string() }
-    }
-}
 
 /// Живое пятно «Моей волны»: что уже отправлено потоку анимации, повторно одно и то же не шлётся.
 #[derive(Default)]
@@ -113,8 +83,7 @@ pub(super) struct ListState {
     pub view: Vec<usize>,
     /// Только что созданный плейлист: когда откроется, сразу править название.
     pub rename_key: Option<String>,
-    /// Аккаунт и ключ списка, для которого можно отменить загрузку.
-    pub download: Option<ListDownload>,
+
 }
 
 #[derive(Default)]
@@ -186,7 +155,12 @@ impl Default for LyricsState {
 
 #[derive(Default)]
 pub(super) struct PlaybackUiState {
-    pub queue_ids: Vec<String>,
+    pub signal: Option<(yamusic_core::player::AudioOrigin, yamusic_core::audio::decode::SignalInfo)>,
+    pub sleep: Option<(bool, u64)>,
+    /// Ядро сохраняет тот же Arc, пока состав и метаданные очереди не менялись.
+    pub queue: Arc<[Track]>,
+    pub queue_classic: bool,
+    pub queue_source: Option<yamusic_core::player::Source>,
     pub trailer: Option<Trailer>,
     pub plays_sent: u64,
 }
@@ -262,8 +236,4 @@ impl State {
         }
     }
 
-    pub(super) fn download_stop(&self) -> Option<&AtomicBool> {
-        self.list.shown.as_ref()?;
-        self.list.download.as_ref()?.stop_for(&self.uid, self.list.key.as_deref())
-    }
 }

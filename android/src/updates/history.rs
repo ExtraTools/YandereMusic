@@ -1,13 +1,18 @@
 //! Порядок задаёт versionCode. Повторный выпуск с тем же именем не дублирует строку.
-use crate::ReleaseNote;
+use crate::{ReleaseLine, ReleaseNote};
 use std::collections::HashSet;
 
-const HISTORY: &str = include_str!("../../../CHANGELOG.md");
-const PREFIX: &str = "https://github.com/ExtraTools/YandereMusic/releases/tag/v";
+#[path = "../../../shared/history.rs"]
+mod bundled;
+use bundled::{header, notes, platform, HISTORY};
+pub(crate) use bundled::{lines, releases};
+#[cfg(test)]
+use bundled::PREFIX;
 
 pub(super) struct Entry {
     pub version: String,
     pub notes: String,
+    pub platform: &'static str,
 }
 
 impl From<Entry> for ReleaseNote {
@@ -15,35 +20,9 @@ impl From<Entry> for ReleaseNote {
         Self {
             version: entry.version.into(),
             notes: entry.notes.into(),
+            platform: entry.platform.into(),
         }
     }
-}
-
-fn numeric_version(name: &str) -> bool {
-    name.len() <= 32
-        && matches!(name.split('.').count(), 2 | 3)
-        && name
-            .split('.')
-            .all(|s| s.parse::<u32>().is_ok_and(|n| n.to_string() == s))
-}
-
-fn header(line: &str) -> Option<(&str, u32)> {
-    let (version, url) = line.split_once("](")?;
-    let (tag, number) = url
-        .strip_prefix(PREFIX)?
-        .strip_suffix(')')?
-        .rsplit_once("-build")?;
-    let code: u32 = number.parse().ok()?;
-    // Короткие теги 1.7 и 1.8 использовались и для первых исправлений.
-    let short = matches!(
-        (tag, version, code),
-        ("1.7", "1.7.1", 9) | ("1.8", "1.8.1", 11)
-    );
-    (numeric_version(version)
-        && (version == tag || short)
-        && (1..=2_100_000_000).contains(&code)
-        && number == code.to_string())
-    .then_some((version, code))
 }
 
 pub(super) fn previous(build: Option<u64>) -> &'static str {
@@ -57,21 +36,6 @@ pub(super) fn previous(build: Option<u64>) -> &'static str {
     older
         .find(|&(_, number)| Some(u64::from(number)) == build)
         .map_or(fallback, |(version, _)| version)
-}
-
-fn notes(body: &str) -> String {
-    body.lines()
-        .filter_map(|line| line.strip_prefix("- "))
-        .filter(|s| !s.trim().is_empty() && !s.contains("://"))
-        .take(12)
-        .map(|s| {
-            let text: String = s.chars().filter(|c| !c.is_control()
-                && !matches!(c, '*' | '`' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-                .take(300).collect();
-            format!("• {text}")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// Из снимка тега берём строго промежуточные записи. Заголовки доступной и
@@ -111,6 +75,7 @@ pub(super) fn missing(
         rows.push(Entry {
             version: name.to_owned(),
             notes,
+            platform: platform(body),
         });
     }
     None
@@ -124,22 +89,6 @@ pub(super) fn intermediate(rows: Vec<Entry>) -> Vec<ReleaseNote> {
         .collect();
     rows.into_iter().filter(|row| known.insert(row.version.clone()))
         .map(ReleaseNote::from).collect()
-}
-
-pub(crate) fn releases() -> Vec<ReleaseNote> {
-    let mut seen = HashSet::new();
-    HISTORY
-        .split("\n## [")
-        .skip(1)
-        .filter_map(|section| {
-            let (title, body) = section.split_once('\n')?;
-            let (name, _) = header(title.trim_end_matches('\r'))?;
-            seen.insert(name).then(|| ReleaseNote {
-                version: name.into(),
-                notes: notes(body).into(),
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -178,7 +127,7 @@ mod tests {
     #[test]
     fn intermediate_skips_installed_and_older_reissues() {
         let rows = ["1.9.2", env!("ANDROID_VERSION_NAME"), "123.45.67", "123.45.67", "1.9.1"].map(|v| Entry {
-            version: v.to_string(), notes: "Описание".to_string(),
+            version: v.to_string(), notes: "Описание".to_string(), platform: "android",
         });
         let result = intermediate(Vec::from(rows));
         assert_eq!(result.len(), 1);

@@ -1,0 +1,210 @@
+export struct ReleaseNote {
+    version: string,
+    notes: string,
+    platform: string,
+}
+
+export struct ReleaseLine {
+    platform: string,
+    text: string,
+}
+
+component PlatformIcon inherits Rectangle {
+    in property <string> platform;
+    in property <color> ink;
+    private property <bool> android: root.platform == "android";
+    private property <bool> pc: root.platform == "pc";
+    Path {
+        width: root.width; height: root.height;
+        viewbox-width: 24; viewbox-height: 24;
+        stroke: root.android ? transparent : root.ink;
+        stroke-width: 2px; stroke-line-cap: round; stroke-line-join: round;
+        fill: root.android ? root.ink : transparent;
+        fill-rule: evenodd;
+        commands: root.android
+            ? "M1 18a11 11 0 0 1 5.1-9.31L3.95 4.93a.75.75 0 1 1 1.3-.76l2.17 3.8a11 11 0 0 1 9.16 0l2.17-3.8a.75.75 0 1 1 1.3.76L17.9 8.7A11 11 0 0 1 23 18H1ZM6.6 14.45a1.05 1.05 0 1 0 0-2.1a1.05 1.05 0 1 0 0 2.1ZM17.4 14.45a1.05 1.05 0 1 0 0-2.1a1.05 1.05 0 1 0 0 2.1Z"
+            : root.pc ? "M4.5 3.5h15a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 15V6a2.5 2.5 0 0 1 2.5-2.5ZM12 17.5v3.3m-4.2 0h8.4"
+            : "M11 16H3a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h15a2 2 0 0 1 2 2v1.5M9 16v4m-3 0h5M16 9h4.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H16a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM18 19.5h1";
+    }
+}
+
+component PlatformBadge inherits Rectangle {
+    in property <string> platform;
+    in property <bool> dark;
+    in property <bool> compact;
+    private property <bool> android: root.platform == "android";
+    private property <bool> pc: root.platform == "pc";
+    out property <string> label: root.android ? "Только Android" : root.pc ? "Только ПК" : "Общее";
+    private property <color> ink: root.android ? (root.dark ? #66f3ae : #006f43)
+        : root.pc ? (root.dark ? #94bfff : #184eab) : (root.dark ? #ffdf62 : #785400);
+    private property <length> pad: root.compact ? 8px : 10px;
+    height: root.compact ? 25px : 28px;
+    width: tag.preferred-width + icon.width + 5px + root.pad * 2;
+    border-radius: self.height / 2;
+    background: root.android ? (root.dark ? #59eba91b : #d5f8e7)
+        : root.pc ? (root.dark ? #88b9ff20 : #e1edff) : (root.dark ? #ffde521a : #fff2bd);
+    icon := PlatformIcon {
+        x: root.pad;
+        width: root.compact ? 15px : 17px; height: self.width;
+        platform: root.platform; ink: root.ink;
+    }
+    tag := Text {
+        x: icon.x + icon.width + 5px;
+        text: root.label;
+        color: root.ink; font-size: root.compact ? 12px : 13px; font-weight: 700;
+        vertical-alignment: center;
+    }
+}
+
+// Ряды ставятся вплотную. Каждая часть линии остаётся внутри своего ряда,
+// а при раскрытии меняется только высота области под его заголовком.
+export component ReleaseRow inherits Rectangle {
+    in property <string> version;
+    in property <string> notes;
+    pure callback release-lines(string) -> [ReleaseLine];
+    private property <[ReleaseLine]> lines: root.release-lines(root.notes);
+    private property <length> body-size: clamp(root.width / 23, 14px, 16px);
+    private property <length> heading-size: clamp(root.width / 22, 15px, 19px);
+    private property <color> body-ink: root.dark ? #d9d9df : #2c2d35;
+    in property <string> platform;
+    in property <string> display-font: "Manrope";
+    in property <bool> dark: true;
+    in property <bool> motion: true;
+    in property <bool> available;
+    in property <bool> installed;
+    in property <bool> last;
+    in property <bool> initial;
+    private property <bool> toggled;
+    changed version => { root.toggled = false; }
+    changed notes => { root.toggled = false; }
+    private property <bool> expanded: root.notes != "" && root.toggled != root.initial;
+    private property <float> reveal: root.expanded ? 1 : 0;
+    animate reveal { duration: root.motion ? 210ms : 0ms; easing: ease-out; }
+    private property <length> axis: 8px;
+    private property <length> inset: root.width < 330px ? 25px : 31px;
+    private property <length> header-height: root.stacked ? 78px : 56px;
+    private property <length> centre: root.stacked ? 22px : root.header-height / 2;
+    private property <bool> stacked: root.width < root.inset + number.preferred-width + badge.width + 43px;
+    private property <color> line: root.dark ? #303138 : #d2d3db;
+    private property <color> secondary: root.dark ? #aaaab5 : #5c5c67;
+    private property <color> accent: root.available ? (root.dark ? #64f5ac : #087e49)
+        : root.dark ? #ffe600 : #976900;
+    height: !root.visible ? 0px : root.header-height + root.reveal * (details.preferred-height + 16px);
+
+    if !root.initial: Rectangle {
+        x: root.axis - 1px; y: 0px; width: 2px; height: root.centre;
+        background: root.line;
+    }
+    if !root.last: Rectangle {
+        x: root.axis - 1px; y: root.centre; width: 2px;
+        height: max(0px, root.height - root.centre);
+        background: root.initial ? @linear-gradient(180deg, root.accent, root.line 94%) : root.line;
+    }
+    Rectangle {
+        width: root.initial ? 13px : 9px;
+        height: self.width; border-radius: self.width / 2;
+        x: root.axis - self.width / 2; y: root.centre - self.height / 2;
+        background: root.initial || root.installed ? root.accent : root.dark ? #84848d : #7c7d88;
+    }
+    Rectangle {
+        x: 0; y: 0; height: root.header-height; width: root.width;
+        accessible-role: button;
+        accessible-label: "Версия " + root.version + ". " + badge.label
+            + (root.available ? ". Доступно обновление" : root.installed ? ". Текущая версия" : "");
+        accessible-enabled: root.notes != "";
+        accessible-expandable: root.notes != "";
+        accessible-expanded: root.expanded;
+        accessible-action-default => { if root.notes != "" { root.toggled = !root.toggled; } }
+        accessible-action-expand => { if !root.expanded { root.toggled = !root.initial; } }
+        Rectangle {
+            x: root.inset - 6px; width: parent.width - self.x;
+            height: parent.height - 4px; border-radius: 12px;
+            background: tap.pressed ? root.secondary.with-alpha(0.16)
+                : tap.has-hover && tap.enabled ? root.secondary.with-alpha(0.075) : transparent;
+        }
+        number := Text {
+            x: root.inset; y: root.centre - self.height / 2;
+            width: min(self.preferred-width, max(0px, root.width - self.x - 30px));
+            text: root.version;
+            color: root.dark ? (root.initial || root.expanded ? #fafafa : #e4e3e7) : #141419;
+            font-family: root.display-font;
+            font-size: root.initial ? clamp(root.width / 14, 22px, 26px) : clamp(root.width / 17, 18px, 22px);
+            font-weight: 800; vertical-alignment: center; overflow: elide;
+        }
+        badge := PlatformBadge {
+            x: root.stacked ? root.inset : number.x + number.width + 11px;
+            y: root.stacked ? 41px : root.centre - self.height / 2;
+            dark: root.dark; platform: root.platform; compact: root.width < 330px;
+        }
+        if root.notes != "": Path {
+            x: parent.width - 23px; y: root.centre - self.height / 2;
+            width: 19px; height: 19px;
+            viewbox-width: 20; viewbox-height: 20;
+            stroke: root.secondary; stroke-width: 1.8px;
+            stroke-line-cap: round; stroke-line-join: round;
+            transform-rotation: root.reveal * 180deg;
+            commands: "M5 8L10 13L15 8";
+        }
+        tap := TouchArea {
+            enabled: root.notes != "";
+            mouse-cursor: pointer;
+            clicked => { root.toggled = !root.toggled; }
+        }
+    }
+    Rectangle {
+        x: root.inset; y: root.header-height;
+        width: max(0px, parent.width - self.x - 4px);
+        height: max(0px, root.height - self.y);
+        visible: root.reveal > 0;
+        clip: true;
+        details := VerticalLayout {
+            x: 0; y: 2px; width: parent.width; height: self.preferred-height;
+            alignment: start; spacing: 8px;
+            for point[i] in (root.reveal > 0 ? root.lines : []): VerticalLayout {
+                // У соседних пунктов одной платформы общий заголовок.
+                property <bool> heading: point.platform != ""
+                    && (i == 0 || root.lines[i - 1].platform != point.platform);
+                padding-top: self.heading && i > 0 ? 7px : 0px;
+                spacing: 4px;
+                if self.heading: HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        width: root.heading-size * 1.12;
+                        PlatformIcon {
+                            width: parent.width; height: self.width;
+                            platform: point.platform;
+                            ink: root.dark ? #ffe600 : #976900;
+                        }
+                    }
+                    Text {
+                        text: point.platform == "pc" ? "На компьютере"
+                            : point.platform == "android" ? "На Android" : "На обеих платформах";
+                        font-family: root.display-font; font-size: root.heading-size;
+                        font-weight: 760; letter-spacing: -0.4px;
+                        color: root.dark ? #fff : #141419; wrap: word-wrap;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 9px;
+                    if point.platform == "": Rectangle {
+                        width: 6px;
+                        Rectangle {
+                            y: root.body-size * 0.48;
+                            width: 5px; height: 5px; border-radius: 2.5px;
+                            background: root.dark ? #c9c8d0 : #676873;
+                        }
+                    }
+                    Text {
+                        text: point.text; color: root.body-ink;
+                        font-size: root.body-size; font-weight: 500;
+                        letter-spacing: -0.18px; wrap: word-wrap;
+                    }
+                }
+            }
+            if root.reveal > 0 && root.lines.length == 0: Text {
+                text: root.notes; color: root.body-ink;
+                font-size: root.body-size; wrap: word-wrap;
+            }
+        }
+    }
+}

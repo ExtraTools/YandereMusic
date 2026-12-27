@@ -1,0 +1,687 @@
+// Центр загрузок, память и обновления. Очередь принадлежит приложению,
+// закрытие окна не ставит её на паузу.
+
+import { App } from "state.slint";
+import { Theme } from "theme.slint";
+import { ReleaseRow } from "../shared/ui/release.slint";
+import { UpdateArt } from "../shared/ui/update.slint";
+import { Icons, Icon, ScrollBar } from "widgets.slint";
+
+component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> accent;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 44px;
+    border-radius: 22px;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    background: accent ? (area.has-hover ? #ffeb52 : #ffe000)
+        : area.has-hover ? Theme.controls-color-secondary-default-hovered : Theme.controls-color-secondary-default-enabled;
+    opacity: !enabled ? 0.6 : area.pressed ? 0.76 : 1;
+    animate opacity { duration: App.motion ? 100ms : 0ms; }
+    Text {
+        text: root.label;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-size: 15px;
+        font-weight: 720;
+        color: root.danger ? (Theme.dark ? #ff887d : #a63128) : root.accent ? #080808 : Theme.controls-color-primary-text-enabled-variant;
+        overflow: elide;
+    }
+    area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Row inherits Rectangle {
+    in property <string> title;
+    in property <string> desc;
+    in property <bool> toggle;
+    in property <bool> on;
+    in property <bool> choice;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: desc == "" ? 54px : 72px;
+    accessible-role: button;
+    accessible-label: title + (desc == "" ? "" : ". " + desc);
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    border-radius: 18px;
+    border-width: choice && on ? 1px : 0px;
+    border-color: Theme.dark ? #ffe000 : #bb9100;
+    background: area.has-hover ? Theme.controls-color-secondary-default-hovered
+        : choice && on ? #ffde0015 : Theme.controls-color-secondary-default-enabled;
+    opacity: enabled ? 1 : 0.52;
+    animate background { duration: App.motion ? 140ms : 0ms; }
+    VerticalLayout {
+        x: 18px;
+        width: parent.width - (root.toggle ? 96px : 70px);
+        alignment: center;
+        spacing: 3px;
+        Text {
+            text: root.title;
+            color: Theme.controls-color-primary-text-enabled-variant;
+            font-weight: 680;
+            font-size: 16px;
+            overflow: elide;
+        }
+        if root.desc != "": Text {
+            text: root.desc;
+            color: Theme.controls-color-primary-text-enabled;
+            font-size: 13px;
+            overflow: elide;
+        }
+    }
+    if toggle: Rectangle {
+        width: 44px;
+        height: 26px;
+        x: parent.width - 61px;
+        border-radius: 13px;
+        background: root.on ? #ffe000 : Theme.dark ? #55555c : #b4b4be;
+        Rectangle {
+            x: root.on ? 21px : 3px;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: root.on ? #181719 : white;
+            animate x { duration: App.motion ? 165ms : 0ms; easing: ease-out; }
+        }
+    }
+    if choice: Rectangle {
+        width: 21px;
+        height: 21px;
+        x: parent.width - 42px;
+        border-radius: 11px;
+        border-width: root.on ? 6px : 2px;
+        border-color: root.on ? (Theme.dark ? #ffe000 : #aa8700) : Theme.controls-color-primary-text-enabled;
+    }
+    if !toggle && !choice: Icon {
+        x: parent.width - 40px;
+        source: Icons.arrow-right-small;
+        colorize: Theme.controls-color-primary-text-enabled;
+        size: 20px;
+    }
+    area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Detail inherits Text {
+    font-size: 14px;
+    color: Theme.controls-color-primary-text-enabled;
+    wrap: word-wrap;
+}
+
+component Capacity inherits VerticalLayout {
+    in property <bool> music;
+    in property <string> title;
+    in property <string> usage;
+    property <int> value: music ? App.music-limit : App.art-limit;
+    property <[int]> sizes: music ? [128, 256, 512, 1024, 2048] : [0, 64, 128, 256, 512];
+    spacing: 10px;
+    Rectangle {
+        height: 32px;
+        Text {
+            x: 2px;
+            text: root.title;
+            font-size: 18px;
+            font-weight: 760;
+            color: Theme.controls-color-primary-text-enabled-variant;
+        }
+        Detail {
+            x: parent.width - self.preferred-width - 2px;
+            text: root.usage == "" ? "Считаем…" : root.usage;
+        }
+    }
+    HorizontalLayout {
+        spacing: 5px;
+        for mb in root.sizes: Action {
+            accent: mb == root.value && (!root.music || App.cache-audio);
+            label: mb == 0 ? "Выкл." : mb >= 1024 ? (mb / 1024) + " ГБ" : mb + " МБ";
+            clicked => { App.cache-limit(root.music, mb); }
+        }
+    }
+    Action {
+        label: root.music ? "Очистить кэш музыки" : "Очистить кэш обложек";
+        clicked => { App.storage-action(root.music ? "clear-music" : "clear-covers"); }
+    }
+}
+
+component Memory inherits VerticalLayout {
+    spacing: 12px;
+    Row {
+        title: "Кэшировать музыку";
+        desc: "Слушать повторно без загрузки из сети";
+        toggle: true;
+        on: App.cache-audio;
+        clicked => { App.storage-action("cache"); }
+    }
+    Capacity { music: true; title: "Музыка"; usage: App.audio-usage; }
+    Rectangle { height: 7px; }
+    Capacity { title: "Обложки"; usage: App.cover-usage; }
+    Rectangle { height: 4px; }
+    Detail { text: "Скачанные вручную треки и лайки хранятся отдельно. Очистка кэша их не затронет."; }
+}
+
+component Quality inherits VerticalLayout {
+    spacing: 9px;
+    property <int> selected: App.save-quality;
+    Text {
+        text: App.save-title;
+        color: Theme.controls-color-primary-text-enabled-variant;
+        font-weight: 760;
+        font-size: 21px;
+        overflow: elide;
+    }
+    Detail { text: App.save-description; }
+    if !App.save-prefs && App.queue-likes != "": Action {
+        label: App.queue-likes;
+        clicked => { App.storage-action("likes"); }
+    }
+    Rectangle { height: 4px; }
+    for format[i] in ["Lossless", "MP3 до 320 кбит/с", "MP3 до 192 кбит/с", "Экономичное"]: Row {
+        title: format;
+        desc: ["FLAC, если доступен. Иначе лучший MP3", "Высокое качество", "Меньше места на диске", "Минимум трафика"][i];
+        choice: true;
+        on: i == root.selected;
+        clicked => { root.selected = i; }
+    }
+    if !App.save-prefs: Detail {
+        text: App.save-paths[root.selected];
+        overflow: elide;
+        wrap: no-wrap;
+    }
+    Rectangle { height: 4px; }
+    Action {
+        accent: true;
+        label: App.save-prefs ? "Сохранить" : "Скачать";
+        clicked => { App.choose-save(root.selected); }
+    }
+}
+
+component Downloads inherits VerticalLayout {
+    spacing: 8px;
+    property <bool> forget;
+    if App.queue-status != "": Text {
+        text: App.queue-status;
+        color: Theme.controls-color-primary-text-enabled-variant;
+        font-size: 16px;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+    if App.queue-active: Rectangle {
+        height: 6px;
+        background: Theme.controls-color-secondary-default-enabled;
+        border-radius: 3px;
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(App.queue-fraction, 0, 1);
+            border-radius: 3px;
+            background: #ffe000;
+            animate width { duration: App.motion ? 220ms : 0ms; easing: ease-out; }
+        }
+    }
+    if App.queue-active: HorizontalLayout {
+        spacing: 8px;
+        Action { label: App.queue-paused ? "Продолжить" : "Пауза"; accent: true; clicked => { App.storage-action("pause"); } }
+        Action { label: "Остановить"; clicked => { App.storage-action("cancel"); } }
+    }
+    if !App.queue-active && App.queue-resume != "": Row {
+        title: "Продолжить загрузку";
+        desc: App.queue-resume;
+        clicked => { App.storage-action("resume"); }
+    }
+    if !App.queue-active && App.queue-retry != "": Row {
+        title: "Повторить с ошибками";
+        desc: App.queue-retry;
+        clicked => { App.storage-action("retry"); }
+    }
+    if !App.queue-active && (App.queue-resume != "" || App.queue-retry != ""): Action {
+        danger: root.forget;
+        label: root.forget ? "Убрать все задания из очереди?" : "Очистить очередь";
+        clicked => {
+            if root.forget { App.storage-action("forget"); }
+            root.forget = !root.forget;
+        }
+    }
+    Row {
+        title: App.local-status == "" ? "Ищем файлы…" : App.local-status;
+        desc: App.download-dir;
+        clicked => { App.storage-action("folder"); }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Action { label: "Сменить папку"; enabled: !App.queue-active; clicked => { App.setting("download-dir"); } }
+        Action { label: "Найти файлы"; clicked => { App.storage-action("rescan"); } }
+    }
+    Rectangle { height: 4px; }
+    Row {
+        title: "Качество загрузок";
+        desc: ["Lossless", "MP3 до 320 кбит/с", "MP3 до 192 кбит/с", "Экономичное"][App.save-quality];
+        clicked => { App.storage-action("quality"); }
+    }
+    Row {
+        title: "Скачивать новые лайки";
+        desc: "Когда ставишь лайк на этом компьютере";
+        toggle: true;
+        on: App.auto-save;
+        clicked => { App.storage-action("auto"); }
+    }
+    if !App.linux: Row {
+        title: "Только по Wi-Fi";
+        desc: "Другие подключения приостанавливают загрузку";
+        toggle: true;
+        on: App.wifi-only;
+        clicked => { App.storage-action("wifi"); }
+    }
+    Row {
+        title: "Память и кэш";
+        clicked => { App.storage-action("memory"); }
+    }
+    Detail { text: "Треки можно скачать из меню песни или альбома. Для всей подборки открой «Лайки» и нажми «Скачать всё»."; }
+}
+
+component UpdateTool inherits Rectangle {
+    in property <string> label;
+    in property <bool> gear;
+    callback clicked;
+    width: 44px;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: tap.pressed ? #ffffff38 : tap.has-hover ? #ffffff20 : transparent;
+    animate background { duration: App.motion ? 120ms : 0ms; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Path {
+        width: 23px; height: self.width;
+        viewbox-width: 24; viewbox-height: 24;
+        stroke: white; stroke-width: 2px;
+        stroke-line-cap: round; stroke-line-join: round;
+        commands: root.gear
+            ? "M9.7 2l-.4 2.3-2.6 1.5-2.2-.7-2.3 4L4 10.7v2.7l-1.8 1.5 2.3 4 2.2-.7 2.6 1.5.4 2.3h4.6l.4-2.3 2.6-1.5 2.2.7 2.3-4-1.8-1.5v-2.7l1.8-1.6-2.3-4-2.2.7-2.6-1.5-.4-2.3ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"
+            : "M5.5 5.5L18.5 18.5M18.5 5.5L5.5 18.5";
+    }
+    tap := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component UpdateEntry inherits ReleaseRow {
+    dark: Theme.dark;
+    motion: App.motion;
+    available: self.version == App.update-version;
+    installed: self.version == App.version;
+    release-lines(value) => { return App.release-lines(value); }
+}
+
+component Updates inherits Rectangle {
+    private property <bool> available: App.update-version != "";
+    private property <bool> prepend-release: root.available && (App.history.length == 0 || App.history[0].version != App.update-version);
+    private property <bool> manual: App.update-notify-only || !App.update-can-install;
+    private property <bool> failed: App.update-failed && !App.update-checking;
+    private property <bool> offer-update: root.available && !root.failed;
+    private property <bool> checked: App.update-status != "" && !App.update-checking && !App.update-failed;
+    private property <string> info: root.failed ? App.update-status : App.version-info;
+    private property <length> pad: 25px;
+    private property <color> surface: Theme.dark ? #000 : #fff;
+    private property <color> ink: Theme.dark ? #fff : #19191d;
+    background: root.surface;
+    border-radius: 24px;
+    clip: true;
+    TouchArea { scroll-event(e) => { accept } }
+
+    flick := Flickable {
+        mouse-drag-pan-enabled: false;
+        content-width: self.width;
+        content-height: max(self.height, body.preferred-height);
+        changed content-height => { self.content-y = clamp(self.content-y, self.height - self.content-height, 0px); }
+        body := VerticalLayout {
+            y: 0px;
+            width: flick.width;
+            height: self.preferred-height;
+            alignment: start;
+            UpdateArt {
+                height: clamp(round(root.height * 0.32 / 1px) * 1px, 196px, 234px);
+                expanded: self.height;
+                dark: Theme.dark;
+                amoled: Theme.amoled;
+                glyphs: root.available ? App.available-glyphs : App.installed-glyphs;
+                version: root.available ? App.update-version : App.version;
+                status: App.update-busy ? "Загрузка обновления…" : root.failed ? "Не удалось проверить обновления"
+                    : root.available ? "Доступно для ПК" : self.current ? "На ПК всё актуально" : "Установленная версия";
+                newer: root.offer-update;
+                current: root.checked && !root.available;
+                failed: root.failed;
+                motion: App.motion;
+                checking: App.update-checking;
+            }
+            VerticalLayout {
+                padding-left: root.pad;
+                padding-right: root.pad;
+                padding-bottom: 104px;
+                alignment: start;
+                if root.info != "": HorizontalLayout {
+                    spacing: 10px;
+                    padding-bottom: 20px;
+                    Rectangle {
+                        width: 17px;
+                        Path {
+                            y: 2px; width: 17px; height: 17px;
+                            viewbox-width: 20; viewbox-height: 20;
+                            stroke: Theme.dark ? #b4b3c0 : #545463;
+                            stroke-width: 1.6px; stroke-line-cap: round;
+                            commands: "M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M10 9.5V14 M10 6V6.4";
+                        }
+                    }
+                    Text {
+                        text: root.info;
+                        color: Theme.dark ? #cdcdd4 : #464652;
+                        font-size: 15px; font-weight: 560;
+                        wrap: word-wrap;
+                    }
+                }
+                Text {
+                    text: "История версий";
+                    height: 40px;
+                    font-family: "Manrope";
+                    color: root.ink;
+                    font-weight: 800; font-size: 22px; letter-spacing: -0.65px;
+                    vertical-alignment: top;
+                }
+                if root.prepend-release: UpdateEntry {
+                    version: App.update-version;
+                    platform: App.update-platform;
+                    notes: App.update-notes;
+                    initial: true;
+                    last: App.history.length == 0;
+                }
+                for entry[i] in App.history: UpdateEntry {
+                    version: entry.version;
+                    notes: entry.notes;
+                    platform: entry.platform;
+                    initial: i == 0 && !root.prepend-release;
+                    last: i == App.history.length - 1;
+                }
+                if App.history.length == 0 && !root.available: Detail {
+                    text: "История пока недоступна";
+                }
+            }
+        }
+    }
+
+    // Заголовок и основное действие остаются на месте при прокрутке.
+    Rectangle {
+        y: 0px; height: 78px;
+        background: @linear-gradient(180deg, #000 38%, #000000eb 64%, #00000000 100%);
+        opacity: clamp(-flick.content-y / 44px, 0, 1);
+    }
+    Rectangle {
+        y: 0px; height: 60px;
+        TouchArea { }
+        UpdateTool {
+            x: 7px; label: "Закрыть обновления";
+            clicked => { App.releases-open = false; }
+        }
+        Text {
+            text: "Обновления";
+            color: white; font-family: "Manrope";
+            font-weight: 800; font-size: 21px; letter-spacing: -0.68px;
+        }
+        UpdateTool {
+            x: parent.width - self.width - 7px;
+            label: "Настройки обновлений";
+            gear: true;
+            clicked => { App.update-settings-open = true; }
+        }
+    }
+    Rectangle {
+        height: 104px;
+        y: parent.height - self.height;
+        background: @linear-gradient(180deg, root.surface.with-alpha(0) 0%, root.surface.with-alpha(0.94) 30%, root.surface 46%);
+        TouchArea { y: 30px; height: parent.height - self.y; }
+        cta := Rectangle {
+            property <bool> enabled: !App.update-busy && !App.update-checking;
+            property <string> label: App.update-busy ? "Скачиваем…" : App.update-checking ? "Проверяем…"
+                : root.offer-update ? (root.manual ? "Открыть выпуск" : "Обновить")
+                : root.checked || root.failed ? "Проверить ещё раз" : "Проверить обновления";
+            y: 34px;
+            width: parent.width - 2 * root.pad;
+            height: 53px;
+            border-radius: self.height / 2;
+            background: !self.enabled ? (Theme.dark ? #222228 : #e6e6ea)
+                : go.pressed ? #ebcc00 : go.has-hover ? #ffed55 : #ffe600;
+            animate background { duration: App.motion ? 140ms : 0ms; }
+            accessible-role: button;
+            accessible-label: self.label;
+            accessible-enabled: self.enabled;
+            accessible-action-default => { if self.enabled { root.submit(); } }
+            HorizontalLayout {
+                height: 23px;
+                alignment: center; spacing: 9px;
+                if root.offer-update && !root.manual && cta.enabled: Path {
+                    width: 19px; height: 19px;
+                    viewbox-width: 20; viewbox-height: 20;
+                    stroke: #171409; stroke-width: 2px; stroke-line-cap: round; stroke-line-join: round;
+                    commands: "M10 2V13 M5 8L10 13L15 8 M4 17H16";
+                }
+                Text {
+                    text: cta.label;
+                    font-weight: 800; font-size: 16.5px; letter-spacing: -0.42px;
+                    color: !go.enabled ? root.ink : #171409;
+                    vertical-alignment: center;
+                }
+            }
+            go := TouchArea { enabled: parent.enabled; mouse-cursor: pointer; clicked => { root.submit(); } }
+        }
+    }
+    ScrollBar {
+        y: 60px;
+        height: root.height - 138px;
+        content-y <=> flick.content-y;
+        content-height: flick.content-height - 138px;
+        remember: false;
+    }
+
+    if App.update-settings-open: Rectangle {
+        background: #000000a6;
+        TouchArea { clicked => { App.update-settings-open = false; } scroll-event(e) => { accept } }
+        Rectangle {
+            width: parent.width - 32px;
+            height: options.preferred-height;
+            border-radius: 22px;
+            background: Theme.dark ? #17171b : #fff;
+            TouchArea { }
+            options := VerticalLayout {
+                padding: 18px; spacing: 8px;
+                Text {
+                    text: "Обновления на ПК";
+                    color: root.ink;
+                    font-size: 21px; font-weight: 800;
+                }
+                Detail {
+                    text: "Версия RS · " + App.version + (App.update-status != "" ? "\n" + App.update-status : "");
+                    max-height: 84px;
+                    overflow: elide;
+                }
+                Row {
+                    title: "Проверять автоматически";
+                    desc: "Когда приложение запущено";
+                    toggle: true;
+                    on: App.check-updates;
+                    clicked => { App.setting("check-updates"); }
+                }
+                if App.update-install-supported: Row {
+                    title: "Только уведомлять";
+                    desc: "Открывать выпуск для ручной установки";
+                    toggle: true;
+                    on: App.update-notify-only;
+                    clicked => { App.setting("update-notify-only"); }
+                }
+                if root.available: Action {
+                    label: "Сравнить версии на GitHub";
+                    clicked => { App.update-changes(); }
+                }
+                Action { label: "Все выпуски на GitHub"; clicked => { App.setting("releases"); } }
+                Action { label: "Готово"; accent: true; clicked => { App.update-settings-open = false; } }
+            }
+        }
+    }
+
+    function submit() {
+        flick.content-y = 0px;
+        if root.offer-update { App.update-install(); }
+        else { App.setting("update-check"); }
+    }
+}
+
+component LocalLog inherits VerticalLayout {
+    spacing: 10px;
+    property <bool> confirm;
+    Row {
+        title: "Записывать события";
+        desc: "Локально, без токенов, адресов и названий песен";
+        toggle: true;
+        on: App.diagnostics;
+        clicked => { App.setting("diagnostics"); }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Action { label: "Обновить"; enabled: !App.reading-log; clicked => { App.setting("read-log"); } }
+        Action { label: "Копировать"; enabled: !App.reading-log && App.log-text != ""; clicked => { App.setting("copy-log"); } }
+        Action {
+            label: root.confirm ? "Точно очистить?" : "Очистить";
+            danger: root.confirm;
+            enabled: !App.reading-log;
+            clicked => {
+                if root.confirm { App.setting("clear-log"); }
+                root.confirm = !root.confirm;
+            }
+        }
+    }
+    Detail { text: "Последние 100 событий · время UTC"; }
+    Text {
+        text: App.reading-log ? "Читаем журнал…" : App.log-text;
+        color: Theme.controls-color-primary-text-enabled-variant;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+}
+
+component SleepPanel inherits VerticalLayout {
+    spacing: 11px;
+    if App.sleep-left != "": Rectangle {
+        height: 118px;
+        border-radius: 22px;
+        clip: true;
+        background: black;
+        Image { source: App.aura; image-fit: cover; opacity: 0.62; }
+        VerticalLayout {
+            alignment: center;
+            Text { text: App.sleep-left; color: white; font-family: "Manrope"; font-size: 40px; font-weight: 800; horizontal-alignment: center; }
+            Text { text: App.sleep-after-track ? "До конца трека" : "До паузы"; color: #ffed75; font-size: 14px; font-weight: 680; horizontal-alignment: center; }
+        }
+    }
+    Detail { text: App.sleep-left != "" ? "Изменить время" : "Когда поставить музыку на паузу?"; }
+    HorizontalLayout {
+        spacing: 8px;
+        for minutes in [15, 30, 45, 60]: Action {
+            label: minutes + " мин";
+            clicked => { App.sleep-timer(minutes); }
+        }
+    }
+    Row {
+        title: "В конце трека";
+        desc: App.has-track ? App.title : "Сначала включи музыку";
+        enabled: App.has-track;
+        clicked => { App.sleep-timer(-1); }
+    }
+    if App.sleep-left != "": Action {
+        label: "Отключить таймер";
+        accent: true;
+        clicked => { App.sleep-timer(0); }
+    }
+}
+
+export component StoragePanel inherits Rectangle {
+    property <bool> nested: App.downloads-open && (App.memory-open || App.save-dialog);
+    property <float> enter: App.motion ? 0 : 1;
+    init => { root.enter = 1; }
+    animate enter { duration: App.motion ? 175ms : 0ms; easing: ease-out; }
+    opacity: enter;
+    background: #000000a6;
+    function close() {
+        if App.save-dialog { App.choose-save(-1); }
+        else if App.memory-open { App.memory-open = false; }
+        else if App.update-settings-open { App.update-settings-open = false; }
+        else if App.releases-open { App.releases-open = false; }
+        else if App.log-open { App.log-open = false; }
+        else if App.timer-open { App.timer-open = false; }
+        else { App.downloads-open = false; }
+    }
+    TouchArea {
+        clicked => { root.close(); }
+        scroll-event(e) => { accept }
+    }
+    if App.releases-open: Updates {
+        width: 470px;
+        height: min(root.height - 70px, 735px);
+        y: round((parent.height - self.height) / 2px) * 1px + (1 - root.enter) * 15px;
+    }
+    if !App.releases-open: Rectangle {
+        width: 550px;
+        height: min(root.height - 70px, body.preferred-height + 108px);
+        y: (parent.height - self.height) / 2 + (1 - root.enter) * 15px;
+        border-radius: 28px;
+        background: Theme.dark ? #15151a : white;
+        border-width: 1px;
+        border-color: #ffffff10;
+        TouchArea { scroll-event(e) => { accept } }
+        Text {
+            x: 26px;
+            y: 21px;
+            text: App.save-dialog ? "Качество" : App.memory-open ? "Память и кэш"
+                : App.log-open ? "Локальный журнал" : App.timer-open ? "Таймер сна" : "Загрузки";
+            color: Theme.controls-color-primary-text-enabled-variant;
+            font-weight: 800;
+            font-size: 27px;
+            letter-spacing: -0.5px;
+        }
+        Rectangle {
+            x: parent.width - 62px;
+            y: 20px;
+            width: 38px;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: exit.has-hover ? Theme.controls-color-secondary-default-hovered : Theme.controls-color-secondary-default-enabled;
+            Icon { source: root.nested ? Icons.arrow-left-small : Icons.close-small; colorize: Theme.controls-color-primary-text-enabled-variant; size: 21px; }
+            exit := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
+        }
+        flick := Flickable {
+            x: 24px;
+            width: parent.width - 48px;
+            y: 77px;
+            height: parent.height - self.y - 24px;
+            mouse-drag-pan-enabled: false;
+            content-width: self.width;
+            content-height: max(self.height, body.preferred-height);
+            property <int> pane: App.save-dialog ? 1 : App.memory-open ? 2 : 0;
+            changed pane => { self.content-y = 0px; }
+            changed content-height => { self.content-y = clamp(self.content-y, self.height - self.content-height, 0px); }
+            body := VerticalLayout {
+                width: flick.width;
+                height: self.preferred-height;
+                alignment: start;
+                if App.save-dialog: Quality { }
+                if App.memory-open: Memory { }
+                if App.log-open: LocalLog { }
+                if App.timer-open: SleepPanel { }
+                if App.downloads-open && !App.memory-open && !App.save-dialog: Downloads { }
+            }
+        }
+        ScrollBar {
+            y: flick.y;
+            height: flick.height;
+            content-y <=> flick.content-y;
+            content-height: flick.content-height;
+            remember: false;
+        }
+    }
+}

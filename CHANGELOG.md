@@ -2,6 +2,12 @@
 
 [**Скачать последнюю версию**](https://github.com/ExtraTools/YandereMusic/releases/latest)  ·  [Архив файлов](https://github.com/ExtraTools/YandereMusic/tree/releases)
 
+## [2.0](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.0-build24)
+
+<!-- rs:all -->
+- Windows: Яндекс Музыка RS теперь и на ПК. Выбирай установщик или переносную версию для Windows 10 и 11.
+- Общее: Одна история версий с метками платформ. Цифры в стиле «Контур» и ровная линия при раскрытии описания.
+
 ## [1.9.5](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.9.5-build23)
 
 - При прослушивании в приложении и в фоне декодер реже просыпается, а микшер проверяет очередь раз на буфер.

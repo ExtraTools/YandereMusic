@@ -16,7 +16,7 @@ use crate::platform;
 use crate::platform::sys;
 use crate::sprites::Sprite;
 
-use super::{keys, wheel, with_ctx, App, AppWindow, CTX, Icons};
+use super::{keys, wheel, with_ctx, App, AppWindow, CTX, Icons, Page};
 use super::modals::SUPPORT_CHAT;
 #[cfg(windows)]
 use super::Theme;
@@ -159,13 +159,17 @@ fn window_maximized(w: &slint::Window) -> bool {
 }
 
 thread_local! {
-    static MOVED: Timer = Timer::default();
+    static REPAINT: Timer = Timer::default();
+    static WINDOW_REFRESH: Timer = Timer::default();
 }
 
-/// Окно сдвинули: перерисовать целиком, когда его перестанут двигать.
-fn after_move() {
-    MOVED.with(|t| {
-        t.start(TimerMode::SingleShot, Duration::from_millis(150), || with_ctx(|c| full_repaint(&c.ui())));
+/// Серия событий перемещения, изменения размера или показа требует одной полной перерисовки.
+fn schedule_repaint() {
+    REPAINT.with(|t| {
+        t.start(TimerMode::SingleShot, Duration::from_millis(150), || with_ctx(|c| {
+            let ui = c.ui();
+            if window_shown(ui.window()) { full_repaint(&ui); }
+        }));
     });
 }
 
@@ -292,7 +296,8 @@ fn finish_reveal(weak: slint::Weak<AppWindow>, first: bool, tries: u32) {
         keep_on_screen(ui.window());
     }
     sys::raise(ui.window());
-    Timer::single_shot(Duration::from_millis(150), || with_ctx(|c| full_repaint(&c.ui())));
+    refresh_window_state();
+    schedule_repaint();
 }
 
 
@@ -313,28 +318,21 @@ pub(super) fn notifier() -> Arc<dyn Fn() + Send + Sync> {
     })
 }
 
-pub(super) fn load_assets() -> Option<Sprite> {
-    let mut src = yamusic_core::data::assets::Source::open();
-    if matches!(src, yamusic_core::data::assets::Source::Web(_)) {
-        log("официальное приложение не найдено — шрифты и иконки из веб-версии");
-    }
-    if !crate::sprites::register_fonts(&mut src) {
-        log("шрифты YS Text не найдены — будет системный шрифт");
-    }
-    Sprite::load(&mut src)
-}
-
-/// Сеть до music.yandex.ru бывает медленной, и при запуске шрифты с иконками не успевают
-/// скачаться. Тогда пробуем ещё раз в 20 с и подставляем их без перезапуска (#48).
-pub(super) fn retry_assets(ui: &AppWindow) {
+/// Кнопки есть в первом кадре даже без сети. Синхронно читаем только
+/// встроенные ресурсы. Распаковка внешних шрифтов и спрайта идёт в фоне.
+pub(super) fn load_assets(ui: &AppWindow) {
+    set_icons(ui, &Sprite::default());
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        for _ in 0..30 {
-            std::thread::sleep(Duration::from_secs(20));
-            let Some(sprite) = load_assets() else { continue };
-            log("шрифты и иконки догрузились");
-            let _ = weak.upgrade_in_event_loop(move |ui| set_icons(&ui, &sprite));
-            return;
+        let mut source = yamusic_core::data::assets::Source::open();
+        let icons = Sprite::load(&mut source);
+        let _ = weak.upgrade_in_event_loop(move |ui| set_icons(&ui, &icons));
+        let fonts = crate::sprites::fonts(&mut source);
+        if !fonts.is_empty() {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                crate::sprites::register_fonts(fonts);
+                ui.global::<App>().set_fonts_ready(true);
+            });
         }
     });
 }
@@ -342,72 +340,123 @@ pub(super) fn retry_assets(ui: &AppWindow) {
 thread_local! {
     /// Найденный новый релиз — для кнопки «Обновить».
     static UPDATE: RefCell<Option<yamusic_core::update::Release>> = const { RefCell::new(None) };
+    static NEXT_CHECK: Timer = Timer::default();
 }
 
 pub(super) fn clear_update() {
     UPDATE.with(|u| *u.borrow_mut() = None);
 }
 
-/// Спросить GitHub (долго, звать из фонового потока) и показать итог: новый релиз — тост
-/// «Доступна версия …», в настройках под «Проверить обновления» — что вышло и когда (#128).
-fn check_updates(weak: &slint::Weak<AppWindow>) {
-    let res = yamusic_core::update::check(crate::platform::update::APP);
-    if let Err(e) = &res {
-        log(format!("обновления: {e}"));
-    }
-    let _ = weak.upgrade_in_event_loop(move |ui| {
-        let app = ui.global::<App>();
-        let time = chrono::Local::now().format("%H:%M");
-        app.set_update_failed(res.is_err());
-        let status = match res {
-            Ok(Some(r)) => {
-                app.set_update_can_install(cfg!(windows) && r.exe.is_some());
-                app.set_update_version(r.version.clone().into());
-                let status = format!("Проверено в {time}: доступна версия {}", r.version);
-                UPDATE.with(|u| *u.borrow_mut() = Some(r));
-                status
-            }
-            Ok(None) => format!("Проверено в {time}: новых версий нет"),
-            Err(e) => format!("Ошибка в {time}: {e}"),
-        };
-        app.set_update_status(status.into());
-    });
-}
-
-
-/// «Проверить обновления» в настройках и в трее: спросить сейчас, даже если фоновая проверка
-/// выключена. У оригинала пункт трея (`desktop.check-for-updates`) так же зовёт `updater.check()`.
-pub(super) fn check_updates_now(ui: &AppWindow) {
-    static BUSY: AtomicBool = AtomicBool::new(false);
-    if BUSY.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    ui.global::<App>().set_update_status("Проверяем…".into());
-    let weak = ui.as_weak();
-    std::thread::spawn(move || {
-        check_updates(&weak);
-        BUSY.store(false, Ordering::Relaxed);
-    });
-}
-
-/// Проверка обновлений в фоне (первая — через 10 с после запуска) и кнопка «Обновить» в тосте.
-pub(super) fn start_updates(ui: &AppWindow) {
-    let weak = ui.as_weak();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(10));
-        loop {
-            if !yamusic_core::update::ENABLED.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_secs(60));
-                continue;
-            }
-            check_updates(&weak);
-            // После отказа по лимиту запросов — когда разрешит GitHub, а не через полчаса.
-            std::thread::sleep(yamusic_core::update::next_check());
+/// У выключенной фоновой проверки нет таймера. Следующий интервал
+/// считаем от ответа сервера с учётом ограничения частоты запросов.
+pub(super) fn schedule_update(ui: &AppWindow, delay: Duration) {
+    NEXT_CHECK.with(|timer| {
+        timer.stop();
+        if ui.global::<App>().get_check_updates() {
+            let weak = ui.as_weak();
+            timer.start(TimerMode::SingleShot, delay, move || {
+                if let Some(ui) = weak.upgrade() { check_updates(&ui, false); }
+            });
         }
     });
+}
+
+/// Ручная проверка работает и при отключённой автоматической.
+pub(super) fn check_updates_now(ui: &AppWindow) {
+    check_updates(ui, true);
+}
+
+fn project_history(app: &App<'_>, rows: Vec<yamusic_core::update::Change>, synced: bool) {
+    if synced {
+        if let Some(first) = rows.first() {
+            app.set_version(first.version.as_str().into());
+            let glyphs = super::version::glyphs(env!("APP_VERSION"), &first.version);
+            app.set_installed_glyphs(slint::ModelRc::new(slint::VecModel::from(glyphs)));
+            app.set_version_info("Номер версии обновился автоматически. Скачивать ничего не нужно.".into());
+        }
+    }
+    let history = rows.into_iter().map(|r| super::ReleaseNote {
+        version: r.version.into(), notes: r.notes.into(), platform: r.platform.into(),
+    }).chain(super::release_history::releases()).collect::<Vec<_>>();
+    app.set_history(slint::ModelRc::new(slint::VecModel::from(history)));
+}
+
+fn check_updates(ui: &AppWindow, manual: bool) {
+    let app = ui.global::<App>();
+    if app.get_update_checking() { return; }
+    if app.get_update_busy() {
+        schedule_update(ui, yamusic_core::update::next_check());
+        return;
+    }
+    app.set_update_checking(true);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let res = yamusic_core::update::check(crate::platform::update::APP);
+        if let Err(e) = &res { log(format!("обновления: {e}")); }
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let app = ui.global::<App>();
+            app.set_update_checking(false);
+            if !manual && !app.get_check_updates() { return; }
+            let time = chrono::Local::now().format("%H:%M");
+            app.set_update_failed(res.is_err());
+            let result = res.map(|report| {
+                app.set_update_notes(report.notes.into());
+                app.set_update_platform(report.platform.into());
+                app.set_version_info("".into());
+                if !report.history.is_empty() || report.update.is_some() {
+                    project_history(&app, report.history, report.update.is_none());
+                }
+                report.update
+            });
+            let status = match result {
+                Ok(Some(r)) => {
+                    let glyphs = super::version::glyphs(&app.get_version(), &r.version);
+                    app.set_available_glyphs(slint::ModelRc::new(slint::VecModel::from(glyphs)));
+                    app.set_update_can_install(cfg!(windows) && r.exe.is_some());
+                    app.set_update_version(r.version.clone().into());
+                    let status = format!("Проверено в {time} · установлена {}", app.get_version());
+                    UPDATE.with(|u| *u.borrow_mut() = Some(r));
+                    status
+                }
+                Ok(None) => {
+                    clear_update();
+                    app.set_update_version(slint::SharedString::new());
+                    app.set_update_can_install(false);
+                    format!("Проверено в {time}")
+                }
+                Err(e) => format!("Ошибка в {time} · {e}"),
+            };
+            app.set_update_status(status.into());
+            schedule_update(&ui, yamusic_core::update::next_check());
+        });
+    });
+}
+
+pub(super) fn start_updates(ui: &AppWindow) {
+    let app = ui.global::<App>();
+    app.set_history(slint::ModelRc::new(slint::VecModel::from(super::release_history::releases())));
+    app.on_release_lines(|text| slint::ModelRc::new(slint::VecModel::from(
+        super::release_history::lines(&text),
+    )));
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let current = env!("APP_VERSION");
+        let old = super::version::remember(&yamusic_core::config::dir(), current, || "");
+        let glyphs = super::version::glyphs(&old, current);
+        let saved = yamusic_core::update::restored(crate::platform::update::APP.version, "pc");
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let app = ui.global::<App>();
+            if app.get_update_status().is_empty() && !saved.is_empty() {
+                project_history(&app, saved, true);
+            } else if app.get_version() == current {
+                app.set_installed_glyphs(slint::ModelRc::new(slint::VecModel::from(glyphs)));
+            }
+        });
+    });
+    schedule_update(ui, Duration::from_secs(10));
     ui.global::<App>().on_update_changes(|| {
         if let Some(r) = UPDATE.with(|u| u.borrow().clone()) {
-            sys::open_url(&yamusic_core::update::changes_url(crate::platform::update::APP, &r.version));
+            sys::open_url(&r.page);
         }
     });
     ui.global::<App>().on_update_install(|| {
@@ -419,9 +468,11 @@ pub(super) fn start_updates(ui: &AppWindow) {
             sys::open_url(&r.page);
             return;
         }
+        let already_installing = CTX.with(|ctx| ctx.borrow().as_ref().is_none_or(|c| c.ui().global::<App>().get_update_busy()));
+        if already_installing { return; }
         with_ctx(|c| c.ui().global::<App>().set_update_busy(true));
         std::thread::spawn(move || {
-            let res = crate::platform::update::install(&r).and_then(|exe| crate::platform::update::relaunch(&exe));
+            let res = crate::platform::update::install(&r);
             let _ = slint::invoke_from_event_loop(move || match res {
                 // Новая версия ждёт, пока мы закроемся.
                 Ok(()) => quit(),
@@ -621,16 +672,23 @@ fn install_media(ui: &AppWindow, player: &Player) {
         let _ = weak.upgrade_in_event_loop(move |ui| {
             use platform::MediaEvent;
             let app = ui.global::<App>();
-            let s = p.state();
             match e {
                 MediaEvent::PlayPause => app.invoke_play_pause(),
-                MediaEvent::Play if !s.playing => app.invoke_play_pause(),
-                MediaEvent::Pause if s.playing => app.invoke_play_pause(),
-                MediaEvent::Play | MediaEvent::Pause => {}
+                // Во время загрузки playing ещё false. Повторный Play не должен
+                // ставить трек на паузу, а явная пауза должна предотвратить автоматический старт.
+                MediaEvent::Play => with_ctx(|c| {
+                    if c.st.borrow().started {
+                        p.send(Cmd::Resume);
+                        if app.get_user_paused() { c.warn_no_plus(); }
+                    } else {
+                        c.start();
+                    }
+                }),
+                MediaEvent::Pause => p.send(Cmd::Pause),
                 MediaEvent::Next => p.send(Cmd::Next),
                 MediaEvent::Prev => p.send(Cmd::Prev),
-                MediaEvent::Seek(sec) => p.send(Cmd::Seek(sec)),
-                MediaEvent::SeekBy(sec) => p.send(Cmd::Seek((s.position + sec).max(0.0))),
+                MediaEvent::Seek(sec) => app.invoke_seek(sec),
+                MediaEvent::SeekBy(sec) => app.invoke_seek(p.progress().0 + sec),
                 MediaEvent::Volume(v) => app.invoke_set_volume(v),
                 MediaEvent::Repeat(repeat) => p.send(Cmd::Repeat(repeat)),
                 MediaEvent::Shuffle(on) => p.send(Cmd::Shuffle(on)),
@@ -666,13 +724,21 @@ fn install_tray(ui: &AppWindow, player: &Player) {
                             sys::trim_memory();
                             platform::tray::refresh();
                         }
+                        refresh_window_state();
                     }
                 }
                 Event::Show => reveal(&ui),
                 Event::PlayPause => ui.global::<App>().invoke_play_pause(),
                 Event::Prev => p.send(Cmd::Prev),
                 Event::Next => p.send(Cmd::Next),
-                Event::Updates => check_updates_now(&ui),
+                Event::Updates => {
+                    reveal(&ui);
+                    let app = ui.global::<App>();
+                    if !app.get_logged_out() && !app.get_panel_open() {
+                        app.set_releases_open(true);
+                    }
+                    check_updates_now(&ui);
+                }
                 Event::Terms => sys::open_url("https://yandex.ru/legal/music_mobile_agreement/"),
                 Event::Recommendations => sys::open_url("https://music.yandex.ru/legal/recommendations/ru/#music"),
                 Event::Support => sys::open_url(SUPPORT_CHAT),
@@ -703,7 +769,7 @@ fn install_tray(ui: &AppWindow, player: &Player) {
 
 
 /// Привязать события окна, трей, системный медиаплеер и периодические таймеры.
-pub(super) fn bind_window(ui: &AppWindow, places: &Rc<Places>, player: &Player) -> Vec<Timer> {
+pub(super) fn bind_window(ui: &AppWindow, places: &Rc<Places>, player: &Player) {
     let app = ui.global::<App>();
     let weak = ui.as_weak();
     app.on_drag_window(move || {
@@ -863,17 +929,20 @@ pub(super) fn bind_window(ui: &AppWindow, places: &Rc<Places>, player: &Player) 
     app.on_minimize(move || {
         if let Some(ui) = weak.upgrade() {
             sys::minimize(ui.window());
+            refresh_window_state();
         }
     });
-    // Пока играет трек и трей доступен, окно прячется в трей, иначе приложение закрывается.
+    // Воспроизведение и активная загрузка могут продолжаться в трее.
+    // Явная команда «Выйти» из трея всегда завершает процесс.
     {
         let weak = ui.as_weak();
         let p = player.clone();
         app.on_close(move || {
-            if p.state().playing && platform::tray_active() {
+            if (p.state().playing || super::downloads::busy()) && platform::tray_active() {
                 if let Some(ui) = weak.upgrade() {
                     if sys::created(ui.window()) {
                         sys::hide(ui.window());
+                        refresh_window_state();
                         sys::trim_memory();
                         #[cfg(target_os = "linux")]
                         platform::tray::refresh();
@@ -968,58 +1037,35 @@ pub(super) fn bind_window(ui: &AppWindow, places: &Rc<Places>, player: &Player) 
                 EventResult::Propagate
             }
             WindowEvent::Moved(_) => {
-                after_move();
+                schedule_repaint();
                 EventResult::Propagate
             }
             // Кадры, нарисованные до того, как окно показано и растянуто, теряются (i3 — #87,
             // Windows под нагрузкой при открытии из трея — #194), а Slint дорисовывает только
             // изменившееся: окно оставалось пустым кусками. Ждём, пока окно сменит размер или станет видно.
+            #[cfg(windows)]
+            WindowEvent::ThemeChanged(_) => {
+                system_theme_changed();
+                EventResult::Propagate
+            }
+            WindowEvent::Occluded(true) => {
+                refresh_window_state();
+                EventResult::Propagate
+            }
             WindowEvent::Occluded(false) | WindowEvent::Focused(true) | WindowEvent::Resized(_) => {
-                Timer::single_shot(Duration::from_millis(150), || with_ctx(|c| full_repaint(&c.ui())));
+                refresh_window_state();
+                #[cfg(windows)]
+                if !matches!(ev, WindowEvent::Resized(_)) {
+                    system_theme_changed();
+                }
+                schedule_repaint();
                 EventResult::Propagate
             }
             _ => EventResult::Propagate,
         }
     });
 
-    let tick = Timer::default();
-    tick.start(TimerMode::Repeated, Duration::from_millis(250), || {
-        with_ctx(|c| c.sync_player());
-        #[cfg(target_os = "linux")]
-        platform::tray::refresh();
-    });
-    // Строки текста переключаются точнее, чем раз в 250 мс.
-    let lyric_tick = Timer::default();
-    lyric_tick.start(TimerMode::Repeated, Duration::from_millis(50), || {
-        with_ctx(|c| {
-            let ui = c.ui();
-            let app = ui.global::<App>();
-            if app.get_fullscreen() && app.get_fs_mode() == 2 && app.get_playing() {
-                c.update_lyric_current(c.player.state().position);
-            }
-        })
-    });
-
-    // «Как в системе» следит за темой Windows и на ходу. На Linux её отдаёт портал через
-    // gdbus, запускать его каждые пару секунд не стоит.
-    #[cfg(windows)]
-    let theme_tick = Timer::default();
-    #[cfg(windows)]
-    theme_tick.start(TimerMode::Repeated, Duration::from_secs(2), || {
-        with_ctx(|c| {
-            if c.st.borrow().cfg.theme != "system" {
-                return;
-            }
-            let dark = !sys::system_light_theme();
-            if c.st.borrow().dark == dark {
-                return;
-            }
-            c.st.borrow_mut().dark = dark;
-            let ui = c.ui();
-            ui.global::<Theme>().set_dark(c.page_dark(ui.global::<App>().get_page()));
-            sync_titlebar(&ui);
-        })
-    });
+    with_ctx(|c| c.clock.start());
 
     let weak = ui.as_weak();
     let pl = places.clone();
@@ -1039,9 +1085,183 @@ pub(super) fn bind_window(ui: &AppWindow, places: &Rc<Places>, player: &Player) 
             }
         });
     });
+}
+
+pub(super) fn window_shown(w: &slint::Window) -> bool {
+    let shown = sys::is_shown(w);
     #[cfg(windows)]
-    let timers = vec![tick, lyric_tick, theme_tick];
-    #[cfg(not(windows))]
-    let timers = vec![tick, lyric_tick];
-    timers
+    let shown = shown && !sys::is_minimized(w);
+    shown
+}
+
+fn refresh_window_state() {
+    // Win32 меняет состояние окна внутри обработки сообщения. Проверяем его
+    // после возврата в цикл событий, когда видимость уже определена.
+    WINDOW_REFRESH.with(|t| t.start(TimerMode::SingleShot, Duration::ZERO, || with_ctx(|c| {
+        let shown = window_shown(c.ui().window());
+        if c.clock.view.borrow().as_ref().is_none_or(|v| v.shown != shown) {
+            c.sync_player();
+        }
+    })));
+}
+
+#[cfg(windows)]
+fn system_theme_changed() {
+    Timer::single_shot(Duration::ZERO, || with_ctx(|c| {
+        if c.st.borrow().cfg.theme != "system" { return; }
+        let dark = !sys::system_light_theme();
+        if c.st.borrow().dark == dark { return; }
+        c.st.borrow_mut().dark = dark;
+        let ui = c.ui();
+        ui.global::<Theme>().set_dark(c.page_dark(ui.global::<App>().get_page()));
+        sync_titlebar(&ui);
+    }));
+}
+
+/// На паузе и в трее состояние приходит из уведомлений ядра. Редкий
+/// резервный тик нужен для изменений видимости окна, в том числе в Wayland.
+#[derive(Default)]
+pub(super) struct Clock {
+    position: Timer,
+    lyrics: Timer,
+    view: RefCell<Option<PlayerView>>,
+}
+
+/// Смена страницы и режима плеера может прийти из Slint без команды в ядро.
+#[derive(PartialEq)]
+struct PlayerView {
+    shown: bool,
+    page: Page,
+    mini: bool,
+    fullscreen: bool,
+    lyrics: bool,
+    motion: bool,
+    wave_motion: bool,
+    #[cfg(target_os = "linux")]
+    language: slint::SharedString,
+}
+
+#[derive(Debug, PartialEq)]
+enum Refresh {
+    Skip,
+    Progress,
+    Full,
+}
+
+impl PlayerView {
+    fn read(ui: &AppWindow) -> Self {
+        let app = ui.global::<App>();
+        Self {
+            shown: window_shown(ui.window()),
+            page: app.get_page(),
+            mini: app.get_mini(),
+            fullscreen: app.get_fullscreen(),
+            lyrics: app.get_fs_mode() == 2,
+            motion: app.get_motion(),
+            wave_motion: app.get_wave_motion(),
+            #[cfg(target_os = "linux")]
+            language: app.get_lang(),
+        }
+    }
+
+    fn refresh(&self, previous: Option<&Self>, trailer: bool) -> Refresh {
+        // Трейлер переключает отрывки по позиции даже в трее.
+        if previous != Some(self) || trailer {
+            Refresh::Full
+        } else if self.shown {
+            Refresh::Progress
+        } else {
+            Refresh::Skip
+        }
+    }
+}
+
+fn intervals(shown: bool, playback: bool, lyrics: bool) -> (Duration, bool) {
+    let ms = if !shown { 2000 } else if playback { 250 } else { 1000 };
+    (Duration::from_millis(ms), shown && playback && lyrics)
+}
+
+impl Clock {
+    fn start(&self) {
+        self.position.start(TimerMode::Repeated, Duration::from_millis(250), || {
+            with_ctx(|c| {
+                let ui = c.ui();
+                let view = PlayerView::read(&ui);
+                let refresh = view.refresh(c.clock.view.borrow().as_ref(), c.st.borrow().playback.trailer.is_some());
+                match refresh {
+                    Refresh::Full => c.sync_player(),
+                    Refresh::Progress => c.tick_player(&ui),
+                    Refresh::Skip => {}
+                }
+            });
+        });
+    }
+
+    pub(super) fn sync(&self, ui: &AppWindow, player: &Player, playing: bool, timed_lyrics: bool) {
+        let view = PlayerView::read(ui);
+        let shown = view.shown;
+        let text = timed_lyrics && view.fullscreen && view.lyrics && !view.mini;
+        if self.view.replace(Some(view)).is_none_or(|v| v.shown != shown) {
+            player.send(Cmd::Visible(shown));
+        }
+        #[cfg(target_os = "linux")]
+        platform::tray::refresh();
+        let (period, needs_text) = intervals(shown, playing, text);
+        if self.position.running() && self.position.interval() != period {
+            self.position.set_interval(period);
+        }
+        if needs_text != self.lyrics.running() {
+            if needs_text {
+                let mut last = None;
+                self.lyrics.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+                    with_ctx(|c| {
+                        let position = c.player.progress().0;
+                        if last.replace(position) != Some(position) {
+                            c.update_lyric_current(position);
+                        }
+                    });
+                });
+            } else {
+                self.lyrics.stop();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_ticks_skip_player_until_restore_or_trailer() {
+        let view = |shown| PlayerView {
+            shown,
+            page: Page::Wave,
+            mini: false,
+            fullscreen: false,
+            lyrics: false,
+            motion: true,
+            wave_motion: false,
+            #[cfg(target_os = "linux")]
+            language: "ru".into(),
+        };
+        let hidden = view(false);
+        let visible = view(true);
+        assert_eq!(hidden.refresh(None, false), Refresh::Full);
+        assert_eq!(hidden.refresh(Some(&visible), false), Refresh::Full);
+        assert_eq!(hidden.refresh(Some(&hidden), false), Refresh::Skip);
+        assert_eq!(hidden.refresh(Some(&hidden), true), Refresh::Full);
+        assert_eq!(visible.refresh(Some(&hidden), false), Refresh::Full);
+        assert_eq!(visible.refresh(Some(&visible), false), Refresh::Progress);
+        let mini = PlayerView { mini: true, ..view(true) };
+        assert_eq!(mini.refresh(Some(&visible), false), Refresh::Full);
+    }
+
+    #[test]
+    fn fast_clock_only_for_visible_playing_lyrics() {
+        assert_eq!(intervals(true, true, true), (Duration::from_millis(250), true));
+        assert_eq!(intervals(true, true, false), (Duration::from_millis(250), false));
+        assert_eq!(intervals(true, false, true), (Duration::from_secs(1), false));
+        assert_eq!(intervals(false, true, true), (Duration::from_secs(2), false));
+    }
 }

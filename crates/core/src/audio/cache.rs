@@ -472,8 +472,11 @@ mod tests {
     fn rejects_incomplete_and_abandoned_files_and_preserves_playing_fd() {
         let dir = Sandbox::new();
         let store = dir.open(100);
-        let (_file, short) = key(&store, "short").begin(4).unwrap();
+        let (writer, short) = key(&store, "short").begin(4).unwrap();
         short.commit();
+        assert!(key(&store, "short").read().is_none());
+        // Windows может оставить имя удалённого .part до закрытия последнего дескриптора.
+        drop(writer);
         drop(write(&store, "aborted", b"song"));
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
         write(&store, "a", b"song").commit();

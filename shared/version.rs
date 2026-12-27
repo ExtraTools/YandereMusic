@@ -38,24 +38,19 @@ pub(super) fn remember(
     previous.into()
 }
 
-pub(super) fn glyphs(from: &str, to: &str) -> Vec<VersionGlyph> {
-    let Some(new) = parts(to) else {
+// «Контур» всегда выделяет только последний компонент, в том числе при
+// переходе на новую основную версию и при повторном выпуске того же номера.
+pub(super) fn glyphs(_from: &str, to: &str) -> Vec<VersionGlyph> {
+    if parts(to).is_none() {
         return Vec::new();
-    };
-    let highlight = match parts(from) {
-        Some(old) if old == new => 3,
-        Some(old) if old[0] != new[0] => 0,
-        // С базовой версии 1.9 (1.9.0) выделяем «9.2», с 1.9.1 только «2».
-        Some(old) if old[1] != new[1] || old[2] == 0 => 1,
-        _ if to.matches('.').count() == 1 => 1,
-        _ => 2,
-    };
-    let (mut part, mut column) = (0, 0);
+    }
+    let suffix = to.rfind('.').unwrap() + 1;
+    let mut column = 0;
     to.bytes()
-        .map(|symbol| {
-            let highlighted = part >= highlight;
+        .enumerate()
+        .map(|(index, symbol)| {
+            let highlighted = index >= suffix;
             let digit = if symbol == b'.' {
-                part += 1;
                 -1
             } else {
                 column += 1;
@@ -78,16 +73,17 @@ mod tests {
     fn highlighted_suffix() {
         for (from, to, suffix) in [
             ("1.9.1", "1.9.2", "2"),
-            ("1.9", "1.9.2", "9.2"),
-            ("1.9.0", "1.9.2", "9.2"),
+            ("1.9", "1.9.2", "2"),
+            ("1.9.0", "1.9.2", "2"),
             ("1.9.2", "1.9.3", "3"),
             ("1.9.3", "1.9.2", "2"),
             ("1.9.3", "1.9.12", "12"),
             ("1.9.9", "1.10", "10"),
-            ("1.9.9", "1.10.2", "10.2"),
-            ("1.9.9", "2.0", "2.0"),
-            ("1.9", "1.9.0", ""),
+            ("1.9.9", "1.10.2", "2"),
+            ("1.9.9", "2.0", "0"),
+            ("1.9", "1.9.0", "0"),
             ("", "1.9.3", "3"),
+            ("2.0", "2.0", "0"),
         ] {
             let marks = glyphs(from, to);
             assert_eq!(marks.len(), to.len());

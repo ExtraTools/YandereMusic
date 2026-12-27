@@ -938,3 +938,329 @@ export component WavePage inherits Rectangle {
         y: clamp(tune.y + tune.height - self.height, 16px, parent.height - self.height - 16px);
     }
 }
+
+// Основной вариант RS. Геометрия сцены не зависит от момента прихода
+// рекомендаций, обложки или метаданных трека.
+component Station inherits Rectangle {
+    in property <int> index;
+    in property <WheelEntry> item;
+    property <color> glow: item.control-accent ? #ffc200 :
+        [#d52872, #9241e8, #2175db, #fb5223, #00a398, #cd347e, #7351ff][mod(index, 7)];
+    property <length> size: clamp(root.height * 0.41, 44px, 72px);
+    property <length> lift: ta.has-hover ? 5px : 0px;
+    animate lift { duration: App.motion ? 170ms : 0ms; easing: ease-out; }
+    clip: true;
+    accessible-role: button;
+    accessible-label: item.name;
+    accessible-action-default => { App.play-wheel(root.index); }
+    Rectangle {
+        y: root.size * 0.56 - root.lift;
+        width: parent.width - 6px;
+        height: max(self.width, root.height + 16px);
+        border-radius: self.width / 2;
+        clip: true;
+        background: @radial-gradient(circle, root.glow.with-alpha(0.06) 0%, root.glow.with-alpha(0.32) 73%, root.glow.with-alpha(0.86) 100%);
+        opacity: ta.has-hover ? 1 : 0.88;
+        animate opacity { duration: App.motion ? 160ms : 0ms; }
+        Rectangle {
+            y: 0;
+            height: root.height - parent.y;
+            background: @linear-gradient(180deg, #00000000 0%, #00000035 40%, #000000d4 90%, #000 100%);
+        }
+    }
+    Rectangle {
+        y: 7px - root.lift;
+        width: root.size;
+        height: self.width;
+        border-radius: root.item.round ? self.width / 2 : self.width * 0.24;
+        background: @linear-gradient(140deg, root.glow 0%, #131219 100%);
+        if root.item.cover.width > 0: Cover {
+            source: root.item.cover;
+            round: root.item.round;
+            radius: parent.border-radius;
+        }
+        if root.item.cover.width == 0: Icon {
+            source: Icons.nav-wave;
+            size: parent.width * 0.64;
+            colorize: root.item.control-accent ? #ffde00 : white;
+        }
+        if ta.has-hover: Rectangle {
+            border-radius: parent.border-radius;
+            background: #0007;
+            Icon { source: Icons.play-big; size: parent.width * 0.54; colorize: white; }
+        }
+    }
+    Text {
+        y: root.size + 16px - root.lift;
+        width: parent.width - 14px;
+        height: parent.height - self.y - 2px;
+        text: root.item.name == "" ? root.item.description : root.item.name;
+        color: #fff;
+        wrap: word-wrap;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: top;
+        font-size: clamp(root.height * 0.108, 13px, 17px);
+        font-weight: 660;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { App.play-wheel(root.index); }
+    }
+}
+
+// На экране держим лишь видимые карточки и две соседние.
+component Stations inherits Rectangle {
+    property <int> count: App.wheel.length;
+    property <int> columns: min(count, clamp(floor((root.width - 80px) / 152px), 4, 8));
+    property <length> step: min(212px, (root.width - 80px) / max(1, columns));
+    property <bool> loop: count > columns;
+    property <float> scroll: App.wheel-offset;
+    property <bool> snap;
+    animate scroll { duration: App.motion && snap ? 200ms : 0ms; easing: ease-out; }
+    property <int> slots: loop ? columns + 2 : columns;
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        width: root.step * root.columns;
+        clip: true;
+        TouchArea {
+            scroll-event(e) => {
+                if !root.loop { return reject; }
+                root.snap = false;
+                App.wheel-offset -= (abs(e.delta-x) > abs(e.delta-y) ? e.delta-x : e.delta-y) / App.wheel-notch;
+                accept
+            }
+            for k in root.slots: Station {
+                property <int> pos: root.loop ? k + ceil((root.scroll - 1 - k) / root.slots) * root.slots : k;
+                index: mod(mod(pos, max(1, root.count)) + root.count, max(1, root.count));
+                x: (self.pos - (root.loop ? root.scroll : 0)) * root.step;
+                width: root.step;
+                item: App.wheel[self.index];
+            }
+        }
+    }
+    for dir in root.loop ? [-1, 1] : []: GlassButton {
+        x: dir == -1 ? 0px : parent.width - self.width;
+        width: 36px;
+        height: 36px;
+        icon: dir == -1 ? Icons.arrow-left-small : Icons.arrow-right-small;
+        icon-size: 19px;
+        clicked => {
+            root.snap = true;
+            App.wheel-offset = round(App.wheel-offset) + dir;
+        }
+    }
+}
+
+component SunButton inherits Rectangle {
+    callback clicked;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: press.pressed ? #edc900 : press.has-hover ? #ffeb48 : #ffe000;
+    transform-scale: press.pressed ? 0.95 : press.has-hover ? 1.055 : 1;
+    animate transform-scale { duration: App.motion ? 140ms : 0ms; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: App.playing ? "Пауза" : "Слушать";
+    accessible-action-default => { root.clicked(); }
+    Icon {
+        source: App.playing ? Icons.pause-big : Icons.play-big;
+        colorize: #070604;
+        size: parent.width * 0.57;
+    }
+    press := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component RadioHome inherits Rectangle {
+    property <bool> active: App.has-track && (App.playing || (!App.user-paused && App.loading));
+    property <bool> context: App.has-track && App.wave-context;
+    property <length> tray: clamp(self.height * 0.225, 112px, 178px);
+    property <length> scene: self.height - tray;
+    property <length> unit: clamp(scene * 0.125, 44px, 78px);
+    property <length> center-y: scene * 0.51;
+    property <length> canvas: min(self.width * 1.45, scene * 3);
+    property <length> canvas-x: (self.width - canvas) / 2;
+    property <length> canvas-y: center-y - canvas / 2;
+    property <{x0: float, y0: float, x1: float, y1: float}> crop: {
+        x0: max(0, -canvas-x / canvas),
+        y0: max(0, -canvas-y / canvas),
+        x1: min(1, (root.width - canvas-x) / canvas),
+        y1: min(1, (root.height - canvas-y) / canvas),
+    };
+    changed crop => { App.vibe-crop(crop.x0, crop.y0, crop.x1, crop.y1); }
+    init => {
+        App.vibe-crop(crop.x0, crop.y0, crop.x1, crop.y1);
+        App.vibe-mount();
+    }
+
+    Image {
+        source: App.aura;
+        width: min(root.width * 1.04, root.scene * 1.7);
+        height: self.width * 0.84;
+        y: root.center-y - self.height * 0.55;
+        image-fit: fill;
+        opacity: App.vibe-anim && App.vibe-frame.width > 0 ? 0.21 : 0.94;
+        animate opacity { duration: App.motion ? 450ms : 0ms; }
+    }
+    if App.vibe-anim: Image {
+        x: root.canvas-x + root.canvas * App.vibe-x;
+        y: root.canvas-y + root.canvas * App.vibe-y;
+        width: root.canvas * App.vibe-w;
+        height: root.canvas * App.vibe-h;
+        source: App.vibe-frame;
+        image-fit: fill;
+    }
+
+    Rectangle {
+        y: 0;
+        height: root.height;
+        background: @linear-gradient(180deg, #000 0%, #0002 15%, #0003 29%, #0000 46%, #0006 63%, #000 78%);
+    }
+    if !context && active: Text {
+        y: 20px;
+        text: "Моя волна";
+        font-size: 21px;
+        font-weight: 800;
+        color: #ffe000;
+        horizontal-alignment: center;
+    }
+    if !context && !active: Text {
+        y: root.center-y - root.unit * 1.92;
+        height: root.unit * 1.42;
+        text: "Моя волна";
+        font-size: root.unit * 1.23;
+        font-family: App.fonts-ready ? "YS Music Headline" : "Manrope";
+        font-weight: 850;
+        letter-spacing: App.fonts-ready ? 0px : root.unit * -0.028;
+        color: white;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if context || active: Rectangle {
+        y: root.center-y - root.unit * 2.38;
+        height: root.unit * 1.26;
+        width: root.width * 0.89;
+        Text {
+            text: App.artists;
+            overflow: elide;
+            font-size: clamp(root.unit * 1.05, 34px, parent.width / max(10, App.artists.character-count * 0.55));
+            font-family: App.fonts-ready ? "YS Music Headline" : "Manrope";
+            font-weight: 850;
+            letter-spacing: App.fonts-ready ? 0px : root.unit * -0.023;
+            color: white;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            enabled: App.artist-list.length > 0;
+            mouse-cursor: pointer;
+            clicked => { App.open-current-artists(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height); }
+        }
+    }
+    if !root.active: SunButton {
+        width: root.unit * 1.52;
+        y: root.center-y - root.unit * 0.24;
+        clicked => { App.play-pause(); }
+    }
+    if root.active: Cover {
+        width: root.unit * 1.96;
+        height: self.width;
+        y: root.center-y - root.unit * 0.85;
+        radius: self.width * 0.21;
+        source: App.cover;
+        transform-scale: hit.has-hover ? 1.035 : 1;
+        animate transform-scale { duration: App.motion ? 140ms : 0ms; }
+        hit := TouchArea { mouse-cursor: pointer; clicked => { App.open-current-album(); } }
+    }
+    if App.has-track: Rectangle {
+        width: clamp(root.unit * 7.1, 372px, 520px);
+        height: root.unit * 0.97;
+        y: root.center-y + 1.64 * root.unit;
+        if root.active: SunButton {
+            x: 0;
+            width: parent.height;
+            clicked => { App.play-pause(); }
+        }
+        pill := Rectangle {
+            x: root.active ? parent.height + 8px : 0px;
+            width: parent.width - self.x * 2;
+            border-radius: self.height / 2;
+            background: details.has-hover ? #383139cc : #221d24e0;
+            clip: true;
+            if !root.active: Cover {
+                x: 7px;
+                width: parent.height - 14px;
+                height: self.width;
+                radius: self.width / 2;
+                source: App.cover;
+            }
+            Text {
+                width: parent.width - (root.active ? 32px : parent.height * 2);
+                text: App.title;
+                overflow: elide;
+                font-size: clamp(root.unit * 0.316, 16px, 23px);
+                font-weight: 770;
+                color: white;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            details := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { App.open-fullscreen(0); }
+            }
+            if root.active && App.duration > 0: Rectangle {
+                x: 0;
+                y: parent.height - 3px;
+                height: 3px;
+                width: parent.width * clamp(App.position / App.duration, 0, 1);
+                background: #ffe000;
+            }
+        }
+        Rectangle {
+            x: parent.width - self.width;
+            width: parent.height;
+            border-radius: self.width / 2;
+            background: heart.has-hover ? #494048be : root.active ? #221d24e0 : transparent;
+            Icon {
+                source: App.liked ? Icons.liked : Icons.like;
+                size: root.unit * 0.43;
+                colorize: App.liked ? #ffe000 : #fff;
+                transform-scale: heart.pressed ? 0.85 : heart.has-hover ? 1.08 : 1;
+                animate transform-scale { duration: App.motion ? 140ms : 0ms; }
+            }
+            heart := TouchArea { mouse-cursor: pointer; clicked => { App.like(); } }
+        }
+    }
+
+    if App.wheel.length > 0: Stations {
+        x: 18px;
+        width: parent.width - 36px;
+        y: root.scene;
+        height: root.tray;
+    }
+    tune := TunePill {
+        x: parent.width - self.width - 16px;
+        y: 14px;
+        visible: !root.context || App.wave-tunable;
+        clicked => { App.open-wave-settings(); }
+    }
+    if App.wave-menu-open && App.wave-menu: TouchArea {
+        clicked => { App.wave-menu-open = false; }
+    }
+    if root.context: ContextPill {
+        y: 10px;
+        width: parent.width - 2 * (tune.width + 24px);
+        text: App.source-title;
+        menu: App.wave-menu;
+        menu-open: App.wave-menu-open;
+        reset => { App.wave-menu-open = false; App.reset-wave(); }
+        toggle => { App.wave-menu-open = !App.wave-menu-open; }
+    }
+    if App.wave-settings-open: TouchArea {
+        clicked => { App.wave-settings-open = false; }
+    }
+    if App.wave-settings-open: WaveTune {
+        limit: min(480px, parent.height - 84px);
+        x: parent.width - self.width - 16px;
+        y: 66px;
+    }
+}

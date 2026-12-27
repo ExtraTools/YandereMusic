@@ -132,51 +132,58 @@ component CollectionContent inherits TouchArea {
                 font-weight: 700;
                 color: Theme.controls-color-primary-text-enabled-variant;
             }
-            HorizontalLayout {
-                alignment: start;
-                Label {
-                    text: T.t("У вашей музыки есть ");
-                    font-size: Theme.font-size-label-m;
-                    font-weight: 500;
-                    color: Theme.controls-color-primary-text-enabled;
-                }
-                Label {
-                    text: T.t("цвет");
-                    font-size: Theme.font-size-label-m;
-                    font-weight: 500;
-                    color: #d317c7;
-                }
-            }
 
-            // «Мне нравится»: обложка 58, заголовок, превью в две колонки.
+            // «Мне нравится»: одна большая область нажатия и превью в две колонки.
             Rectangle {
-                height: 336px + 52px;
+                height: 388px;
                 Rectangle {
-                    y: 52px;
-                    Cover {
-                        x: 0;
+                    y: 26px;
+                    Rectangle {
                         y: 0;
-                        width: 58px;
-                        height: 58px;
-                        radius: Theme.radius-size-m;
-                        source: App.likes-cover;
-                    }
-                    BlockHeader {
-                        x: 70px;
-                        y: 6px;
-                        text: T.t("Мне нравится");
-                        clicked => { App.open-likes(); }
-                    }
-                    Label {
-                        x: 70px;
-                        y: 32px;
-                        text: App.likes-subtitle;
-                        font-size: Theme.font-size-label-m;
-                        font-weight: 500;
-                        color: Theme.controls-color-primary-text-enabled;
+                        height: 118px;
+                        border-radius: 24px;
+                        clip: true;
+                        background: #000;
+                        Image {
+                            x: parent.width * 0.25;
+                            y: -parent.width * 0.235;
+                            width: parent.width;
+                            height: parent.width * 0.67;
+                            source: App.aura;
+                            image-fit: fill;
+                            transform-scale: likes-hit.has-hover ? 1.08 : 1;
+                            animate transform-scale { duration: App.motion ? 240ms : 0ms; easing: ease-out; }
+                        }
+                        Rectangle {
+                            background: @linear-gradient(90deg, #1a1922 0%, #171521e6 34%, #130d1800 82%);
+                        }
+                        Text {
+                            x: 28px;
+                            y: 26px;
+                            text: "Мне нравится";
+                            color: white;
+                            font-size: 26px;
+                            font-weight: 800;
+                            letter-spacing: -0.6px;
+                        }
+                        Text {
+                            x: 29px;
+                            y: 68px;
+                            text: App.likes-subtitle;
+                            font-size: 15px;
+                            font-weight: 540;
+                            color: #ffffffb3;
+                        }
+                        Icon {
+                            x: parent.width - 58px;
+                            size: 28px;
+                            source: Icons.arrow-right-small;
+                            colorize: #fff;
+                        }
+                        likes-hit := TouchArea { mouse-cursor: pointer; clicked => { App.open-likes(); } }
                     }
                     if App.coll-loading: Rectangle {
-                        y: 82px;
+                        y: 134px;
                         for i in 8: Shimmer {
                             x: mod(i, 2) * (col-w + 24px);
                             y: floor(i / 2) * 56px + 8px;
@@ -187,7 +194,7 @@ component CollectionContent inherits TouchArea {
                     }
                     for t[i] in App.likes-preview: TrackRow {
                         x: floor(i / 4) * (col-w + 24px);
-                        y: 82px + mod(i, 4) * 56px - 8px;
+                        y: 134px + mod(i, 4) * 56px - 8px;
                         width: col-w;
                         property <length> pointer-x: root.mouse-x + root.absolute-position.x - self.absolute-position.x;
                         property <length> pointer-y: root.mouse-y + root.absolute-position.y - self.absolute-position.y;
@@ -402,7 +409,7 @@ component CollectionContent inherits TouchArea {
                     }
                     for t[i] in App.stash-tracks: TrackRow {
                         x: floor(i / 4) * (col-w + 24px);
-                        y: 82px + mod(i, 4) * 56px - 8px;
+                        y: 134px + mod(i, 4) * 56px - 8px;
                         width: col-w;
                         visible: i < 8;
                         property <length> pointer-x: root.mouse-x + root.absolute-position.x - self.absolute-position.x;

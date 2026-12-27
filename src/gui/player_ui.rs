@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -9,14 +10,68 @@ use yamusic_core::api::{target, Api, SearchHistoryEntry, Track};
 use yamusic_core::config::log;
 use yamusic_core::data::net_store::{Data, Net};
 use yamusic_core::fmt::mmss;
-use yamusic_core::player::{After, Cmd, ListKind, Player, Repeat, Source, Status};
+use yamusic_core::player::{After, AudioOrigin, Cmd, ListKind, Player, Repeat, SleepTimer, Source, Status};
 use yamusic_core::player::trailer::{Tick, Trailer};
 
-use super::{with_ctx, App, CTX, Ctx, Icons, Page};
-use super::shell::notifier;
+use super::{with_ctx, App, AppWindow, CTX, Ctx, Icons, Page};
+use super::shell::{notifier, window_shown};
+use super::state::PlaybackUiState;
 
 thread_local! {
     static VOLUME_SAVE: Timer = Timer::default();
+}
+
+// Параметры входной дорожки, до обработки и ресемплинга на устройство.
+fn signal_description((origin, info): (AudioOrigin, yamusic_core::audio::decode::SignalInfo)) -> String {
+    let source = match origin {
+        AudioOrigin::Cache => "Из кэша",
+        AudioOrigin::Download => "Из загрузок",
+        AudioOrigin::Network => "Из сети",
+    };
+    let mut parts = vec![source.to_string()];
+    if info.sample_rate > 0 {
+        parts.push(format!("{} кГц", f64::from(info.sample_rate) / 1000.0).replace('.', ","));
+    }
+    if let Some(depth) = info.bits { parts.push(format!("{depth} бит")); }
+    match info.channels {
+        0 => {}
+        1 => parts.push("Моно".into()),
+        2 => parts.push("Стерео".into()),
+        n => parts.push(format!("{n} кан.")),
+    }
+    if let Some(rate) = info.estimated_kbps { parts.push(format!("≈{rate} кбит/с")); }
+    parts.join(" · ")
+}
+
+fn remaining(timer: &SleepTimer, position: f32, duration: f32, now: Instant) -> (bool, u64) {
+    match timer {
+        SleepTimer::At(at) => (false, at.saturating_duration_since(now).as_secs_f64().ceil() as u64),
+        SleepTimer::AfterTrack(_) => (true, (duration - position).max(0.0).ceil() as u64),
+    }
+}
+
+fn timer_text(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+    } else {
+        mmss(secs as f32)
+    }
+}
+
+impl PlaybackUiState {
+    /// У разных плейлистов может быть одинаковый остаток очереди, в том числе пустой.
+    fn queue_changes(&mut self, tracks: &Arc<[Track]>, source: &Source, classic: bool) -> (bool, bool) {
+        let rows = !Arc::ptr_eq(&self.queue, tracks) || self.queue_classic != classic;
+        if rows {
+            self.queue = tracks.clone();
+            self.queue_classic = classic;
+        }
+        let caption = self.queue_source.as_ref() != Some(source);
+        if caption {
+            self.queue_source = Some(source.clone());
+        }
+        (rows, caption)
+    }
 }
 
 pub(super) fn rgb(c: [u8; 3]) -> Color {
@@ -92,6 +147,40 @@ impl Ctx {
         app.set_toast_has_cover(true);
     }
 
+    fn sync_progress(&self, app: &App, position: f32, duration: f32, timer: Option<&SleepTimer>) {
+        app.set_position(position);
+        app.set_duration(duration);
+        let sleep = timer.map(|t| remaining(t, position, duration, Instant::now()));
+        if std::mem::replace(&mut self.st.borrow_mut().playback.sleep, sleep) != sleep {
+            app.set_sleep_after_track(sleep.is_some_and(|(after, _)| after));
+            app.set_sleep_left(sleep.map(|(_, secs)| timer_text(secs)).unwrap_or_default().into());
+        }
+    }
+
+    /// Между уведомлениями меняется только позиция. На паузе идут лишь часы таймера
+    /// по времени, отсчёт до конца трека останавливается вместе с музыкой.
+    pub(super) fn tick_player(self: &Rc<Self>, ui: &AppWindow) {
+        let app = ui.global::<App>();
+        if app.get_playing() || self.st.borrow().playback.sleep.is_some_and(|(after, _)| !after) {
+            let (position, duration, timer) = self.player.progress();
+            self.sync_progress(&app, position, duration, timer.as_ref());
+        }
+        // Эти данные приходят отдельно от плеера, без его уведомлений.
+        match app.get_page() {
+            Page::Settings => app.set_discord_status(self.platform.discord_status().into()),
+            Page::Wave if app.get_classic() && !self.st.borrow().classic.radio.shown => {
+                let source = self.st.borrow().playback.queue_source.clone();
+                if let Some(source) = source { self.sync_radio(&source); }
+            }
+            Page::Wave => {
+                if let Some(source @ Source::Seed { .. }) = &self.st.borrow().playback.queue_source {
+                    self.sync_wave_menu(source);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn sync_player(self: &Rc<Self>) {
         let s = self.player.state();
         let ui = self.ui();
@@ -110,24 +199,27 @@ impl Ctx {
         if app.get_page() == Page::Settings {
             app.set_discord_status(self.platform.discord_status().into());
         }
-        if s.status == Status::Ready && self.st.borrow().net.is_none() {
+        if !app.get_logged_out() && s.status == Status::Ready && self.st.borrow().net.is_none() {
             self.on_ready(&s.uid);
         }
 
-        if s.resumed && !self.st.borrow().started {
+        // Запуск уже подготовленного трека может прийти и в обход кнопки «Слушать».
+        if (s.resumed || s.playing) && !app.get_logged_out() && !self.st.borrow().started {
             self.st.borrow_mut().started = true;
         }
         let started = self.st.borrow().started;
+        let had_track = app.get_has_track();
         app.set_has_track(started && s.track.is_some());
         app.set_playing(s.playing);
         app.set_user_paused(s.paused);
         self.platform.update_taskbar(ui.window(), started && s.track.is_some(), s.playing);
         self.update_source(&s.source);
         app.set_likes_revision(s.likes_revision);
-        app.set_loading(s.loading);
-        app.set_position(s.position);
-        app.set_track_format(s.format.as_str().into());
-        app.set_duration(s.duration);
+        app.set_loading(s.loading || s.buffering);
+        self.sync_progress(&app, s.position, s.duration, s.sleep_timer.as_ref());
+        if app.get_track_format().as_str() != s.format { app.set_track_format(s.format.as_str().into()); }
+        let signal_changed = std::mem::replace(&mut self.st.borrow_mut().playback.signal, s.signal) != s.signal;
+        if signal_changed { app.set_signal_desc(s.signal.map(signal_description).unwrap_or_default().into()); }
         app.set_volume(s.volume);
         app.set_shuffle(s.shuffle);
         app.set_repeat(match s.repeat {
@@ -164,18 +256,36 @@ impl Ctx {
                 net.refresh("history");
             }
         }
-        let tid = s.track.as_ref().map(|t| t.id.clone());
-        if self.st.borrow().lyrics.track != tid {
-            self.st.borrow_mut().lyrics.track = tid;
+        let tid = s.track.as_ref().map(|t| t.id.as_str());
+        if self.st.borrow().lyrics.track.as_deref() != tid {
+            self.st.borrow_mut().lyrics.track = tid.map(str::to_owned);
             self.reset_lyrics();
         }
         self.update_lyric_current(s.position);
-        if app.get_fullscreen() && app.get_fs_mode() == 2 {
+        if app.get_fullscreen() && app.get_fs_mode() == 2 && !app.get_mini() && window_shown(ui.window()) {
             self.sync_lyrics();
         }
+        let timed_lyrics = {
+            let lyrics = &self.st.borrow().lyrics;
+            !lyrics.is_static && !lyrics.lines.is_empty()
+        };
+        self.clock.sync(&ui, &self.player, s.playing && !s.buffering, timed_lyrics);
         let Some(t) = s.track.filter(|_| started) else {
-            app.set_title(SharedString::new());
-            app.set_artists(SharedString::new());
+            // Если после пустой очереди вернётся тот же трек, его данные нужно заполнить заново.
+            if had_track {
+                self.st.borrow_mut().track_id = None;
+                app.set_title(SharedString::new());
+                app.set_artists(SharedString::new());
+                app.set_artist_list(ModelRc::default());
+                app.set_track_version(SharedString::new());
+                app.set_track_album(SharedString::new());
+                app.set_track_explicit(false);
+                app.set_has_lyrics(false);
+                app.set_liked(false);
+                app.set_disliked(false);
+                app.set_cover(Image::default());
+                app.set_cover_big(Image::default());
+            }
             return;
         };
         let liked = self.player.is_liked(&t.id);
@@ -203,19 +313,18 @@ impl Ctx {
                 app.set_tint(player_tint(c));
                 app.set_accent(rgb(c));
             }
-            if app.get_classic() {
-                app.set_cover_big(Image::default());
-            }
+            app.set_cover_big(Image::default());
             if app.get_fullscreen() || (app.get_mini() && app.get_classic()) {
                 self.load_cover_big();
             }
             self.update_artist_current();
             self.update_likes_current();
             app.set_cover(Image::default());
-            if let Some(url) = t.cover_url(self.size_for(96.0)) {
+            let size = self.size_for(if app.get_classic() || app.get_wide_wave() { 96.0 } else { 142.0 });
+            if let Some(url) = t.cover_url(size) {
                 let weak = self.ui.clone();
                 let id = t.id.clone();
-                self.images.get(&url, self.size_for(96.0), move |img| {
+                self.images.get(&url, size, move |img| {
                     with_ctx(|c| {
                         if c.st.borrow().track_id.as_deref() == Some(id.as_str()) {
                             if let Some(ui) = weak.upgrade() {
@@ -233,13 +342,13 @@ impl Ctx {
                 st.wave.cutout_raw = None;
                 st.wave.cutout_gen += 1;
             }
-            let cutout = t.cutout_url();
+            let cutout = if app.get_wide_wave() { t.cutout_url() } else { None };
             app.set_has_cutout(cutout.is_some());
             if let Some(url) = cutout {
                 let id = t.id.clone();
                 self.images.get(&url, 1000, move |img| {
                     with_ctx(|c| {
-                        if c.st.borrow().track_id.as_deref() == Some(id.as_str()) {
+                        if c.st.borrow().track_id.as_deref() == Some(id.as_str()) && c.ui().global::<App>().get_wide_wave() {
                             c.st.borrow_mut().wave.cutout_raw = img.to_rgba8();
                             c.fade_cutout_soon();
                         }
@@ -256,6 +365,7 @@ impl Ctx {
         let net = Net::new(Api::new(&token), uid.to_string(), notify);
         self.st.borrow_mut().net = Some(net.clone());
         self.st.borrow_mut().uid = uid.to_string();
+        self.login_downloads(net.api.clone());
         net.get("collection");
         let ui = self.ui();
         let app = ui.global::<App>();
@@ -267,8 +377,34 @@ impl Ctx {
         let api = net.api.clone();
         let uid = uid.to_string();
         std::thread::spawn(move || {
-            let about = api.about();
-            let pins = api.pins();
+            // Показываем имя и фото сразу. Ответы остальных запросов
+            // могут прийти намного позже, в том числе после смены аккаунта.
+            match api.about() {
+                Ok((name, avatar)) => {
+                    let owner = uid.clone();
+                    let _ = weak.upgrade_in_event_loop(move |ui| with_ctx(|c| {
+                        if c.st.borrow().uid != owner { return; }
+                        ui.global::<App>().set_login(name.into());
+                        if let Some(url) = avatar {
+                            c.images.get(&url, 100, move |img| with_ctx(|c| {
+                                if c.st.borrow().uid == owner {
+                                    c.ui().global::<App>().set_avatar(img.clone());
+                                }
+                            }));
+                        }
+                    }));
+                }
+                Err(e) => log(format!("профиль: {e}")),
+            }
+            match api.pins() {
+                Ok(pins) => {
+                    let owner = uid.clone();
+                    let _ = weak.upgrade_in_event_loop(move |_| with_ctx(|c| {
+                        if c.st.borrow().uid == owner { c.set_pins(pins); }
+                    }));
+                }
+                Err(e) => log(format!("закреплённые разделы: {e}")),
+            }
             let liked_albums = api.liked_album_ids(&uid);
             let liked_playlists = api.liked_playlist_keys(&uid);
             let liked_waves = api.liked_waves();
@@ -279,25 +415,8 @@ impl Ctx {
             let _ = slint::invoke_from_event_loop(move || {
                 with_ctx(|c| {
                     let Some(ui) = weak.upgrade() else { return };
+                    if c.st.borrow().uid != uid { return; }
                     let app = ui.global::<App>();
-                    match about {
-                        Ok((name, avatar)) => {
-                            app.set_login(name.into());
-                            if let Some(url) = avatar {
-                                let w = weak.clone();
-                                c.images.get(&url, 100, move |img| {
-                                    if let Some(ui) = w.upgrade() {
-                                        ui.global::<App>().set_avatar(img.clone());
-                                    }
-                                });
-                            }
-                        }
-                        Err(e) => log(format!("профиль: {e}")),
-                    }
-                    match pins {
-                        Ok(p) => c.set_pins(p),
-                        Err(e) => log(format!("pins: {e}")),
-                    }
                     match liked_albums {
                         Ok(ids) => c.st.borrow_mut().collection.liked_albums = ids.into_iter().collect(),
                         Err(e) => log(format!("понравившиеся альбомы: {e}")),
@@ -393,14 +512,11 @@ impl Ctx {
     }
 
     pub(super) fn sync_queue(self: &Rc<Self>, s: &yamusic_core::player::Shared) {
-        let ids: Vec<String> = s.upcoming.iter().map(|t| t.id.clone()).collect();
-        if self.st.borrow().playback.queue_ids == ids {
-            return;
-        }
-        self.st.borrow_mut().playback.queue_ids = ids;
         let ui = self.ui();
         let app = ui.global::<App>();
-        app.set_queue(self.track_model(&s.upcoming));
+        let (rows, caption) = self.st.borrow_mut().playback.queue_changes(&s.upcoming, &s.source, app.get_classic());
+        if rows { app.set_queue(self.track_model(&s.upcoming)); }
+        if !caption { return; }
         let (header, title) = match &s.source {
             Source::Wave => (String::new(), "Моя волна".to_string()),
             Source::Seed { header, title, .. } => (header.clone(), title.clone()),
@@ -449,7 +565,9 @@ impl Ctx {
 
     pub(super) fn like(self: &Rc<Self>, t: Track) {
         let Some(net) = self.st.borrow().net.clone() else { return };
+        let auto = super::downloads::on_like();
         self.player.send(Cmd::LikeTrack(t, Some(Box::new(move |track, liked, result| {
+            if let Some(done) = auto { done(track, liked, result); }
             if let Err(e) = result {
                 net.say(format!("Лайк не сохранился: {e}"));
                 return;
@@ -555,7 +673,7 @@ impl Ctx {
             Tick::Done { pause } => {
                 self.st.borrow_mut().playback.trailer = None;
                 if pause {
-                    self.player.send(Cmd::PlayPause);
+                    self.player.send(Cmd::Pause);
                 }
             }
         }
@@ -564,6 +682,25 @@ impl Ctx {
 
 /// Привязать колбэки нижней панели, очереди, эквалайзера и переходов по треку.
 pub(super) fn bind(app: &App, player: &Player) {
+    let p = player.clone();
+    app.on_sleep_timer(move |minutes| with_ctx(|c| {
+        let timer = match minutes {
+            -1 => {
+                let Some(track) = p.state().track else { return };
+                Some(SleepTimer::AfterTrack(track.id))
+            }
+            0 => None,
+            1..=120 => Some(SleepTimer::At(Instant::now() + Duration::from_secs(minutes as u64 * 60))),
+            _ => return,
+        };
+        p.send(Cmd::SetSleepTimer(timer));
+        c.ui().global::<App>().set_timer_open(false);
+        c.toast(match minutes {
+            -1 => "Пауза в конце трека".into(),
+            0 => "Таймер отключён".into(),
+            _ => format!("Пауза через {minutes} мин"),
+        });
+    }));
     let p = player.clone();
     app.on_play_pause(move || {
         let started = CTX.with(|c| c.borrow().as_ref().map(|c| c.st.borrow().started)).unwrap_or(true);
@@ -758,4 +895,55 @@ pub(super) fn bind(app: &App, player: &Player) {
         yamusic_core::audio::eq::PRESETS.iter().map(|p| SharedString::from(p.0)).collect::<Vec<_>>(),
     ))));
     with_ctx(|c| c.apply_eq());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yamusic_core::audio::decode::SignalInfo;
+
+    #[test]
+    fn countdown_rounds_up_and_stops_at_zero() {
+        let now = Instant::now();
+        let at = SleepTimer::At(now + Duration::from_millis(1001));
+        assert_eq!(remaining(&at, 0.0, 0.0, now), (false, 2));
+        assert_eq!(remaining(&at, 0.0, 0.0, now + Duration::from_secs(2)), (false, 0));
+        let end = SleepTimer::AfterTrack("42".into());
+        assert_eq!(remaining(&end, 1.2, 10.0, now), (true, 9));
+        assert_eq!(remaining(&end, 11.0, 10.0, now), (true, 0));
+    }
+
+    #[test]
+    fn countdown_keeps_wall_time_but_freezes_track_time_on_pause() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        let at = SleepTimer::At(now + Duration::from_secs(3600));
+        assert_eq!(timer_text(remaining(&at, 10.0, 70.0, now).1), "1:00:00");
+        assert_eq!(timer_text(remaining(&at, 10.0, 70.0, later).1), "59:59");
+        let end = SleepTimer::AfterTrack("42".into());
+        assert_eq!(remaining(&end, 10.0, 70.0, now), remaining(&end, 10.0, 70.0, later));
+        assert_eq!(remaining(&end, 30.0, 70.0, later), (true, 40));
+    }
+
+    #[test]
+    fn empty_queue_keeps_caption_in_sync_without_rebuilding_rows() {
+        let mut playback = PlaybackUiState::default();
+        let tracks = playback.queue.clone();
+        let album = Source::List { kind: ListKind::Album, id: "42".into(), title: "Тест".into() };
+        assert_eq!(playback.queue_changes(&tracks, &Source::Wave, false), (false, true));
+        assert_eq!(playback.queue_changes(&tracks, &album, false), (false, true));
+        assert_eq!(playback.queue_changes(&tracks, &album, false), (false, false));
+        assert_eq!(playback.queue_changes(&tracks, &album, true), (true, false));
+    }
+
+    #[test]
+    fn output_does_not_invent_missing_audio_parameters() {
+        let mut info = SignalInfo { codec: "FLAC", sample_rate: 44100, channels: 2, bits: Some(24), estimated_kbps: None };
+        assert_eq!(signal_description((AudioOrigin::Download, info)), "Из загрузок · 44,1 кГц · 24 бит · Стерео");
+        info.sample_rate = 0;
+        info.bits = None;
+        info.channels = 0;
+        info.estimated_kbps = Some(235);
+        assert_eq!(signal_description((AudioOrigin::Cache, info)), "Из кэша · ≈235 кбит/с");
+    }
 }

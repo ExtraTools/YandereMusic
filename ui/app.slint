@@ -1,12 +1,15 @@
 // Главное окно: своя рамка, навбар, страницы, нижний плеер и всплывающие слои поверх.
 
 import { Theme } from "theme.slint";
+import { VersionGlyph } from "../shared/ui/update.slint";
+import { ReleaseLine, ReleaseNote } from "../shared/ui/release.slint";
 import { Icons, Icon, IconButton, CircleButton, PillButton, Cover, Shimmer, Fade, TipLayer, Label } from "widgets.slint";
 import { Navbar } from "navbar.slint";
 import { PlayerBar, MiniPlayer } from "playerbar.slint";
 import { ListPage } from "list.slint";
 import { CollectionPage } from "collection.slint";
-import { WavePage } from "wave.slint";
+import { StoragePanel } from "storage.slint";
+import { WavePage, RadioHome } from "wave.slint";
 import { SearchPage } from "search.slint";
 import { ArtistPage } from "artist.slint";
 import { MyArtistsPage } from "artists.slint";
@@ -32,7 +35,7 @@ import { ClassicRadio, ClassicTune } from "classic_radio.slint";
 import { ClassicHome } from "classic_home.slint";
 import { ClassicArtist, ClassicSearch, ClassicItems, ClassicChart, ClassicGrid, ClassicQueue } from "classic_pages.slint";
 
-export { Theme, Icons, App, Classic, Dialogs, T, Page, PickItem, TrackItem, PinItem, CardItem, TopArtistItem, WheelEntry, ChartRow, LyricLine, MenuEntry, InfoLine, PlaylistCardAction, PlaylistCardState }
+export { VersionGlyph, ReleaseLine, ReleaseNote, Theme, Icons, App, Classic, Dialogs, T, Page, PickItem, TrackItem, PinItem, CardItem, TopArtistItem, WheelEntry, ChartRow, LyricLine, MenuEntry, InfoLine, PlaylistCardAction, PlaylistCardState }
 
 component CaptionButton inherits Rectangle {
     in property <int> kind; // 0 свернуть, 1 развернуть, 2 закрыть, 3 мини-плеер
@@ -99,7 +102,7 @@ export component AppWindow inherits Window {
     // Мини-режим классики не больше 500; 32000 — без предела (у X11 он 32767).
     max-width: App.mini && App.classic ? 500px : 32000px;
     max-height: App.mini && App.classic ? 500px : 32000px;
-    default-font-family: "YS Text";
+    default-font-family: App.fonts-ready ? "YS Text" : "Manrope";
     default-font-size: 16px;
     background: Theme.background-color-primary-enabled-basic;
 
@@ -116,7 +119,7 @@ export component AppWindow inherits Window {
     animate navbar-w { duration: App.motion ? 150ms : 0ms; easing: ease-in-out; }
     property <length> gap: Theme.spacer-size-m;
     property <length> pad-r: 12px;
-    property <length> bar-h: new-vibe ? 0px : 80px;
+    property <length> bar-h: new-vibe && App.wide-wave ? 0px : 80px;
     property <length> bar-y: root.height - pad-r - bar-h;
     property <length> sound-bottom: App.classic ? root.height - Classic.player-h - 8px
         : bar-h > 0 ? bar-y - gap - 16px : root.height - 16px;
@@ -132,7 +135,8 @@ export component AppWindow inherits Window {
 
     // Фон «Моей волны»: 16 ступеней палитры трека справа налево, как у оригинала.
     // На паузе все ступени чёрные: сплошная заливка вместо градиента на всё окно.
-    if new-vibe: Rectangle {
+    if new-vibe && !App.wide-wave: Rectangle { background: #000; }
+    if new-vibe && App.wide-wave: Rectangle {
         property <bool> flat: App.vibe-stops[0] == App.vibe-stops[15] && App.vibe-stops[0] == App.vibe-stops[7];
         background: flat ? App.vibe-stops[0] : @linear-gradient(270deg,
             App.vibe-stops[0] 0%, App.vibe-stops[1] 10%, App.vibe-stops[2] 19%, App.vibe-stops[3] 25%,
@@ -160,13 +164,13 @@ export component AppWindow inherits Window {
         y: App.classic ? classic-top : new-vibe ? 20px : top;
         width: parent.width - self.x - (App.classic ? 0 : pad-r);
         height: App.classic ? parent.height - self.y - Classic.player-h
-            : new-vibe ? parent.height - 20px : parent.height - top - pad-r - (bar-h > 0 ? bar-h + gap : 0px);
+            : parent.height - self.y - (bar-h > 0 ? pad-r + bar-h + gap : 0px);
         border-radius: new-vibe || App.classic ? 0 : Theme.radius-size-xl;
         border-width: new-vibe || App.classic ? 0 : 1px;
         border-color: Theme.outline-color-primary-disabled;
         background: new-vibe || App.classic ? transparent : Theme.background-color-primary-enabled-content;
         // На волне пятно выходит за край контента: обрезка дала бы видимую границу.
-        clip: !new-vibe;
+        clip: !new-vibe || !App.wide-wave;
 
         if App.page == Page.list && App.classic: ClassicList { }
         if App.page == Page.collection && App.classic: ClassicGrid { kind: Classic.section; }
@@ -176,7 +180,8 @@ export component AppWindow inherits Window {
         if App.page == Page.wave && App.classic: ClassicRadio { }
         if App.page == Page.wave && !App.classic: Fade {
             rise: 8px;
-            WavePage {
+            if !App.wide-wave: RadioHome { }
+            if App.wide-wave: WavePage {
                 spill-top: content.y;
                 spill-right: pad-r;
                 spill-bottom: root.height - content.y - content.height;
@@ -465,6 +470,8 @@ export component AppWindow inherits Window {
         AccountMenu { }
     }
 
+    if !App.mini && !App.logged-out && App.panel-open: StoragePanel { }
+
     if App.logged-out: LoginScreen {
         x: 0;
         y: 0;
@@ -637,7 +644,7 @@ export component AppWindow inherits Window {
 
     // «Доступна версия …» — как NotificationUpdate оригинала: та же плашка уведомления,
     // справа кнопка «Обновить». Висит, пока не обновятся.
-    if App.update-version != "": Rectangle {
+    if App.update-version != "" && !App.panel-open && !App.logged-out: Rectangle {
         property <float> k: App.motion ? 0 : 1;
         init => { k = 1; }
         animate k { duration: App.motion ? 250ms : 0ms; easing: ease-out; }
@@ -664,7 +671,7 @@ export component AppWindow inherits Window {
             font-size: App.classic ? 14px : Theme.font-size-label-m;
             font-weight: App.classic ? 400 : 500;
         }
-        // Ссылка на список изменений, чтобы перед обновлением было видно, что поменялось в коде.
+        // Из уведомления открываем историю внутри приложения.
         changes := Label {
             x: update-btn.x - self.width - Theme.spacer-size-m;
             text: T.t("Что изменилось");
@@ -675,7 +682,7 @@ export component AppWindow inherits Window {
             font-weight: App.classic ? 400 : 500;
             changes-ta := TouchArea {
                 mouse-cursor: MouseCursor.pointer;
-                clicked => { App.update-changes(); }
+                clicked => { App.releases-open = true; }
             }
         }
         update-btn := Rectangle {

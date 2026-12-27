@@ -1,4 +1,4 @@
-//! Локальный журнал Android. В очереди только метки из кода, числа и время.
+//! Локальный журнал Android и ПК. В очереди только метки из кода, числа и время.
 //! Поток интерфейса не форматирует строки и не ждёт ни диска, ни свободного места в очереди.
 
 use chrono::{DateTime, Utc};
@@ -30,6 +30,7 @@ enum Record {
 enum Command {
     Add(SystemTime, Record),
     Flush,
+    Finish(SyncSender<()>),
     Read(View, SyncSender<io::Result<String>>),
 }
 
@@ -42,8 +43,9 @@ enum View {
 /// Вызвать после загрузки настроек на рабочем потоке, даже при отключённой записи.
 pub fn init(enabled: bool) {
     // Старый журнал мог содержать адреса, имена файлов и ответы сервера. Не импортируем его.
-    let dir = DIR.get_or_init(crate::config::dir);
-    let _ = fs::remove_file(dir.join("log.txt"));
+    DIR.get_or_init(crate::config::dir);
+    #[cfg(target_os = "android")]
+    let _ = fs::remove_file(crate::config::dir().join("log.txt"));
     set_enabled(enabled);
 }
 
@@ -80,7 +82,6 @@ pub fn event(area: &'static str, text: &'static str) {
     record(Record::Event(area, text));
 }
 
-#[cfg(target_os = "android")]
 pub(crate) fn fault(location: &'static Location<'static>) {
     record(Record::Fault(location));
 }
@@ -93,6 +94,15 @@ pub(crate) fn http(class: &'static str, status: Result<u16, &'static str>, elaps
 pub fn flush() {
     if let Some(Some(tx)) = WRITER.get() {
         let _ = tx.try_send(Command::Flush);
+    }
+}
+
+/// При закрытии процесса на ПК ждём только подтверждение записи, не читаем журнал.
+pub fn finish() {
+    let Some(Some(tx)) = WRITER.get() else { return };
+    let (done, ready) = mpsc::sync_channel(1);
+    if tx.try_send(Command::Finish(done)).is_ok() {
+        let _ = ready.recv_timeout(Duration::from_millis(350));
     }
 }
 
@@ -124,7 +134,8 @@ fn line(buffer: &mut String, at: SystemTime, record: Record) {
         }
         Record::Fault(site) => {
             let file = site.file().rsplit(['/', '\\']).next().unwrap_or_default();
-            let _ = writeln!(buffer, "{time}  Ошибка · {file}:{}", site.line());
+            let kind = if cfg!(target_os = "android") { "Ошибка" } else { "Событие" };
+            let _ = writeln!(buffer, "{time}  {kind} · {file}:{}", site.line());
         }
         Record::Http(class, result, elapsed) => {
             let ms = elapsed.as_millis();
@@ -146,6 +157,12 @@ fn run(dir: &Path, rx: Receiver<Command>) {
             match command {
                 Command::Add(at, entry) => line(&mut buffer, at, entry),
                 Command::Flush => break,
+                Command::Finish(done) => {
+                    if let Err(e) = append(dir, &buffer) { failure = Some(e); }
+                    buffer.clear();
+                    let _ = done.send(());
+                    break;
+                }
                 Command::Read(view, reply) => {
                     let result = if matches!(view, View::Clear) {
                         failure = None;
@@ -267,7 +284,7 @@ mod tests {
         line(&mut text, SystemTime::UNIX_EPOCH, Record::Http("API", Ok(503), Duration::from_millis(37)));
         line(&mut text, SystemTime::UNIX_EPOCH, Record::Event("Сеть", "перенос\nновая строка"));
         assert!(!text.contains(['/', '\\']));
-        assert!(text.contains("Ошибка · diagnostics.rs:"));
+        assert!(text.contains(" · diagnostics.rs:"));
         assert!(text.contains("API · HTTP 503 · 37 мс"));
         assert_eq!(text.lines().count(), 2);
         assert!(recorded("01.01 00:00:00Z  Сеть · https://host/token\n").is_none());

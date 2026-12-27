@@ -268,11 +268,12 @@ fn run() -> Result<(), slint::PlatformError> {
         let staged = sys::cache_base().join("updates").read_dir()
             .is_ok_and(|mut entries| entries.next().is_some());
         let previous = updates::previous_version();
+        let synced = yamusic_core::update::restored(env!("ANDROID_VERSION_NAME"), "android");
         session.post(move || {
             let Some(ui) = weak.upgrade() else { return };
             profile::bind(&ui, player);
             navigation::bind(&ui, &cfg.android_tabs);
-            updates::bind(&ui, staged, previous);
+            updates::bind(&ui, staged, previous, synced);
             download::bind(&ui);
             api::QUALITY.store(cfg.quality, Ordering::Relaxed);
             ui.global::<Now>().set_quality(quality_index(cfg.quality));

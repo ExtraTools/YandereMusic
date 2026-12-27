@@ -4,7 +4,7 @@ export struct VersionGlyph {
     column: int,
 }
 
-// Цифры Oswald Bold. В одной текстуре — три цвета и уменьшенная полоса
+// «Контур», Manrope ExtraBold. В одной текстуре — три цвета и уменьшенная полоса
 // с вертикальным размытием. Двигаются только две соседние ячейки барабана.
 component GlyphImage inherits Image {
     in property <int> value;
@@ -12,13 +12,17 @@ component GlyphImage inherits Image {
     in property <bool> blurred;
     in property <float> distance;
     in property <length> size;
+    // В свёрнутой шапке контур тоньше пикселя — используем сплошную миниатюру.
+    in property <bool> compact: root.size < 30px;
+    private property <int> columns: root.compact ? 4 : root.blurred ? 2 : 1;
     source: @image-url("update-digits.png");
-    source-clip-x: root.tone * 112 + (root.blurred ? mod(root.value, 2) * 56 : 0);
-    source-clip-y: root.blurred ? 2000 + floor(root.value / 2) * 100 : root.value * 200;
-    source-clip-width: root.blurred ? 56 : 112;
-    source-clip-height: root.blurred ? 100 : 200;
+    source-clip-x: root.tone * 128 + mod(root.value, root.columns) * self.source-clip-width;
+    source-clip-y: (root.compact ? 2200 : root.blurred ? 1760 : 0)
+        + floor(root.value / root.columns) * self.source-clip-height;
+    source-clip-width: 128 / root.columns;
+    source-clip-height: 176 / root.columns;
     image-fit: fill;
-    width: root.size * 0.59;
+    width: root.size * 0.71;
     // На краях барабана цифра поворачивается и уходит в тень.
     height: root.size * (1 - 0.43 * root.distance * root.distance);
     y: (root.size - self.height) * 0.5 + root.size * root.distance * 0.94;
@@ -30,6 +34,7 @@ component Drum inherits Rectangle {
     in property <int> tone;
     in property <float> elapsed;
     in property <float> wait;
+    in property <float> fill;
     in property <length> size;
     private property <int> lane: min(2, root.glyph.column);
     private property <float> brake: 270 + root.lane * 48;
@@ -50,19 +55,27 @@ component Drum inherits Rectangle {
     private property <bool> blur: root.t > 48 && root.left > root.brake * 0.46;
     private property <int> number: mod(root.glyph.digit + 10 - mod(floor(root.travel), 10), 10);
     private property <float> shift: root.travel - floor(root.travel);
-    width: root.glyph.digit < 0 ? root.size * 0.25 : root.size * 0.55;
+    width: root.glyph.digit < 0 ? root.size * 0.25 : root.size * 0.71;
     height: root.size;
     clip: true;
     if root.glyph.digit < 0: Rectangle {
-        width: root.size * 0.161; height: root.size * 0.157;
-        y: root.size * 0.755;
-        background: root.tone == 0 ? #fff7e6 : root.tone == 1 ? #ffe700 : #64f5ac;
+        width: root.size * 0.14; height: self.width;
+        border-radius: self.width / 2;
+        y: root.size * 0.73;
+        background: #fffaec;
     }
     if root.glyph.digit >= 0: Rectangle {
         GlyphImage {
             size: root.size;
             value: root.number; tone: root.tone;
             distance: root.shift; blurred: root.blur;
+        }
+        // При входе заливка исчезает, оставляя светящийся контур.
+        if root.tone != 0 && root.fill > 0: GlyphImage {
+            size: root.size;
+            compact: true;
+            value: root.number; tone: root.tone;
+            opacity: root.fill;
         }
         GlyphImage {
             size: root.size;
@@ -101,8 +114,8 @@ export component UpdateArt inherits Rectangle {
     private property <float> tail: ceil(root.wait / 414) * 414;
     private property <float> stop: root.spinning ? clamp((root.elapsed - root.tail - 1150) / 210, 0, 1) : 1;
     private property <bool> looking: root.checking || (root.spinning && root.stop == 0 && !root.failed);
-    private property <length> number-size: min(clamp((root.expanded - 64px) * 0.542, 39px, 92px),
-        (root.width - 36px) / max(2, root.glyphs.length * 0.55 - 0.28));
+    private property <length> number-size: min(clamp((root.expanded - 64px) * 0.66, 42px, 120px),
+        (root.width - 36px) / max(1.67, root.glyphs.length * 0.71 - 0.46));
     private property <length> size: root.number-size * (1 - root.shrink) + 16px * root.shrink;
     private property <length> centre: (root.expanded * 0.493 + 6px) * (1 - root.shrink) + 46px * root.shrink;
     private property <float> status-alpha: 1 - clamp(root.shrink * 3.2, 0, 1);
@@ -179,6 +192,7 @@ export component UpdateArt inherits Rectangle {
             size: root.size;
             elapsed: root.spinning ? root.elapsed : 0;
             wait: root.wait;
+            fill: root.intro ? 1 - root.glide : 0;
             tone: g.highlighted ? (root.newer ? 2 : 1) : 0;
         }
     }

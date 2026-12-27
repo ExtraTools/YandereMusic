@@ -6,6 +6,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 mod blob;
+#[path = "../shared/history.rs"]
+mod history;
 
 slint::include_modules!();
 
@@ -322,13 +324,15 @@ fn check_updates(ui: &App, w: u32, h: u32) {
     ui.global::<T>().set_amoled(w == 320);
     ui.global::<Now>().set_has_track(true);
     let prof = ui.global::<Prof>();
+    prof.on_release_lines(|text| ModelRc::new(VecModel::from(history::lines(&text))));
     prof.set_screen(5);
     prof.set_auto_check(false);
     prof.set_auto_wifi(false);
     prof.set_version("1.8.2".into());
     prof.set_history(ModelRc::new(VecModel::from(vec![ReleaseNote {
+        platform: "android".into(),
         version: "1.8.2".into(),
-        notes: "Описание установленной версии\n".repeat(4).into(),
+        notes: "• Windows: Описание выпуска на ПК\n• Общее: Изменения на обеих платформах".into(),
     }])));
     let action = Rc::new(Cell::new(""));
     let record = |name| {
@@ -388,7 +392,7 @@ fn check_updates(ui: &App, w: u32, h: u32) {
         let primary = || tap(x / 2., bottom - 30.);
 
         // Сразу под заголовком версии после сворачивания появляется ссылка на все выпуски.
-        let art_height = (x * 0.665).min(((bottom - 80.) * 0.415).clamp(160., 268.));
+        let art_height = (x * 0.61).min(((bottom - 80.) * 0.415).clamp(160., 246.));
         let snapshot = win.take_snapshot().unwrap();
         assert!(
             snapshot.as_slice()[80 * w as usize..(24 + art_height as usize) * w as usize]
@@ -396,8 +400,10 @@ fn check_updates(ui: &App, w: u32, h: u32) {
                 .any(|p| p.r.abs_diff(p.b) > 60 || p.g.abs_diff(p.r) > 60),
             "не отрисован цветной фон обновлений"
         );
-        let release = 24. + art_height + 48. + 27.;
-        let link = || tap(x / 2., release + 54.);
+        // Шкала проходит на 8 px правее отступа в 16 px. Заголовок ряда занимает 56 px.
+        let row_height = 56.;
+        let release = 24. + art_height + 42. + row_height / 2.;
+        let link = || tap(x / 2., release + row_height);
         assert_eq!(link(), "", "описание текущего выпуска должно быть раскрыто");
         tap(x / 2., release);
         assert_eq!(link(), "история", "описание выпуска не свернулось");
@@ -417,6 +423,7 @@ fn check_updates(ui: &App, w: u32, h: u32) {
         );
         prof.set_notice_title("".into());
 
+        tap(x / 2., release);
         tap(x - 28., 52.);
         assert_eq!(prof.get_screen(), 9, "настройки обновлений");
         assert_eq!(tap(x / 2., 160.), "сохранить");
@@ -435,6 +442,7 @@ fn check_updates(ui: &App, w: u32, h: u32) {
         assert!(!prof.get_auto_check());
         tap(28., 52.);
         assert_eq!(prof.get_screen(), 5, "возврат со страницы автообновления");
+        assert_eq!(link(), "история", "настройки сбросили свёрнутое описание");
         for (col, file) in [(0.25, "открыть патч"), (0.75, "открыть APK")] {
             tap(x - 28., 52.);
             assert_eq!(tap(x * col, 288.), file);
@@ -509,6 +517,7 @@ fn check_updates(ui: &App, w: u32, h: u32) {
         }
         // После установки видна одна актуальная версия и более ранние выпуски.
         let note = |version: &str| ReleaseNote {
+            platform: "android".into(),
             version: version.into(),
             notes: "Описание выпуска".into(),
         };
@@ -520,8 +529,8 @@ fn check_updates(ui: &App, w: u32, h: u32) {
             note("1.9.1"),
             note("1.9"),
         ])));
-        let row = |index: usize| release + index as f32 * 54.;
-        let marker = |index| row(index).round() as usize * w as usize + 25;
+        let row = |index: usize| release + index as f32 * row_height;
+        let marker = |index| row(index).round() as usize * w as usize + 16 + 8;
         tap(x / 2., row(0));
         let shot = win.take_snapshot().unwrap();
         let pixels = shot.as_slice();

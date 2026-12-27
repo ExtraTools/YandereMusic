@@ -2,8 +2,9 @@
 
 export global Theme {
     in-out property <bool> dark: true;
+    in-out property <bool> amoled: false;
     out property <brush> background-color-primary-enabled-basic: dark ? #000000 : #f5f5f5;
-    out property <brush> background-color-primary-enabled-content: dark ? #121212 : #ffffff;
+    out property <brush> background-color-primary-enabled-content: dark ? (amoled ? #000000 : #121212) : #ffffff;
     out property <brush> background-color-primary-enabled-header: dark ? #00000080 : #ffffff3d;
     out property <brush> background-color-primary-enabled-menu: dark ? #1a1a1ab2 : #f5f5f5b2;
     out property <brush> background-color-primary-enabled-overlay: dark ? #00000080 : #000000cc;

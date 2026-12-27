@@ -1,4 +1,4 @@
-name: Прикрепить APK и патчи к черновикам
+name: Прикрепить проверенные файлы Android и Windows к черновикам
 on:
   workflow_dispatch:
     inputs:
@@ -67,7 +67,21 @@ jobs:
               patches+=("$patch")
             done
             (( ${#patches[@]} <= 1 ))
-            for file in "$apk" "${patches[@]}"; do
+            files=()
+            if [[ -f "$apk" ]]; then
+              files+=("$apk" "${patches[@]}")
+            fi
+            win="windows/$version"
+            if [[ -d "$win" ]]; then
+              files+=("$win/YandereMusic-$version-Windows-x64-Setup.exe"
+                      "$win/YandereMusic-$version-Windows-x64-Portable.zip")
+              if [[ -f "$win/yamusic-rs.exe" ]]; then
+                files+=("$win/yamusic-rs.exe")
+              fi
+            fi
+            (( ${#files[@]} > 0 ))
+            for file in "${files[@]}"; do
+              [[ -f "$file" && ! -L "$file" ]]
               sha=$(sha256sum "$file" | cut -d' ' -f1)
               grep -Fxq "$sha  $file" SHA256SUMS
               name=${file##*/}
@@ -75,7 +89,7 @@ jobs:
               name=${name/-build$build-arm64.ympatch/-arm64.ympatch}
               if ! jq -e --arg n "$name" 'any(.assets[]; .name == $n)' <<< "$draft" >/dev/null; then
                 gh api "$endpoint" | jq -e --arg tag "$tag" '.draft and .tag_name == $tag' >/dev/null
-                curl --fail --silent --show-error -H "Authorization: Bearer $GH_TOKEN" \
+                curl --fail --silent --show-error --retry 2 -H "Authorization: Bearer $GH_TOKEN" \
                   -H 'Content-Type: application/octet-stream' --data-binary "@$file" \
                   "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$id/assets?name=$name" >/dev/null
               fi

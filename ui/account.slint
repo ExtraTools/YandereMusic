@@ -212,7 +212,7 @@ export component AccountMenu inherits Rectangle {
             x: 12px;
             y: 339px - 4px - self.height;
             width: 296px;
-            height: 3 * 48px;
+            height: 4 * 48px;
             border-radius: 20px;
             background: bg-sub;
             drop-shadow-blur: 16px;
@@ -221,7 +221,8 @@ export component AccountMenu inherits Rectangle {
             TouchArea { }
             PickRow { y: 0; width: parent.width; ink: ink; icon: Icons.id-appearance; text: T.t("Всегда светлый"); selected: App.theme-mode == "light"; clicked => { root.act("theme:light"); } }
             PickRow { y: 48px; width: parent.width; ink: ink; icon: Icons.id-dark; text: T.t("Всегда тёмный"); selected: App.theme-mode == "dark"; clicked => { root.act("theme:dark"); } }
-            PickRow { y: 96px; width: parent.width; ink: ink; icon: Icons.id-system; text: T.t("Как в системе"); selected: App.theme-mode != "light" && App.theme-mode != "dark"; clicked => { root.act("theme:system"); } }
+            PickRow { y: 96px; width: parent.width; ink: ink; icon: Icons.id-system; text: T.t("Как в системе"); selected: App.theme-mode == "system"; clicked => { root.act("theme:system"); } }
+            PickRow { y: 144px; width: parent.width; ink: ink; icon: Icons.id-dark; text: "AMOLED"; selected: App.theme-mode == "amoled"; clicked => { root.act("theme:amoled"); } }
         }
     }
 }
@@ -235,6 +236,17 @@ component SettingItem inherits Rectangle {
     callback clicked;
     height: toggle ? (desc != "" ? 42px : 24px) : (desc != "" ? 54px : 32px);
     property <length> ty: toggle ? 0px : 4px;
+    accessible-role: button;
+    accessible-label: title + (desc == "" ? "" : ". " + desc);
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        x: -12px;
+        y: -5px;
+        width: parent.width + 24px;
+        height: parent.height + 10px;
+        border-radius: 14px;
+        background: item-area.has-hover ? Theme.controls-color-secondary-default-enabled : transparent;
+    }
     Label {
         x: 0;
         y: ty;
@@ -259,7 +271,7 @@ component SettingItem inherits Rectangle {
     }
     if toggle: Toggle { x: parent.width - 32px; on: on; }
     if !toggle: Icon { x: parent.width - 24px; source: Icons.arrow-right; size: 24px; colorize: Theme.controls-color-primary-text-enabled; }
-    TouchArea {
+    item-area := TouchArea {
         mouse-cursor: MouseCursor.pointer;
         clicked => { root.clicked(); }
     }
@@ -379,18 +391,45 @@ component ModeOption inherits Rectangle {
     }
 }
 
+component ProfileShortcut inherits Rectangle {
+    in property <image> glyph;
+    in property <string> title;
+    callback clicked;
+    height: 52px;
+    border-radius: 16px;
+    background: hit.has-hover ? Theme.controls-color-secondary-default-hovered : Theme.controls-color-secondary-default-enabled;
+    Icon { x: 16px; size: 21px; source: root.glyph; colorize: Theme.controls-color-primary-text-enabled-variant; }
+    Text {
+        x: 50px;
+        width: parent.width - self.x - 34px;
+        text: root.title;
+        color: Theme.controls-color-primary-text-enabled-variant;
+        font-size: 15px;
+        font-weight: 670;
+        overflow: elide;
+    }
+    Icon { x: parent.width - 32px; size: 17px; source: Icons.arrow-right-small; colorize: Theme.controls-color-primary-text-enabled; }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
 export component SettingsPage inherits Rectangle {
+    property <length> rail: clamp(root.width * 0.34, 236px, 382px);
+    property <length> form: min(660px, root.width - rail - 96px);
+    property <length> inset: (root.width - form - rail - 48px) / 2;
     flick := Flickable {
+        width: root.inset + root.form + 20px;
+        x: 0;
+        content-width: self.width;
         mouse-drag-pan-enabled: false;
         content-height: list.y + list.preferred-height + 40px;
         if App.can-back: NavCircle {
-            x: 24px;
+            x: root.inset;
             y: 24px;
             icon: Icons.arrow-left-small;
             clicked => { App.go-back(); }
         }
         Label {
-            x: App.can-back ? 72px : 24px;
+            x: root.inset + (App.can-back ? 48px : 0px);
             y: 24px;
             height: 32px;
             text: T.t("Настройки");
@@ -401,12 +440,11 @@ export component SettingsPage inherits Rectangle {
             color: Theme.controls-color-primary-text-enabled-variant;
         }
         list := VerticalLayout {
-            x: 24px;
-            y: 116px;
-            width: 482px;
-            spacing: 36px;
+            x: root.inset;
+            y: 86px;
+            width: root.form;
+            spacing: 24px;
             alignment: start;
-            SettingItem { title: T.t("Очистить память"); clicked => { App.setting("clear"); } }
             SettingItem { title: T.t("Горячие клавиши"); clicked => { App.shortcuts-open = true; } }
             VerticalLayout {
                 spacing: 16px;
@@ -458,11 +496,39 @@ export component SettingsPage inherits Rectangle {
                     font-weight: 700;
                     color: Theme.controls-color-primary-text-enabled-variant;
                 }
+                HorizontalLayout {
+                    height: 40px;
+                    spacing: 6px;
+                    for name[i] in ["Системная", "Светлая", "Тёмная", "AMOLED"]: Rectangle {
+                        property <string> mode: ["system", "light", "dark", "amoled"][i];
+                        property <bool> picked: App.theme-mode == self.mode;
+                        border-radius: 20px;
+                        background: picked ? #ffe000 : sel.has-hover ? Theme.controls-color-secondary-default-hovered : Theme.controls-color-secondary-default-enabled;
+                        Text {
+                            text: name;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            color: parent.picked ? #070707 : Theme.controls-color-primary-text-enabled-variant;
+                            font-size: 14px;
+                            font-weight: 680;
+                        }
+                        sel := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { App.account-action("theme:" + parent.mode); }
+                        }
+                    }
+                }
                 ModeOption {
-                    title: T.t("Современный");
-                    desc: T.t("Как в приложении для компьютера");
-                    selected: !App.classic;
+                    title: "Музыка RS";
+                    desc: "Моя волна, настроения и нижний плеер";
+                    selected: !App.classic && !App.wide-wave;
                     clicked => { App.setting("skin:modern"); }
+                }
+                ModeOption {
+                    title: "Панорама";
+                    desc: "Фото исполнителя и круговая лента";
+                    selected: App.wide-wave;
+                    clicked => { App.setting("skin:wide"); }
                 }
                 ModeOption {
                     title: T.t("Классический");
@@ -486,6 +552,12 @@ export component SettingsPage inherits Rectangle {
                 clicked => { App.setting("wave-motion"); }
             }
             SettingItem {
+                title: "Таймер сна";
+                desc: App.sleep-left == "" ? "Остановить музыку по времени или в конце трека"
+                    : App.sleep-after-track ? "До конца трека · " + App.sleep-left : "Осталось " + App.sleep-left;
+                clicked => { App.timer-open = true; }
+            }
+            SettingItem {
                 title: T.t("Логарифмическая громкость");
                 desc: T.t("Громкость меняется ровнее на слух, тихие уровни настраиваются точнее");
                 toggle: true;
@@ -507,16 +579,19 @@ export component SettingsPage inherits Rectangle {
                 }
             }
             SettingItem {
-                title: T.t("Папка для скачивания");
-                desc: App.download-dir;
-                clicked => { App.setting("download-dir"); }
+                title: "Освободить оперативную память";
+                desc: "Сбросить временные изображения в памяти";
+                clicked => { App.setting("clear"); }
             }
             SettingItem {
-                title: T.t("Скачивать в FLAC");
-                desc: T.t("Без потерь, если у трека есть такая версия. Если нет, скачается MP3");
-                toggle: true;
-                on: App.download-flac;
-                clicked => { App.setting("download-flac"); }
+                title: "Загрузки";
+                desc: App.download-dir;
+                clicked => { App.downloads-open = true; }
+            }
+            SettingItem {
+                title: "Память и кэш";
+                desc: "Лимиты музыки и обложек на диске";
+                clicked => { App.storage-action("memory"); }
             }
             if App.hidden-blocks != "": SettingItem {
                 title: T.t("Вернуть скрытые блоки");
@@ -549,7 +624,7 @@ export component SettingsPage inherits Rectangle {
                     color: Theme.controls-color-primary-text-enabled;
                 }
             }
-            SettingItem {
+            if !App.portable: SettingItem {
                 title: App.linux ? T.t("Запускать вместе с системой") : T.t("Запускать вместе с Windows");
                 desc: App.linux ? T.t("Приложение откроется при входе в систему") : T.t("Приложение откроется в трее, без окна");
                 toggle: true;
@@ -557,25 +632,14 @@ export component SettingsPage inherits Rectangle {
                 clicked => { App.setting("autostart"); }
             }
             SettingItem {
-                title: T.t("Проверять обновления");
-                desc: T.t("Раз в полчаса спрашивать GitHub, нет ли новой версии");
-                toggle: true;
-                on: App.check-updates;
-                clicked => { App.setting("check-updates"); }
+                title: "Локальный журнал";
+                desc: App.diagnostics ? "Запись включена · хранится только на этом ПК" : "Запись отключена";
+                clicked => { App.setting("read-log"); }
             }
-            if App.update-install-supported: SettingItem {
-                title: T.t("Только уведомлять об обновлениях");
-                desc: T.t("Открывать страницу релиза для ручной установки");
-                toggle: true;
-                on: App.update-notify-only;
-                clicked => { App.setting("update-notify-only"); }
-            }
-            // Пункт трея оригинала (`desktop.check-for-updates`) с итогом проверки: иначе ошибку
-            // GitHub видно только в журнале (#128).
             SettingItem {
-                title: T.t("Проверить обновления");
-                desc: App.update-status;
-                clicked => { App.setting("update-check"); }
+                title: "Обновления";
+                desc: "Версия RS · " + App.version + (App.update-status != "" ? "  ·  " + App.update-status : "");
+                clicked => { App.releases-open = true; }
             }
             if App.update-failed: SettingItem {
                 title: T.t("Открыть страницу релизов");
@@ -594,6 +658,62 @@ export component SettingsPage inherits Rectangle {
             }
         }
     }
+    VerticalLayout {
+        x: root.width - root.inset - root.rail;
+        width: root.rail;
+        y: 22px;
+        height: self.preferred-height;
+        spacing: 8px;
+        Rectangle {
+            height: 168px;
+            border-radius: 24px;
+            background: black;
+            clip: true;
+            Image {
+                x: parent.width * 0.05;
+                width: parent.width * 1.65;
+                height: parent.height * 2.0;
+                source: App.aura;
+                image-fit: fill;
+            }
+            Rectangle {
+                background: @linear-gradient(65deg, #1a1820 0%, #18151ec2 42%, #12111800 100%);
+            }
+            Cover { x: 20px; y: 24px; width: 55px; height: 55px; round: true; source: App.avatar; }
+            Text {
+                x: 21px;
+                y: 88px;
+                width: parent.width - 39px;
+                text: App.login;
+                overflow: elide;
+                font-size: 22px;
+                font-weight: 800;
+                color: white;
+            }
+            Text {
+                x: 21px;
+                y: 122px;
+                text: App.plus ? "Яндекс Плюс" : "Яндекс ID";
+                color: #fffe;
+                font-size: 14px;
+                font-weight: 570;
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { App.account-open = true; } }
+        }
+        Rectangle { height: 4px; }
+        ProfileShortcut { glyph: Icons.settings; title: "Звук и эквалайзер"; clicked => { App.eq-open = true; } }
+        ProfileShortcut { glyph: Icons.download-small; title: "Загрузки"; clicked => { App.downloads-open = true; } }
+        ProfileShortcut { glyph: Icons.m-album; title: "Память и кэш"; clicked => { App.storage-action("memory"); } }
+        ProfileShortcut { glyph: Icons.nav-wave; title: "Обновления"; clicked => { App.releases-open = true; } }
+        Text {
+            text: "Музыка RS  ·  " + App.version;
+            color: Theme.controls-color-primary-text-enabled;
+            font-size: 13px;
+            height: 29px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
     ScrollBar {
         content-y <=> flick.content-y;
         content-height: flick.content-height;
@@ -601,122 +721,180 @@ export component SettingsPage inherits Rectangle {
 }
 
 // Вход: код устройства для ya.ru/device. Окно поверх приложения, пока нет токена.
+component LoginButton inherits Rectangle {
+    in property <string> title;
+    in property <bool> primary;
+    callback clicked;
+    height: 54px;
+    border-radius: 27px;
+    accessible-role: button;
+    accessible-label: title;
+    accessible-action-default => { root.clicked(); }
+    background: primary ? (area.pressed ? #e4c900 : area.has-hover ? #ffeb52 : #ffe000)
+        : area.pressed ? #35353b : area.has-hover ? #29292e : #1b1b20;
+    animate background { duration: App.motion ? 140ms : 0ms; }
+    Text {
+        text: root.title;
+        color: root.primary ? #0a0905 : #fff;
+        font-size: 16px;
+        font-weight: 750;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component LoginScreen inherits Rectangle {
-    background: Theme.background-color-primary-enabled-basic;
-    property <brush> ink: Theme.controls-color-primary-text-enabled-variant;
-    property <brush> ink2: Theme.controls-color-primary-text-enabled;
+    // Обложка слева, собственно вход справа. Данные аккаунта вводятся в браузере.
+    background: #000;
+    clip: true;
+    property <bool> ready: App.login-code != "";
+    property <bool> failed: !ready && App.login-error != "";
     property <float> appear: App.motion ? 0 : 1;
+    property <length> side: clamp(root.width * 0.44, 432px, 660px);
+    property <length> space: root.width - side;
+    property <length> title-size: clamp(root.space * 0.114, 54px, 116px);
     opacity: appear;
     init => { appear = 1; }
-    animate appear { duration: App.motion ? 300ms : 0ms; easing: ease-out; }
+    animate appear { duration: App.motion ? 260ms : 0ms; easing: ease-out; }
     TouchArea { }
 
-    card := VerticalLayout {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.preferred-height) / 2 + (1 - root.appear) * 16px;
-        width: 440px;
-        spacing: 0;
-        alignment: start;
-        Rectangle {
-            height: 40px;
-            Image {
-                x: (parent.width - self.width) / 2;
-                height: 32px;
-                source: Theme.dark ? Icons.logo-dark : Icons.logo;
-            }
+    brand := Rectangle {
+        x: 0;
+        width: root.space;
+        Image {
+            source: App.aura;
+            width: min(parent.width * 1.24, parent.height * 1.55);
+            height: self.width * 0.95;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 - root.title-size * 0.2;
+            image-fit: fill;
+            opacity: 0.82;
         }
-        Rectangle { height: 32px; }
-        Label {
-            text: T.t("Войдите в Яндекс Музыку");
-            horizontal-alignment: center;
-            font-family: "YS Music Headline";
-            font-size: Theme.font-size-headline-xl;
-            font-weight: 700;
-            color: root.ink;
-        }
-        Rectangle { height: 12px; }
-        Label {
-            text: App.login-code == "" ? T.t("Нужен аккаунт Яндекса. Код для входа появится через пару секунд")
-                : T.t("Откройте ya.ru/device в браузере на компьютере или телефоне и введите код");
-            wrap: word-wrap;
-            horizontal-alignment: center;
-            font-size: Theme.font-size-label-l;
-            font-weight: 500;
-            color: root.ink2;
-        }
-        Rectangle { height: 32px; }
-        Rectangle {
-            height: 96px;
-            border-radius: Theme.radius-size-xl;
-            background: Theme.controls-color-secondary-default-enabled;
-            if App.login-code == "" && App.login-error == "": Label {
-                text: "• • •";
-                font-size: 32px;
-                font-weight: 700;
-                color: root.ink2;
-            }
-            if App.login-code != "": HorizontalLayout {
-                alignment: center;
-                spacing: 6px;
-                for ch in App.login-code-chars: Rectangle {
-                    width: 40px;
-                    Label {
-                        text: ch;
-                        font-family: "YS Music Headline";
-                        font-size: 44px;
-                        font-weight: 700;
-                        color: root.ink;
-                    }
+        VerticalLayout {
+            y: (parent.height - self.preferred-height) / 2 - root.title-size * 0.22;
+            height: self.preferred-height;
+            spacing: 0;
+            Rectangle {
+                height: root.title-size * 1.16;
+                Icon {
+                    source: Icons.nav-wave;
+                    size: root.title-size * 0.92;
+                    colorize: #080704;
                 }
             }
-            if App.login-code == "" && App.login-error != "": Label {
-                x: 16px;
-                width: parent.width - 32px;
-                text: App.login-error;
-                wrap: word-wrap;
+            Text {
+                text: "Яндекс";
                 horizontal-alignment: center;
-                font-size: Theme.font-size-label-m;
-                font-weight: 500;
-                color: root.ink2;
+                vertical-alignment: center;
+                font-size: root.title-size;
+                height: root.title-size;
+                font-weight: 850;
+                letter-spacing: App.fonts-ready ? 0px : root.title-size * -0.028;
+                color: white;
+            }
+            HorizontalLayout {
+                height: root.title-size;
+                alignment: center;
+                spacing: root.title-size * 0.20;
+                for s[i] in ["Музыка", "RS"]: Text {
+                    text: s;
+                    vertical-alignment: center;
+                    font-size: root.title-size;
+                    font-weight: 850;
+                    letter-spacing: App.fonts-ready ? 0px : root.title-size * -0.028;
+                    color: i == 0 ? white : #ffe000;
+                }
             }
         }
-        Rectangle { height: 24px; }
-        HorizontalLayout {
-            alignment: center;
-            spacing: 8px;
-            if App.login-code != "": PillButton {
-                primary: true;
-                text: T.t("Открыть ya.ru/device");
-                clicked => { App.login-open(); }
-            }
-            if App.login-code != "": PillButton {
-                text: T.t("Скопировать код");
-                clicked => { App.login-copy(); }
-            }
-            if App.login-code == "" && App.login-error != "": PillButton {
-                primary: true;
-                text: T.t("Получить новый код");
-                clicked => { App.login-start(); }
-            }
-        }
-        Rectangle { height: 20px; }
-        if App.login-code != "": Label {
-            text: T.t("Ждём подтверждения. Код действует 5 минут");
+        Text {
+            y: parent.height - 72px;
+            text: "Неофициальный клиент  ·  " + App.version;
+            color: #aaa5ad;
+            font-size: 14px;
             horizontal-alignment: center;
-            font-size: Theme.font-size-label-s;
-            font-weight: 500;
-            color: root.ink2;
         }
     }
 
-    // Чтобы было видно, что это не официальное приложение: то же имя Яндекс покажет на ya.ru/device.
-    Label {
-        y: parent.height - self.height - 24px;
-        width: parent.width;
-        text: App.app-name + " · неофициальный клиент";
-        horizontal-alignment: center;
-        font-size: Theme.font-size-label-s;
-        font-weight: 500;
-        color: root.ink2;
+    form := VerticalLayout {
+        x: root.space + (root.side - self.width) * 0.39;
+        y: (parent.height - self.preferred-height) / 2 + (1 - root.appear) * 12px;
+        height: self.preferred-height;
+        width: clamp(root.side * 0.75, 348px, 432px);
+        alignment: start;
+        Text {
+            text: "Вход с Яндекс ID";
+            color: white;
+            font-size: 34px;
+            font-weight: 800;
+            letter-spacing: App.fonts-ready ? 0px : -0.8px;
+            horizontal-alignment: center;
+        }
+        Rectangle { height: 14px; }
+        Text {
+            text: root.failed ? "Проверь подключение к интернету и попробуй ещё раз"
+                : "Открой ya.ru/device на компьютере или телефоне и введи код";
+            color: #bebbc6;
+            font-size: 16px;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        Rectangle { height: 32px; }
+        Rectangle {
+            height: 98px;
+            border-radius: 24px;
+            background: #141417;
+            border-color: #ffffff10;
+            border-width: 1px;
+            if !root.ready: Text {
+                color: root.failed ? #ffc4b2 : #b2b1bd;
+                text: root.failed ? App.login-error : "Получаем код…";
+                width: parent.width - 32px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+                font-size: 15px;
+                overflow: elide;
+            }
+            if root.ready: HorizontalLayout {
+                alignment: center;
+                for ch[i] in App.login-code-chars: Text {
+                    width: min(42px, (form.width - 32px) / max(1, App.login-code-chars.length));
+                    text: ch;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    font-family: "Manrope";
+                    font-weight: 800;
+                    font-size: min(42px, self.width * 1.10);
+                    color: white;
+                }
+            }
+            TouchArea {
+                enabled: root.ready;
+                mouse-cursor: pointer;
+                clicked => { App.login-copy(); }
+            }
+        }
+        Rectangle { height: 24px; }
+        if root.ready || root.failed: LoginButton {
+            primary: true;
+            title: root.failed ? "Получить новый код" : "Открыть ya.ru/device";
+            clicked => { if root.failed { App.login-start(); } else { App.login-open(); } }
+        }
+        if root.ready: Rectangle { height: 10px; }
+        if root.ready: LoginButton {
+            title: "Скопировать код";
+            clicked => { App.login-copy(); }
+        }
+        if root.ready: Rectangle { height: 24px; }
+        if root.ready: Text {
+            text: "Ждём подтверждения в браузере";
+            horizontal-alignment: center;
+            color: #98969f;
+            font-size: 14px;
+        }
     }
 }

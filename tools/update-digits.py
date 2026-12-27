@@ -1,51 +1,81 @@
-"""Пересоздание атласа номера выпуска. Для сборки APK этот скрипт не нужен.
+"""Атлас номера версии «Контур» для Android и ПК.
 
-Запуск: python3 tools/update-digits.py Oswald.woff2
-Для генерации нужны Pillow, fonttools и brotli. Исходный Oswald Bold (SIL OFL):
-https://fonts.gstatic.com/s/oswald/v57/TK3_WkUHHAIjg75cFRf3bXL8LICs1xZosUZiZQ.woff2
+Запуск: python3 tools/update-digits.py (Pillow с FreeType).
+Manrope ExtraBold, © 2018 The Manrope Project Authors, SIL OFL 1.1.
+Исходный шрифт и лицензия находятся в ui/fonts.
 """
-import hashlib
-import io
-import sys
+from math import isqrt
 from pathlib import Path
 
-from fontTools.ttLib import TTFont
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
-source = Path(sys.argv[1]).read_bytes()
-if hashlib.sha256(source).hexdigest() != 'aae665c75af89ea7cb7d8ccc8b0911ea72267442ebcd84f6e3efa041ad3b3c16':
-    sys.exit('Ожидается латинское начертание Oswald Bold v57')
-font = TTFont(io.BytesIO(source))
-font.flavor = None
-stream = io.BytesIO()
-font.save(stream)
+ROOT = Path(__file__).resolve().parents[1]
+WIDTH, HEIGHT = 128, 176
+COLORS = ('#fff7e6', '#ffe700', '#64f5ac')
+SCALE = 4
+font = ImageFont.truetype(ROOT / 'ui/fonts/Manrope.ttf', HEIGHT * SCALE)
+font.set_variation_by_name('ExtraBold')
 
-# Три цвета в одной текстуре. Для быстрой прокрутки внизу — узкие копии
-# с вертикальным размытием. Skia не выделяет поверхность для фильтра на каждом кадре.
-sheet = Image.new('RGBA', (336, 2500))
+
+def glyph(digit, stroke):
+    mask = Image.new('L', (WIDTH * SCALE, HEIGHT * SCALE))
+    draw = ImageDraw.Draw(mask)
+    draw.text((mask.width / 2, mask.height * .86), digit, font=font, anchor='ms',
+              fill=255, stroke_width=stroke)
+    left, _, right, _ = mask.getbbox()
+    mask = ImageChops.offset(mask, (mask.width - right - left) // 2, 0)
+    return mask
+
+
+def inset(mask, radius):
+    # Отрицательный stroke_width во FreeType даёт шипы внутри «1» и «5».
+    # Для внутренней границы сдвигаем маску по окружности и берём пересечение.
+    result = mask
+    for x in range(-radius, radius + 1):
+        y = isqrt(radius * radius - x * x)
+        for dy in (-y, y):
+            result = ImageChops.darker(result, ImageChops.offset(mask, x, dy))
+    return result
+
+
+def resize(mask, scale=1):
+    return mask.resize((WIDTH // scale, HEIGHT // scale), Image.Resampling.LANCZOS)
+
+
+def cell(mask, color):
+    image = Image.new('RGBA', mask.size, color)
+    image.putalpha(mask)
+    return image
+
+
+# Три цвета в одной текстуре. Фильтры тени и размытия работают только здесь.
+# Внизу — кадры для быстрой прокрутки и три ряда для свёрнутой шапки.
+BLUR_Y = 10 * HEIGHT
+COMPACT_Y = BLUR_Y + 5 * HEIGHT // 2
+sheet = Image.new('RGBA', (len(COLORS) * WIDTH, COMPACT_Y + 3 * HEIGHT // 4))
 for row, digit in enumerate('0123456789'):
-    for small in (False, True):
-        size = 103 if small else 206
-        face = ImageFont.truetype(io.BytesIO(stream.getvalue()), size)
-        w, h = (56, 100) if small else (112, 200)
-        mask = Image.new('L', (w, h))
-        draw = ImageDraw.Draw(mask)
-        draw.text((0, h * .915), digit, font=face, anchor='ls', fill=255)
-        x1, _, x2, _ = mask.getbbox()
-        offset = (w - x1 - x2) // 2
-        y = 2000 + row // 2 * h if small else row * h
-        if small:
-            # Вертикальная выдержка в пикселях уменьшенной ячейки.
-            alpha = mask.tobytes()
-            weights = [1, 3, 5, 7, 8, 7, 5, 3, 1]
-            mask.putdata([sum(a * alpha[i + w * j] for j, a in enumerate(weights, -4)
-                               if 0 <= i + w * j < w * h) // sum(weights)
-                          for i in range(w * h)])
-        for col, color in enumerate(('#fff7e6', '#ffe700', '#64f5ac')):
-            x = col * 112 + (row % 2 * w if small else 0)
-            cell = Image.new('RGBA', (w, h), color)
-            centered = Image.new('L', (w, h))
-            centered.paste(mask, (offset, 0))
-            cell.putalpha(centered)
-            sheet.paste(cell, (x, y))
-sheet.save(Path(__file__).resolve().parents[1] / 'shared/ui/update-digits.png', optimize=True)
+    bold = resize(glyph(digit, round(font.size * .0125)))
+    radius = round(font.size * .014)
+    outer = resize(glyph(digit, radius))
+    inner = resize(inset(glyph(digit, 0), radius))
+    outline = ImageChops.subtract(outer, inner)
+    glow = outline.filter(ImageFilter.GaussianBlur(HEIGHT * .06))
+    outline = ImageChops.add(outline, glow.point(lambda p: p * .48))
+    outline = ImageChops.add(outline, inner.point(lambda p: p * .05))
+
+    compact = resize(bold, 4)
+    for col, color in enumerate(COLORS):
+        mask = outline if col else bold
+        sheet.paste(cell(mask, color), (col * WIDTH, row * HEIGHT))
+        sheet.paste(cell(compact, color), (col * WIDTH + row % 4 * compact.width,
+                                           COMPACT_Y + row // 4 * compact.height))
+        small = resize(mask, 2)
+        weights = (1, 3, 5, 7, 8, 7, 5, 3, 1)
+        alpha = small.tobytes()
+        small.putdata([sum(a * alpha[i + small.width * j] for j, a in enumerate(weights, -4)
+                           if 0 <= i + small.width * j < len(alpha)) // sum(weights)
+                       for i in range(len(alpha))])
+        x = col * WIDTH + row % 2 * small.width
+        y = BLUR_Y + row // 2 * small.height
+        sheet.paste(cell(small, color), (x, y))
+sheet.save(ROOT / 'shared/ui/update-digits.png', optimize=True)

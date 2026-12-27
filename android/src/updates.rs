@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use yamusic_core::config;
 use yamusic_core::diagnostics::event;
-use yamusic_core::update::{check_android, AndroidAsset, AndroidRelease, AppInfo};
+use yamusic_core::update::{check_android, AndroidAsset, AndroidRelease, AppInfo, Change};
 
 #[derive(Default)]
 struct State {
@@ -50,7 +50,8 @@ pub fn previous_version() -> &'static str {
     PREVIOUS.get_or_init(|| {
         version::remember(&config::dir(), INSTALLED, || {
             // Старые выпуски хранили только versionCode последней успешной проверки.
-            let cached = std::fs::read(config::cache_dir().join("release-v1.json")).ok();
+            let cached = std::fs::read(config::cache_dir().join("release-v2.json"))
+                .or_else(|_| std::fs::read(config::cache_dir().join("release-v1.json"))).ok();
             let build = cached.as_deref()
                 .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
                 .and_then(|record| record["installed"].as_u64());
@@ -59,9 +60,29 @@ pub fn previous_version() -> &'static str {
     })
 }
 
-pub fn bind(ui: &App, staged: bool, previous: &str) {
+fn remote_rows(rows: Vec<Change>) -> Vec<crate::ReleaseNote> {
+    rows.into_iter().map(|r| crate::ReleaseNote {
+        version: r.version.into(), notes: r.notes.into(), platform: r.platform.into(),
+    }).collect()
+}
+
+// Номер RS меняется только в состоянии клиента. Для патчей и проверки
+// подписи всегда используем реальный versionCode установленного пакета.
+fn apply_synced(p: &Prof<'_>, rows: Vec<Change>) {
+    let Some(first) = rows.first() else { return };
+    p.set_version(first.version.as_str().into());
+    p.set_installed_glyphs(ModelRc::new(VecModel::from(version::glyphs(INSTALLED, &first.version))));
+    p.set_version_info("Номер версии обновился автоматически. Скачивать ничего не нужно.".into());
+    let mut list = remote_rows(rows);
+    list.extend(history::releases());
+    p.set_history(ModelRc::new(VecModel::from(list)));
+}
+
+pub fn bind(ui: &App, staged: bool, previous: &str, synced: Vec<Change>) {
     let p = ui.global::<Prof>();
     p.set_installed_glyphs(ModelRc::new(VecModel::from(version::glyphs(previous, INSTALLED))));
+    apply_synced(&p, synced);
+    p.on_release_lines(|text| ModelRc::new(VecModel::from(history::lines(&text))));
     p.on_check_update(|| check(true));
     p.on_download_update(|patch| download(patch, false));
     p.on_cancel_update(cancel);
@@ -184,7 +205,7 @@ fn check(manual: bool) {
         };
         let installed = env!("ANDROID_VERSION_CODE").parse().unwrap();
         let result = check_android(app, installed, manual);
-        let gap = result.as_ref().ok().and_then(Option::as_ref)
+        let gap = result.as_ref().ok().and_then(|report| report.update.as_ref())
             .filter(|release| release.build > installed + 1)
             .map(|release| (release.build, release.version.clone()));
         let _ = weak.upgrade_in_event_loop(move |ui| {
@@ -198,6 +219,21 @@ fn check(manual: bool) {
             }
             STATE.with_borrow_mut(|s| s.notice_pending = false);
             let prepared = STATE.with_borrow(|state| state.prepared);
+            let mut skipped = Vec::new();
+            let result = result.map(|report| {
+                if report.update.is_some() {
+                    p.set_update_platform(report.platform.into());
+                    // История со страницы тега уже содержит промежуточные
+                    // выпуски, в том числе те, что меняли только номер.
+                    if !p.get_version_info().is_empty() {
+                        p.set_history(ModelRc::new(VecModel::from(history::releases())));
+                    }
+                    skipped = remote_rows(report.history);
+                } else {
+                    apply_synced(&p, report.history);
+                }
+                report.update
+            });
             event("Обновления", match &result {
                 Ok(Some(_)) => "Есть новая версия",
                 Ok(None) => "Последняя версия",
@@ -211,15 +247,13 @@ fn check(manual: bool) {
                     p.set_update_ready(true);
                 }
                 Ok(Some(release)) => {
-                    if !STATE.with_borrow(|s| s.release.as_ref().is_some_and(|r| r.build == release.build)) {
-                        p.set_intermediate(ModelRc::default());
-                    }
+                    p.set_intermediate(ModelRc::new(VecModel::from(skipped)));
                     if p.get_auto_check() && p.get_release_alerts() {
                         sys::notify_release(&release.version, release.build);
                     }
                     let patch = release.patch.is_some();
                     p.set_available_glyphs(ModelRc::new(VecModel::from(
-                        version::glyphs(INSTALLED, &release.version),
+                        version::glyphs(&p.get_version(), &release.version),
                     )));
                     p.set_update_version(release.version.as_str().into());
                     p.set_update_status(format!("Доступна версия {}", release.version).into());

@@ -144,7 +144,6 @@ pub enum Cmd {
     Pause,
     SetSleepTimer(Option<SleepTimer>),
     /// В скрытом окне на паузе не повторяем сетевой вход по таймеру.
-    #[cfg(any(target_os = "android", test))]
     Visible(bool),
     /// Снять с паузы (если уже играет — ничего не делать).
     Resume,
@@ -266,7 +265,6 @@ impl Player {
 
     pub fn send(&self, c: Cmd) {
         // Логируем вид команды до передачи движку. Содержимое команд приватно.
-        #[cfg(target_os = "android")]
         crate::diagnostics::event("Плеер", match &c {
             Cmd::Login(_) => "Подключение",
             Cmd::Logout => "Выход",
@@ -279,7 +277,9 @@ impl Player {
             Cmd::Prev => "Предыдущий трек",
             Cmd::Jump(_) | Cmd::Enqueue { .. } => "Очередь",
             Cmd::Seek(_) => "Перемотка",
-            Cmd::Volume(_) | Cmd::SystemVolume(..) | Cmd::Loudness(_) => "Громкость",
+            Cmd::Volume(_) | Cmd::Loudness(_) => "Громкость",
+            #[cfg(any(target_os = "android", test))]
+            Cmd::SystemVolume(..) => "Громкость",
             Cmd::LikeTrack(..) => "Отметка нравится",
             Cmd::Dislike(_) | Cmd::DislikeTrack(..) => "Отметка не нравится",
             Cmd::Wave(_) | Cmd::TuneWave(_) => "Запуск волны",

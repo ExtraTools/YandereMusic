@@ -75,6 +75,8 @@ pub fn spawn(player: Player, on_event: impl Fn(Event) + Send + Sync + 'static) {
 /// подставляет имя и значок приложения в карточку системного плеера. Если ярлык уже указывает
 /// на этот же exe с нужным `AppUserModelID`, файл не трогаем.
 fn ensure_start_menu_shortcut() -> windows::core::Result<()> {
+    // Распакованная копия не должна менять ярлык установленного клиента.
+    if super::portable_dir().is_some() { return Ok(()); }
     let Ok(exe) = std::env::current_exe() else {
         return Ok(());
     };
@@ -234,7 +236,7 @@ fn run(
     >::new(move |_, args| {
         if let Some(args) = args.as_ref() {
             if let Ok(pos) = args.RequestedPlaybackPosition() {
-                let secs = (pos.Duration as f64 / 10_000_000.0).max(0.0) as f32;
+                let secs = (pos.duration as f64 / 10_000_000.0).max(0.0) as f32;
                 cb(Event::Seek(secs));
             }
         }
@@ -351,5 +353,5 @@ fn update_timeline(smtc: &SystemMediaTransportControls, position: f32, duration:
 }
 
 fn ticks(secs: f32) -> TimeSpan {
-    TimeSpan { Duration: (secs.max(0.0) as f64 * 10_000_000.0) as i64 }
+    TimeSpan { duration: (secs.max(0.0) as f64 * 10_000_000.0) as i64 }
 }

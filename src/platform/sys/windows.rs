@@ -175,7 +175,7 @@ pub fn wheel_px(horizontal: bool) -> Option<f32> {
         n = default;
     }
     // WHEEL_PAGESCROLL
-    (n != u32::MAX).then(|| n as f32 * 100.0 / 3.0)
+    (n != u32::MAX).then_some(n as f32 * 100.0 / 3.0)
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -461,12 +461,14 @@ fn autostart_command() -> Option<String> {
 
 /// Записан ли автозапуск вместе с Windows.
 pub fn autostart_enabled() -> bool {
+    if super::portable_dir().is_some() { return false; }
     let (key, name) = (wide(RUN_KEY), wide(RUN_NAME));
     unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) == 0 }
 }
 
 /// Включить или выключить автозапуск (HKCU\…\Run, права администратора не нужны).
 pub fn set_autostart(on: bool) -> bool {
+    if super::portable_dir().is_some() { return false; }
     let (key, name) = (wide(RUN_KEY), wide(RUN_NAME));
     unsafe {
         if !on {
@@ -481,7 +483,7 @@ pub fn set_autostart(on: bool) -> bool {
 
 /// Exe перенесли в другую папку — поправить путь в автозапуске, если он включён.
 pub fn refresh_autostart() {
-    if autostart_enabled() {
+    if super::portable_dir().is_none() && autostart_enabled() {
         set_autostart(true);
     }
 }

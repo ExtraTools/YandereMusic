@@ -1,5 +1,8 @@
 //! Проверка выпусков через GitHub для десктопа и Android.
 
+mod channel;
+pub use channel::{restored, Change, Check};
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -8,9 +11,6 @@ pub const POLL: Duration = Duration::from_secs(30 * 60);
 
 /// До какого времени (секунды Unix) GitHub просил больше не спрашивать (#128).
 static RETRY_AT: AtomicU64 = AtomicU64::new(0);
-
-/// Проверка включена в настройках («Проверять обновления»).
-pub static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Сведения о приложении для запросов к GitHub Releases.
 #[derive(Clone, Copy)]
@@ -27,11 +27,6 @@ pub struct Release {
     pub page: String,
     /// Exe: адрес, размер и SHA-256. Нет — обновить можно только руками.
     pub exe: Option<(String, u64, String)>,
-}
-
-/// Страница GitHub Release с изменениями в новой версии.
-pub fn changes_url(app: AppInfo<'_>, version: &str) -> String {
-    format!("{}/releases/tag/v{version}", app.repository)
 }
 
 /// HTTP-клиент с обязательным для GitHub API заголовком User-Agent.
@@ -136,12 +131,12 @@ impl CheckProblem {
     }
 }
 
-fn latest(app: AppInfo<'_>) -> Result<serde_json::Value, CheckProblem> {
+fn releases(app: AppInfo<'_>, query: &str) -> Result<serde_json::Value, CheckProblem> {
     let at = RETRY_AT.load(Ordering::Relaxed);
     if at > unix_now() { return Err(CheckProblem::Limited(at)); }
     let api = app.repository.replace("https://github.com/", "https://api.github.com/repos/");
     let resp = http_client(app).map_err(|_| CheckProblem::Connect)?
-        .get(format!("{api}/releases/latest")).send().map_err(CheckProblem::request)?;
+        .get(format!("{api}/releases{query}")).send().map_err(CheckProblem::request)?;
     if !resp.status().is_success() {
         if let Some(at) = retry_at(resp.headers(), unix_now()) {
             RETRY_AT.store(at, Ordering::Relaxed);
@@ -173,29 +168,38 @@ const ANDROID_INTERVAL: u64 = 6 * 3600;
 
 /// Проверяем при запуске и возврате в приложение, без таймера и без фонового сервиса.
 /// Принудительная проверка пропускает кэш, но соблюдает ограничение GitHub.
-pub fn check_android(app: AppInfo<'_>, installed: u32, manual: bool) -> Result<Option<AndroidRelease>, CheckProblem> {
+pub fn check_android(app: AppInfo<'_>, installed: u32, manual: bool) -> Result<Check<AndroidRelease>, CheckProblem> {
     let dir = crate::config::cache_dir();
-    let path = dir.join("release-v1.json");
+    let path = dir.join("release-v2.json");
+    let resolve = |data: &serde_json::Value| {
+        let records = data.as_array().ok_or(CheckProblem::Invalid)?;
+        channel::select(app, records, installed, "android", |data| {
+            android_release(app, installed, data).ok().flatten().ok_or(CheckProblem::Invalid)
+        })
+    };
     if !manual {
         if let Ok(bytes) = std::fs::read(&path) {
             if let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) {
                 if let Some(data) = recent_release(&record, unix_now(), installed) {
-                    if let Ok(found) = android_release(app, installed, data) {
+                    if let Ok(found) = resolve(data) {
                         return Ok(found);
                     }
                 }
             }
         }
     }
-    let data = latest(app)?;
-    let found = android_release(app, installed, &data).map_err(|_| CheckProblem::Invalid)?;
-    let assets = data["assets"].as_array().into_iter().flatten().map(|a| {
-        serde_json::json!({"name":a["name"], "size":a["size"], "digest":a["digest"]})
+    let data = releases(app, "?per_page=50")?;
+    let found = resolve(&data)?;
+    found.save(app.version, "android");
+    // Удаляем пользовательские поля GitHub. Все ссылки APK формируются заново.
+    let rows = data.as_array().into_iter().flatten().map(|r| {
+        let assets = r["assets"].as_array().into_iter().flatten().map(|a| {
+            serde_json::json!({"name":a["name"], "size":a["size"], "digest":a["digest"]})
+        }).collect::<Vec<_>>();
+        serde_json::json!({"draft":r["draft"],"prerelease":r["prerelease"], "tag_name":r["tag_name"],
+            "name":r["name"], "assets":assets, "body":r["body"].as_str().unwrap_or_default().chars().take(4096).collect::<String>()})
     }).collect::<Vec<_>>();
-    let record = serde_json::json!({
-        "checked": unix_now(), "installed": installed,
-        "release": {"tag_name":data["tag_name"], "assets":assets, "body":data["body"].as_str().unwrap_or_default().chars().take(2048).collect::<String>()}
-    });
+    let record = serde_json::json!({"checked": unix_now(), "installed": installed, "release": rows});
     let tmp = path.with_extension("tmp");
     let _ = std::fs::create_dir_all(dir)
         .and_then(|_| std::fs::write(&tmp, record.to_string()))
@@ -276,42 +280,50 @@ fn android_release(app: AppInfo<'_>, installed: u32, data: &serde_json::Value) -
     Ok(Some(AndroidRelease { version: display.into(), notes: change_notes(data), build, apk, patch }))
 }
 
-/// Последний релиз, если он новее запущенной версии.
-pub fn check(app: AppInfo<'_>) -> Result<Option<Release>, String> {
-    let v = latest(app).map_err(CheckProblem::message)?;
-    let tag = v.get("tag_name").and_then(|t| t.as_str()).ok_or("в релизе нет версии")?;
-    let (Some(latest), Some(current)) = (parse_version(tag), parse_version(app.version)) else {
-        return Err(format!("непонятная версия {tag}"));
-    };
-    if latest <= current {
-        return Ok(None);
+/// Клиенты 2.0 и новее читают общие теги. Сохраняем поддержку прежнего
+/// канала для сборок с отдельным тегом desktop-vX.Y.Z.
+pub fn check(app: AppInfo<'_>) -> Result<Check<Release>, String> {
+    let list = releases(app, "?per_page=50").map_err(CheckProblem::message)?;
+    let records = list.as_array().ok_or("не удалось прочитать список выпусков")?;
+    let mut result = channel::select(app, records, 0, "pc", |record| {
+        let tag = record["tag_name"].as_str().ok_or(CheckProblem::Invalid)?;
+        let version = tag.strip_prefix('v').and_then(|s| s.split_once("-build"))
+            .ok_or(CheckProblem::Invalid)?.0;
+        Ok(desktop_files(app, record, tag, version))
+    }).map_err(CheckProblem::message)?;
+    if result.update.is_none() && result.history.is_empty() {
+        result.update = desktop_release(app, records)?;
+        result.platform = "pc".into();
     }
-    let exe_asset = format!("{}.exe", app.name);
-    let apk_asset = format!("{}-arm64-v8a.apk", app.name);
-    // На Linux exe не нужен: новый пакет ставится со страницы релиза.
-    let assets = v.get("assets").and_then(|a| a.as_array()).filter(|_| cfg!(windows));
-    let exe = assets.and_then(|assets| {
-        let a = assets.iter().find(|a| a.get("name").and_then(|n| n.as_str()) == Some(exe_asset.as_str()))?;
-        let url = a.get("browser_download_url")?.as_str()?.to_string();
-        let size = a.get("size")?.as_u64()?;
-        let sha = a.get("digest")?.as_str()?.strip_prefix("sha256:")?.to_ascii_lowercase();
-        Some((url, size, sha))
+    result.save(app.version, "pc");
+    Ok(result)
+}
+
+fn desktop_release(app: AppInfo<'_>, records: &[serde_json::Value]) -> Result<Option<Release>, String> {
+    let current = parse_version(app.version).ok_or("неизвестная версия программы")?;
+    let latest = records.iter().filter_map(|v| {
+        if v["draft"] != false || v["prerelease"] != false { return None; }
+        let tag = v["tag_name"].as_str()?.strip_prefix("desktop-v")?;
+        let n = parse_version(tag)?;
+        (n > current && format!("{}.{}.{}", n.0, n.1, n.2) == tag).then_some((n, tag, v))
+    }).max_by_key(|r| r.0);
+    let Some((_, version, record)) = latest else { return Ok(None) };
+    Ok(Some(desktop_files(app, record, &format!("desktop-v{version}"), version)))
+}
+
+fn desktop_files(app: AppInfo<'_>, record: &serde_json::Value, tag: &str, version: &str) -> Release {
+    let name = format!("{}.exe", app.name);
+    let url = format!("{}/releases/download/{tag}/{name}", app.repository);
+    // Установщик нельзя подменять вместо исполняемого файла. Без размера,
+    // источника и дайджеста предлагаем пользователю открыть страницу релиза.
+    let exe = record["assets"].as_array().and_then(|all| {
+        let a = all.iter().find(|a| a["name"] == name && a["browser_download_url"] == url)?;
+        let size = a["size"].as_u64().filter(|n| (1..=192 << 20).contains(n))?;
+        let sha = a["digest"].as_str()?.strip_prefix("sha256:")?;
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+        Some((url, size, sha.to_ascii_lowercase()))
     });
-    let apk = v
-        .get("assets")
-        .and_then(|a| a.as_array())
-        .filter(|_| cfg!(target_os = "android"))
-        .and_then(|assets| assets.iter().find(|a| a.get("name").and_then(|n| n.as_str()) == Some(apk_asset.as_str())))
-        .and_then(|a| a.get("browser_download_url")?.as_str());
-    Ok(Some(Release {
-        version: tag.trim_start_matches('v').to_string(),
-        // Страницу откроет браузер системы: адрес из ответа берём, только если это https.
-        page: apk
-            .or_else(|| v.get("html_url").and_then(|u| u.as_str()))
-            .and_then(crate::api::client::browser_url)
-            .unwrap_or_else(|| app.repository.to_string()),
-        exe,
-    }))
+    Release { version: version.into(), page: format!("{}/releases/tag/{tag}", app.repository), exe }
 }
 
 #[cfg(test)]
@@ -423,6 +435,42 @@ mod tests {
         assert!(recent_release(&data, 90 + ANDROID_INTERVAL, 7).is_none());
         assert!(recent_release(&data, 89, 7).is_none());
         assert!(recent_release(&data, 100, 8).is_none());
+    }
+
+    #[test]
+    fn desktop_only_uses_its_own_stable_channel() {
+        let app = AppInfo { name: "yamusic-rs", version: "1.0.0", repository: "https://github.com/ExtraTools/YandereMusic" };
+        let build = |tag: &str| serde_json::json!({
+            "draft": false, "prerelease": false, "tag_name": tag,
+            "assets":[{"name":"yamusic-rs.exe","size":12,"digest": format!("sha256:{}", "a".repeat(64)),
+                "browser_download_url":format!("{}/releases/download/{tag}/yamusic-rs.exe",app.repository)}]
+        });
+        let mut beta = build("desktop-v2.0.0");
+        beta["prerelease"] = true.into();
+        let other = [beta, build("desktop-v2.1.0-beta"), build("v1.9.2-build19"), build("desktop-v1.0.0")];
+        assert!(desktop_release(app, &other).unwrap().is_none());
+        let release = desktop_release(app, &[build("desktop-v1.10.0"), build("desktop-v1.9.7")]).unwrap().unwrap();
+        assert_eq!(release.version, "1.10.0");
+        assert!(release.exe.is_some());
+        for (k,v) in [("browser_download_url","https://example.org/yamusic-rs.exe"),("name","Installer.exe"),("digest","sha256:0000")] {
+            let mut r = build("desktop-v1.0.1");
+            r["assets"][0][k] = v.into();
+            assert!(desktop_release(app, &[r]).unwrap().unwrap().exe.is_none());
+        }
+    }
+
+    #[test]
+    fn unified_desktop_release_checks_exact_binary_url() {
+        let app = AppInfo {name:"yamusic-rs",version:"2.0.0",repository:"https://github.com/ExtraTools/YandereMusic"};
+        let tag = "v2.1-build25";
+        let url = format!("{}/releases/download/{tag}/yamusic-rs.exe",app.repository);
+        let mut record = serde_json::json!({"assets":[{"name":"yamusic-rs.exe","browser_download_url":url,
+            "size":1000,"digest":format!("sha256:{}","1".repeat(64))}]});
+        let r = desktop_files(app,&record,tag,"2.1");
+        assert_eq!(r.exe.unwrap().0,url);
+        assert!(r.page.ends_with("/tag/v2.1-build25"));
+        record["assets"][0]["browser_download_url"] = "https://example.org/yamusic-rs.exe".into();
+        assert!(desktop_files(app,&record,tag,"2.1").exe.is_none());
     }
 
     #[test]

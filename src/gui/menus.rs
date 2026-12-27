@@ -1,7 +1,6 @@
 //! Контекстные меню трека, списка и исполнителя, шаринг и HTML-код плеера.
 
 use std::rc::Rc;
-use std::sync::atomic::Ordering;
 
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use yamusic_core::api::{target, Named, Playlist, Track};
@@ -227,7 +226,7 @@ impl Ctx {
         if !l.tracks.is_empty() {
             items.push(self.menu_entry("list-playlist", "Добавить в плейлист", icons.get_m_add_playlist(), true));
         }
-        if self.st.borrow().download_stop().is_some() {
+        if self.downloading_this_list() {
             items.push(self.menu_entry("list-download-stop", "Отменить скачивание", icons.get_m_download(), false));
         } else if !l.tracks.is_empty() && !likes {
             // У «Мне нравится» скачивание вынесено кнопкой в шапку.
@@ -492,9 +491,7 @@ impl Ctx {
                 "trailer" => self.ui().global::<App>().invoke_list_trailer(),
                 "download" => self.ui().global::<App>().invoke_list_download(),
                 "download-stop" => {
-                    if let Some(stop) = self.st.borrow().download_stop() {
-                        stop.store(true, Ordering::Relaxed);
-                    }
+                    if self.downloading_this_list() { super::downloads::cancel(); }
                 }
                 "vibe" => {
                     let Some(data) = self.list() else { return };

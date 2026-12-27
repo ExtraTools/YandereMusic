@@ -418,15 +418,15 @@ impl Ctx {
 
     /// Пятно и фон волны: в паузе — исходная картинка и чёрный фон, во время игры — цвета трека.
     pub(in crate::gui) fn sync_vibe(self: &Rc<Self>, playing: bool, color: Option<[u8; 3]>) {
-        if self.ui().global::<App>().get_classic() {
+        let ui = self.ui();
+        let app = ui.global::<App>();
+        if app.get_classic() || !app.get_wide_wave() || app.get_logged_out() {
             return;
         }
         let key = (playing, if playing { color } else { None });
         if self.st.borrow().wave.vibe_key == Some(key) && self.st.borrow().wave.blob_src.is_some() {
             return;
         }
-        let ui = self.ui();
-        let app = ui.global::<App>();
         let bucket = vibe_bucket(color);
         let stops: Vec<Color> = if playing {
             bucket.4.iter().map(|c| rgb(*c)).collect()
@@ -449,7 +449,8 @@ impl Ctx {
                     }
                     let s = c.player.state();
                     let color = s.track.as_ref().and_then(|t| t.color);
-                    c.sync_vibe(s.playing && c.st.borrow().started, color);
+                    let started = c.st.borrow().started;
+                    c.sync_vibe(s.playing && started, color);
                 })
             });
             return;

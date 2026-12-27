@@ -8,6 +8,8 @@ YandereMusic — независимая модификация открытог�
 
 Шестерёнка в историческом логотипе — знак Rust Foundation, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Лицензии сторонних компонентов и сведения об изменениях Slint сохранены в [vendor](../vendor/README.md).
 
-Цифры на экране обновлений набраны [Oswald Bold](https://fonts.google.com/specimen/Oswald), © 2016 The Oswald Project Authors. [Лицензия SIL OFL 1.1](../android/ui/credits/Oswald-OFL.txt). Для отрисовки используется [атлас цифр](../android/ui/update-digits.png), подготовленный [скриптом](../tools/update-digits.py).
+На экране обновлений используется [Manrope ExtraBold](../ui/fonts/OFL.txt) по лицензии SIL OFL 1.1. [Атлас цифр «Контур»](../shared/ui/update-digits.png) создаётся [скриптом](../tools/update-digits.py) из шрифта в репозитории.
 
 [Вернуться к описанию приложения](../README.md)
+
+В комплекте Windows используется [Manrope](https://github.com/sharanda/manrope) по [лицензии SIL OFL 1.1](../ui/fonts/OFL.txt). Лицензия Skia берётся из той же сборки, что и библиотека. Компоненты Microsoft Visual C++ Redistributable принадлежат Microsoft и распространяются на условиях [Visual Studio](https://learn.microsoft.com/visualstudio/releases/2022/redistribution).

@@ -115,6 +115,7 @@ def main():
         "",
         "export global Theme {",
         "    in-out property <bool> dark: true;",
+        "    in-out property <bool> amoled: false;",
     ]
     for k in sorted(themes["dark"]):
         if "color" not in k or k not in themes["light"]:
@@ -125,6 +126,8 @@ def main():
         except (ValueError, AttributeError):
             continue
         name = k[5:].replace("_", "-")
+        if name == "background-color-primary-enabled-content":
+            dark = f"(amoled ? #000000 : {dark})"
         out.append(f"    out property <brush> {name}: dark ? {dark} : {light};")
     out.append("")
     sizes = sorted(k for k in root if re.match(r"--ym-(spacer-size|radius-size|font-size|font-line-height|icon-size)-", k))

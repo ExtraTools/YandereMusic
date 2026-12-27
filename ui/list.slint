@@ -196,7 +196,21 @@ component ListContent inherits TouchArea {
             radius: Theme.radius-size-m;
             round: artist;
             source: App.list-cover;
-            cover-ta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { App.open-cover("list"); } }
+            if root.likes && App.list-cover.width == 0: Rectangle {
+                background: black;
+                Image {
+                    source: App.aura;
+                    width: parent.width * 1.48;
+                    height: self.width;
+                    image-fit: fill;
+                }
+                Icon { source: Icons.nav-wave; size: 86px; colorize: #161119; }
+            }
+            cover-ta := TouchArea {
+                enabled: App.list-cover.width > 0;
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { App.open-cover("list"); }
+            }
             if own && (cover-ta.has-hover || poster-ta.has-hover): Rectangle {
                 x: (parent.width - self.width) / 2;
                 y: 156px;
@@ -462,7 +476,7 @@ component ListContent inherits TouchArea {
                         clicked => { App.open-list-menu(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height); }
                     }
                     if App.list-downloading: DownloadPill { pct: App.list-download-pct; clicked => { App.list-download(); } }
-                    if !App.list-downloading && likes: HeaderButton { icon: Icons.download-small; clicked => { App.list-download(); } }
+                    if !App.list-downloading && likes: HeaderButton { text: actions.width >= 424px ? "Скачать всё" : ""; icon: Icons.download-small; clicked => { App.list-download(); } }
                 }
                 // Не левее ряда кнопок, даже если замер подписей ошибся (#233).
                 Rectangle {

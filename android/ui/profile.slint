@@ -1,11 +1,12 @@
 import { Nav } from "navigation.slint";
-import { ReleaseNote, ReleaseRow, UpdateChoice, UpdateIcon } from "update-art.slint";
+import { UpdateChoice, UpdateIcon } from "update-art.slint";
+import { ReleaseLine, ReleaseNote, ReleaseRow } from "../../shared/ui/release.slint";
 import { VersionGlyph, UpdateArt } from "../../shared/ui/update.slint";
 // Экраны профиля, настроек и сведения о приложении.
 
 import { Icons, Now, Sheet, Toggle, QualityOption, AudioQualityList, WaveGlow, T, IconButton } from "common.slint";
 
-export { ReleaseNote, VersionGlyph }
+export { ReleaseLine, ReleaseNote, VersionGlyph }
 
 export global Prof {
     // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления, 6 память, 7 панель, 8 журнал, 9 настройки обновлений, 10 расширенные.
@@ -70,12 +71,15 @@ export global Prof {
     callback pick-update(bool);
     callback check-update();
     in property <bool> checking-update;
+    pure callback release-lines(string) -> [ReleaseLine];
     in property <[ReleaseNote]> history;
     in property <[ReleaseNote]> intermediate;
     in property <[VersionGlyph]> installed-glyphs;
     in property <[VersionGlyph]> available-glyphs;
     in property <string> update-status;
     in property <string> update-version;
+    in property <string> update-platform;
+    in property <string> version-info;
     in property <bool> update-hint;
     in property <string> update-notes;
     in property <string> apk-size;
@@ -864,7 +868,7 @@ component SettingsPage inherits Screen {
             SetRow {
                 icons: root.icons;
                 title: "Обновления";
-                text: Prof.update-status == "" ? "Музыка " + Prof.version : Prof.update-status;
+                text: Prof.update-status == "" || Prof.update-current ? "Музыка " + Prof.version : Prof.update-status;
                 clicked => { Prof.screen = 5; }
             }
             SetRow {
@@ -1325,11 +1329,13 @@ component UpdatePage inherits Rectangle {
     private property <bool> newer: Prof.update-version != "" && (root.choose || Prof.update-ready || Prof.downloading);
     private property <bool> refresh: root.idle && (root.choose || Prof.update-ready);
     private property <bool> fetching: Prof.downloading && Prof.update-cancellable;
+    private property <bool> has-history: Prof.history.length > 1 || (Prof.history.length == 1
+        && (!root.newer || Prof.history[0].version != Prof.update-version));
     private property <bool> show-status: Prof.update-status != "" && (Prof.update-error || Prof.update-hint
         || (Prof.downloading && !root.fetching) || (Prof.update-ready && !root.newer));
     private property <length> page-width: min(root.width, 600px);
     private property <length> available-height: root.height - root.bottom - T.top - 56px;
-    private property <length> expanded: min(root.page-width * 0.665, clamp(root.available-height * 0.415, 160px, 268px));
+    private property <length> expanded: min(root.page-width * 0.61, clamp(root.available-height * 0.415, 160px, 246px));
     private property <length> compact: 64px;
     private property <float> collapse: clamp(-body.content-y / max(1px, root.expanded - root.compact), 0, 1);
     private property <float> shrink: root.collapse * root.collapse * (3 - 2 * root.collapse);
@@ -1355,6 +1361,9 @@ component UpdatePage inherits Rectangle {
         y: T.top + 56px; height: max(0px, dock.y - self.y);
         content-width: self.width; content-height: list.preferred-height;
         interactive: self.content-height > self.height;
+        // После сворачивания последнего описания не оставляем пустое место внизу.
+        property <length> limit: min(0px, self.height - self.content-height);
+        changed limit => { self.content-y = clamp(self.content-y, self.limit, 0px); }
         list := VerticalLayout {
             y: 0; width: parent.width;
             height: self.preferred-height;
@@ -1373,28 +1382,62 @@ component UpdatePage inherits Rectangle {
                         wrap: word-wrap;
                     }
                 }
+                if Prof.version-info != "" && !root.newer && root.idle: HorizontalLayout {
+                    padding-top: 12px; padding-left: 4px; padding-right: 4px;
+                    spacing: 9px;
+                    Rectangle {
+                        width: 18px;
+                        Path {
+                            y: 1px; width: 18px; height: 18px;
+                            viewbox-width: 20; viewbox-height: 20;
+                            stroke: T.secondary; stroke-width: 1.7px; stroke-line-cap: round;
+                            commands: "M10 1.6A8.4 8.4 0 1 1 10 18.4A8.4 8.4 0 1 1 10 1.6ZM10 9V14M10 5.8V6";
+                        }
+                    }
+                    Text {
+                        text: Prof.version-info;
+                        color: T.strong; font-size: 15px; font-weight: 500; wrap: word-wrap;
+                    }
+                }
                 if Prof.notice-title != "": VerticalLayout {
                     padding-top: 12px; padding-bottom: 2px;
                     NoticeBar { }
                 }
-                history-title := Section { text: "История версий"; }
+                history-title := VerticalLayout {
+                    padding-left: 4px; padding-top: 6px; padding-bottom: 9px;
+                    Text {
+                        text: "История версий"; color: T.fg;
+                        font-family: T.display-font; font-weight: 800;
+                        font-size: clamp(root.page-width / 20, 19px, 22px);
+                    }
+                }
                 if root.newer: VerticalLayout {
                     alignment: start;
                     ReleaseRow {
                         version: Prof.update-version;
                         notes: Prof.update-notes;
+                        platform: Prof.update-platform;
+                        dark: T.dark; motion: root.motion; display-font: T.display-font;
+                        release-lines(value) => { return Prof.release-lines(value); }
                         initial: true;
                         available: true;
+                        last: Prof.intermediate.length == 0 && !root.has-history;
                     }
-                    for skipped in Prof.intermediate: ReleaseRow {
+                    for skipped[i] in Prof.intermediate: ReleaseRow {
                         version: skipped.version;
                         notes: skipped.notes;
-                        badge: "Пропущена";
+                        platform: skipped.platform;
+                        dark: T.dark; motion: root.motion; display-font: T.display-font;
+                        release-lines(value) => { return Prof.release-lines(value); }
+                        last: i == Prof.intermediate.length - 1 && !root.has-history;
                     }
                 }
                 for release[i] in Prof.history: ReleaseRow {
                     version: release.version;
                     notes: release.notes;
+                    platform: release.platform;
+                    dark: T.dark; motion: root.motion; display-font: T.display-font;
+                    release-lines(value) => { return Prof.release-lines(value); }
                     // При перевыпуске показываем описание доступной сборки один раз.
                     visible: !root.newer || release.version != Prof.update-version;
                     installed: i == 0;
@@ -1425,14 +1468,14 @@ component UpdatePage inherits Rectangle {
             : root.fetching ? "Загрузка · " + Prof.update-progress + "%"
             : Prof.downloading ? "Проверяем файл…"
             : Prof.update-ready && root.newer ? "Можно установить"
-            : root.newer ? "Доступно обновление"
-            : self.current ? "Всё актуально" : "На устройстве";
+            : root.newer ? "Доступно для Android"
+            : self.current ? "На Android всё актуально" : "На устройстве";
         checking: Prof.checking-update;
         motion: root.motion;
     }
     Rectangle {
         x: body.x; y: hero.y + hero.height; width: body.width;
-        height: 18px; background: @linear-gradient(180deg, T.bg, T.bg.with-alpha(0));
+        height: 8px; background: @linear-gradient(180deg, T.bg, T.bg.with-alpha(0));
     }
     Rectangle {
         y: 0; height: T.top + 14px;
@@ -1764,11 +1807,13 @@ export component ProfileScreens inherits Rectangle {
     if Prof.screen == 7: NavigationPage {
         bottom: root.bottom;
     }
-    if Prof.screen == 9: UpdateSettings { bottom: root.bottom; }
-    if Prof.screen == 5: UpdatePage {
+    // Возврат из настроек не сбрасывает прокрутку и раскрытые описания.
+    if Prof.screen == 5 || Prof.screen == 9: UpdatePage {
+        visible: Prof.screen == 5;
         motion: root.animate-updates && (!Prof.saving || Prof.allow-motion);
         bottom: root.bottom;
     }
+    if Prof.screen == 9: UpdateSettings { bottom: root.bottom; }
     if Prof.screen == 4: EqPage {
         icons: root.icons;
         bottom: root.bottom;

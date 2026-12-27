@@ -410,6 +410,10 @@ impl Ctx {
     fn hotkey(self: &Rc<Self>, a: Action) -> bool {
         let ui = self.ui();
         let app = ui.global::<App>();
+        if app.get_panel_open() {
+            if a == Action::Close { self.close_top(); }
+            return true;
+        }
         // На экране входа плеера нет, а в мини-плеере не видно ни полноэкранного плеера, ни меню.
         if app.get_logged_out() || (app.get_mini() && matches!(a, Action::Fullscreen | Action::Close)) {
             return false;
@@ -461,7 +465,21 @@ impl Ctx {
     fn close_top(&self) -> bool {
         let ui = self.ui();
         let app = ui.global::<App>();
-        if app.get_submenu_open() >= 0 {
+        if app.get_save_dialog() {
+            app.invoke_choose_save(-1);
+        } else if app.get_memory_open() {
+            app.set_memory_open(false);
+        } else if app.get_downloads_open() {
+            app.set_downloads_open(false);
+        } else if app.get_log_open() {
+            app.set_log_open(false);
+        } else if app.get_timer_open() {
+            app.set_timer_open(false);
+        } else if app.get_update_settings_open() {
+            app.set_update_settings_open(false);
+        } else if app.get_releases_open() {
+            app.set_releases_open(false);
+        } else if app.get_submenu_open() >= 0 {
             app.set_submenu_open(-1);
         } else if app.get_menu_open() {
             app.set_menu_open(false);
