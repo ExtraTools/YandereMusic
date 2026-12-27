@@ -2,8 +2,11 @@
 
 [**Последняя версия**](https://github.com/ExtraTools/YandereMusic/releases/latest)  ·  [История изменений](https://github.com/ExtraTools/YandereMusic/blob/main/CHANGELOG.md)  ·  [SHA-256](SHA256SUMS)  ·  [Код приложения](https://github.com/ExtraTools/YandereMusic/tree/main)
 
+**Windows 10 и 11 · x64 · 2.0**  ·  [Установщик](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0-build24/YandereMusic-2.0-Windows-x64-Setup.exe)  ·  [Переносная версия](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0-build24/YandereMusic-2.0-Windows-x64-Portable.zip)
+
 | Версия | Android · ARM64 | Патч | Исходники |
 |:--|:--|:--|:--|
+| [**2.0**](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.0-build24) | [APK · 14,1 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0-build24/Music-2.0-build24-arm64.apk) | [с 1.9.5](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0-build24/Music-1.9.5-to-2.0-arm64.ympatch) | [ZIP](sources/YandereMusic-2.0-build24-source.zip) |
 | [**1.9.5**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.9.5-build23) | [APK · 13,9 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.5-build23/Music-1.9.5-build23-arm64.apk) | [с 1.9.4](https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.5-build23/Music-1.9.4-to-1.9.5-arm64.ympatch) | [ZIP](sources/YandereMusic-1.9.5-build23-source.zip) |
 | [**1.9.4**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.9.4-build22) | [APK · 13,9 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.4-build22/Music-1.9.4-build22-arm64.apk) | [с 1.9.3](https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.4-build22/Music-1.9.3-to-1.9.4-arm64.ympatch) | [ZIP](sources/YandereMusic-1.9.4-build22-source.zip) |
 | [**1.9.3**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.9.3-build21) | [APK · 13,9 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.3-build21/Music-1.9.3-build21-arm64.apk) | Полный APK | [ZIP](sources/YandereMusic-1.9.3-build21-source.zip) |
