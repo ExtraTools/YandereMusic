@@ -7,8 +7,11 @@ uniform vec2 vScreenSize;
 uniform float vSceneOffsetY;
 uniform vec3 vColor[6];
 
-void main() {
-    vec2 uv = gl_FragCoord.xy / vScreenSize;
+vec3 spot(vec2 uv) {
+    // Ниже начала smoothstep вклад пятна строго нулевой, остаётся только фон.
+    if (uv.y <= 0.36) {
+        return vec3(0.0);
+    }
     float t = vTime;
     vec2 p = vec2((uv.x - 0.5) * vScreenSize.x / vScreenSize.y, uv.y - 0.5 + vSceneOffsetY);
     p *= vec2(3.72, 4.48);
@@ -35,6 +38,12 @@ void main() {
     rim *= smoothstep(0.24, 0.85, light) * smoothstep(-0.2, 0.6, q.y - 0.35 * fold);
     vec3 color = tint * (light * 1.1 + 0.18 * inner) + rim * vec3(0.29, 0.24, 0.18);
     color *= smoothstep(0.0, 0.16, 1.0 - uv.y) * smoothstep(0.36, 0.725, uv.y);
+    return color;
+}
+
+void main() {
+    vec2 uv = gl_FragCoord.xy / vScreenSize;
+    vec3 color = spot(uv);
     color += mix(vColor[1], vColor[3], uv.x) * (0.127 * (1.0 - smoothstep(0.0, 0.53, uv.y)));
     gl_FragColor = vec4(color * vBlobsAlpha * vAlpha, 1.0);
 }

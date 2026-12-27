@@ -822,6 +822,60 @@ fn background_cadence_keeps_short_deadlines_and_transition_precision() {
 }
 
 #[test]
+fn seek_survives_output_loss_pause_and_end_of_track_timer() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    e.q.current = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "a"}));
+    let mp3 = include_bytes!("../../../tests/fixtures/silence.mp3");
+    // Звуковые кадры без ID3 и старой длительности в Info.
+    let buf = Buf::from_bytes(&mp3[mp3.len() - 8 * 192..].repeat(16));
+    e.current_buf = Some(buf);
+    e.loaded = true;
+    e.paused = false;
+    let (out, _blocked) = Output::for_test();
+    let sink = out.sink();
+    e.audio = Some((out, sink));
+    assert!(e.restore_at(0.0));
+    // Поток устройства уже не читает звук. Перемотка не ждёт колбэка.
+    assert!(e.seek_to(1.5));
+    assert_eq!(e.pos(), 1.5);
+    e.broke_at = Some(Instant::now());
+    e.audio.as_ref().unwrap().0.fail_for_test(rodio::cpal::ErrorKind::DeviceNotAvailable);
+    e.check_broken();
+    assert!(e.paused && e.audio.is_none() && e.clock.is_none());
+    assert_eq!(e.held_pos, Some(1.5));
+
+    for finish in [false, true] {
+        let at = e.held_pos.unwrap();
+        let (out, mut samples) = Output::for_test();
+        let sink = out.sink();
+        e.audio = Some((out, sink));
+        assert!(e.restore_at(at));
+        assert_eq!(e.pos(), at);
+        assert!(e.sink().unwrap().is_paused());
+        e.play();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !e.sink().unwrap().empty() && (finish || e.pos() < at + 0.1) {
+            for _ in 0..512 { samples.next(); }
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert!(e.pos() >= at + 0.1);
+        if finish {
+            e.q.repeat = Repeat::One;
+            e.sh().sleep_timer = Some(SleepTimer::AfterTrack("7".into()));
+            e.tick();
+            assert_eq!(e.held_pos, Some(0.0));
+            assert!(e.sh().sleep_timer.is_none());
+        } else {
+            let pos = e.pos();
+            e.pause();
+            assert_eq!(e.held_pos, Some(pos));
+        }
+        assert!(e.paused && e.audio.is_none() && e.clock.is_none());
+    }
+}
+
+#[test]
 fn output_fault_wakes_once_and_cannot_reopen_a_replacement() {
     use rodio::cpal::ErrorKind;
     let (tx, rx) = mpsc::channel();

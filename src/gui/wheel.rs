@@ -1,6 +1,6 @@
 //! Плавная прокрутка колёсиком мыши, как у Chromium оригинала (Electron 38, Chromium 140).
 //!
-//! Щелчок колёсика не сдвигает страницу сразу, а запускает анимацию
+//! Щелчок колёсика сразу показывает первый шаг анимации
 //! `cc::ScrollOffsetAnimationCurve` для `ScrollType::kMouseWheel`: кривая ease-in-out
 //! `cubic-bezier(0.42, 0, 0.58, 1)`, длительность `clamp(14 − |Δ|/60, 6, 12)` кадров по 1/60 с
 //! (`kInverseDelta`: чем дальше, тем быстрее, 0,1–0,2 с). Щелчок во время анимации переносит
@@ -233,6 +233,12 @@ impl Curve {
     }
 }
 
+/// Первый кадр отправляем в том же событии, не дожидаясь таймера. На медленном
+/// мониторе ограничиваем опережение, чтобы первый шаг не превратился в скачок.
+fn first_frame_start(now: Instant, interval: Duration) -> Instant {
+    now.checked_sub(interval.min(Duration::from_secs_f64(1.0 / 60.0))).unwrap_or(now)
+}
+
 struct Anim {
     curve: Curve,
     start: Instant,
@@ -266,17 +272,20 @@ pub(super) fn notch(lx: f32, ly: f32) -> bool {
     if lx.fract() != 0.0 || ly.fract() != 0.0 {
         return false;
     }
-    let mut animate = false;
+    let mut vertical = None;
     with_ctx(|c| {
-        animate = !c.lite.get();
-        if animate {
-            c.ui().global::<App>().set_wheel_notch(line_px(false));
+        if !c.lite.get() {
+            let px = line_px(false);
+            c.ui().global::<App>().set_wheel_notch(px);
+            vertical = Some(px);
         }
     });
-    if animate {
-        scroll(keys::cursor(), lx * line_px(true), ly * line_px(false));
+    let Some(px) = vertical else { return false };
+    let dx = if lx != 0.0 { lx * line_px(true) } else { 0.0 };
+    if dx != 0.0 || ly * px != 0.0 {
+        scroll(keys::cursor(), dx, ly * px);
     }
-    animate
+    true
 }
 
 /// Шаг анимации уходит в окно. Пока он идёт, `App.wheel-smooth` поднят: обработчикам,
@@ -302,16 +311,18 @@ fn scroll(at: slint::LogicalPosition, dx: f32, dy: f32) {
                 let t = now.duration_since(a.start).as_secs_f64();
                 let target = a.curve.target();
                 a.curve.update_target(t, [target[0] + dx as f64, target[1] + dy as f64]);
-                false
+                None
             }
             None => {
-                s.anim = Some(Anim { curve: Curve::new([dx as f64, dy as f64]), start: now, at, applied: [0.0; 2] });
-                true
+                let interval = frame();
+                let start = first_frame_start(Instant::now(), interval);
+                s.anim = Some(Anim { curve: Curve::new([dx as f64, dy as f64]), start, at, applied: [0.0; 2] });
+                Some(interval)
             }
         }
     });
-    if start_timer {
-        SMOOTH.with(|s| s.borrow().timer.start(TimerMode::Repeated, frame(), tick));
+    if let Some(interval) = start_timer {
+        SMOOTH.with(|s| s.borrow().timer.start(TimerMode::Repeated, interval, tick));
         tick();
     }
 }
@@ -414,6 +425,22 @@ mod tests {
         assert_eq!(c.value(t), [0.0, 100.0]);
         assert_eq!(c.value(c.duration()), [0.0, 200.0]);
         assert!(close(c.duration() - t, segment([0.0, 100.0]), 1e-12));
+    }
+
+    #[test]
+    fn first_frame_moves_without_overshooting_after_retarget() {
+        let now = Instant::now() + Duration::from_secs(1);
+        for hz in [30, 60, 90, 120, 144, 240] {
+            let frame = Duration::from_secs_f64(1.0 / hz as f64);
+            let start = first_frame_start(now, frame);
+            let t = now.duration_since(start).as_secs_f64();
+            let mut curve = Curve::new([0.0, -100.0]);
+            let first = curve.value(t);
+            assert!((-2.0..-0.001).contains(&first[1]), "{hz}: {first:?}");
+            curve.update_target(t, [0.0, -200.0]);
+            assert_eq!(curve.value(t), first);
+            assert_eq!(curve.value(curve.duration()), [0.0, -200.0]);
+        }
     }
 
     #[test]

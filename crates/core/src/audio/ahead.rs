@@ -350,12 +350,10 @@ impl<S: Source<Item = f32>> Source for Ahead<S> {
 const INPUT_CHUNK: usize = 256;
 const TAPS: usize = 128;
 
-#[cfg(any(target_os = "android", test))]
 mod stereo;
 
 enum Sinc {
     Standard(Async<f32>),
-    #[cfg(any(target_os = "android", test))]
     Stereo(Box<stereo::Stereo>),
 }
 
@@ -363,7 +361,6 @@ impl Sinc {
     fn new(input_rate: u32, output_rate: u32, channels: usize) -> (Self, usize) {
         let ratio = f64::from(output_rate) / f64::from(input_rate);
         let params = SincInterpolationParameters::new(TAPS, WindowFunction::BlackmanHarris2);
-        #[cfg(any(target_os = "android", test))]
         if (input_rate, output_rate, channels) == (44_100, 48_000, 2) {
             let delay = (TAPS as f64 * ratio / 2.0) as usize;
             return (Self::Stereo(Box::new(stereo::Stereo::new(ratio, &params))), delay);
@@ -377,7 +374,6 @@ impl Sinc {
     fn reset(&mut self) {
         match self {
             Self::Standard(sinc) => sinc.reset(),
-            #[cfg(any(target_os = "android", test))]
             Self::Stereo(sinc) => sinc.reset(),
         }
     }
@@ -395,7 +391,6 @@ impl Sinc {
                 let mut out = InterleavedSlice::new_mut(output, channels, out_frames).expect("выход ресемплера");
                 sinc.process_into_buffer(&input, &mut out, Some(&indexing))?;
             }
-            #[cfg(any(target_os = "android", test))]
             Self::Stereo(sinc) => sinc.process(input, output),
         }
         Ok(())
@@ -845,7 +840,7 @@ mod tests {
     }
 
     #[test]
-    fn android_stereo_matches_rubato_bit_for_bit_including_seek_and_tail() {
+    fn stereo_matches_rubato_bit_for_bit_including_seek_and_tail() {
         let rate = 48_000;
         let ratio = f64::from(rate) / 44_100.0;
         let reference = || {
@@ -894,7 +889,7 @@ mod tests {
     }
 
     #[test]
-    fn android_stereo_does_not_change_other_formats() {
+    fn stereo_does_not_change_other_formats() {
         for (rate, out, channels) in [(44_100, 48_000, 1), (48_000, 44_100, 2), (96_000, 48_000, 2), (32_000, 48_000, 6)] {
             let (sinc, _) = Sinc::new(rate, out, channels);
             assert!(matches!(sinc, Sinc::Standard(_)));

@@ -4,6 +4,7 @@ mod html;
 mod poster;
 
 pub use data::{Audience, Cache, Notice, State};
+pub use poster::Poster;
 
 use crate::config;
 use std::fs::{self, File};

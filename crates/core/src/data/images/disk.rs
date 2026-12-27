@@ -91,12 +91,16 @@ fn cached_fetch(cache: &Mutex<Cache>, url: &str, download: impl FnOnce() -> Opti
 
 fn read(path: &Path) -> Option<(Vec<u8>, bool)> {
     let mut file = File::open(path).ok()?;
-    let age = file.metadata().ok()?.modified().ok()?.elapsed().unwrap_or(FRESH);
+    let meta = file.metadata().ok()?;
     let mut checksum = [0; 32];
+    let len = meta.len().checked_sub(checksum.len() as u64)?;
+    if !(1..=super::MAX_BYTES as u64).contains(&len) { return None; }
+    let age = meta.modified().ok()?.elapsed().unwrap_or(FRESH);
     file.read_exact(&mut checksum).ok()?;
-    let mut bytes = Vec::new();
-    file.take(super::MAX_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.is_empty() || bytes.len() > super::MAX_BYTES || Sha256::digest(&bytes)[..] != checksum {
+    // Размер уже известен. Одна аллокация вместо роста буфера при каждом чтении.
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(len).read_to_end(&mut bytes).ok()?;
+    if bytes.len() != len as usize || Sha256::digest(&bytes)[..] != checksum {
         return None;
     }
     Some((bytes, age < FRESH))
@@ -142,27 +146,36 @@ impl Cache {
             Err(_) => return false,
         };
         let mut files = Vec::new();
+        let mut cleared = true;
         self.size = 0;
         for entry in entries.flatten() {
             let Ok(meta) = entry.metadata() else { continue };
             if !meta.is_file() { continue; }
-            if entry.file_name() == "cover.part" {
+            let name = entry.file_name();
+            if name == "cover.part" {
                 let _ = fs::remove_file(entry.path());
                 continue;
             }
             // Не удаляем посторонние файлы даже внутри служебного каталога.
-            let name = entry.file_name();
             if !name.to_str().is_some_and(|s| s.len() == 43 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))) {
+                continue;
+            }
+            // При полной очистке не собираем и не сортируем весь каталог.
+            if target == 0 {
+                if fs::remove_file(entry.path()).is_err() {
+                    self.size += meta.len();
+                    cleared = false;
+                }
                 continue;
             }
             self.size += meta.len();
             let used = meta.accessed().or_else(|_| meta.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
-            files.push((used, meta.len(), entry.path()));
+            files.push((used, meta.len(), name));
         }
-        if self.size <= target { return true; }
+        if self.size <= target { return cleared; }
         files.sort_unstable_by_key(|f| f.0);
-        for (_, len, path) in files {
-            if fs::remove_file(path).is_ok() { self.size -= len; }
+        for (_, len, name) in files {
+            if fs::remove_file(self.dir.join(name)).is_ok() { self.size -= len; }
             if self.size <= target { return true; }
         }
         false
@@ -194,6 +207,14 @@ fn persists_repairs_and_bounds_artwork() {
         Some(bytes.clone())
     });
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    let unrelated = dir.join("notes.txt");
+    fs::write(&unrelated, b"keep").unwrap();
+    fs::write(&path, []).unwrap();
+    assert!(read(&path).is_none());
+    assert!(cache.lock().unwrap().trim(0));
+    assert!(!path.exists());
+    assert_eq!(fs::read(&unrelated).unwrap(), b"keep");
+    fs::remove_file(unrelated).unwrap();
     fs::remove_dir(dir).unwrap();
 }
 

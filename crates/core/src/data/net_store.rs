@@ -34,18 +34,38 @@ pub enum Data {
     History(Vec<crate::api::history::Day>),
 }
 
+const MAX_PAGES: usize = 80;
+
 struct Slot {
     data: Option<Result<Arc<Data>, String>>,
-    loading: bool,
+    // Маркер живёт до конца загрузки. После forget даже тот же ключ уже
+    // соответствует другому запросу и не должен принять прежний ответ.
+    loading: Option<Arc<()>>,
     refresh_again: bool,
     at: Instant,
 }
 
 impl Slot {
     fn edit(&mut self) -> Option<&mut Data> {
-        self.refresh_again |= self.loading;
+        self.refresh_again |= self.loading.is_some();
         self.data.as_mut()?.as_mut().ok().map(Arc::make_mut)
     }
+}
+
+fn pending<'a>(store: &'a mut HashMap<String, Slot>, key: &str, request: &Arc<()>) -> Option<&'a mut Slot> {
+    let slot = store.get_mut(key)?;
+    Arc::ptr_eq(slot.loading.as_ref()?, request).then_some(slot)
+}
+
+// Пока загружаются сразу несколько страниц, вытеснять может быть нечего.
+// Повторяем проверку и при завершении загрузки. Только что полученный ответ
+// должен дожить до первого уведомления интерфейса.
+fn evict_oldest(store: &mut HashMap<String, Slot>, keep: &str) -> Option<Slot> {
+    if store.len() <= MAX_PAGES { return None; }
+    let oldest = store.iter()
+        .filter(|(k, slot)| slot.loading.is_none() && k.as_str() != keep)
+        .min_by_key(|(_, slot)| slot.at)?.0.clone();
+    store.remove(&oldest)
 }
 
 fn set_track_liked(tracks: &mut Vec<Track>, track: &Track, liked: bool) -> bool {
@@ -204,15 +224,12 @@ impl Net {
             s.at = Instant::now();
             return s.data.clone();
         }
-        st.insert(key.to_string(), Slot { data: None, loading: true, refresh_again: false, at: Instant::now() });
-        if st.len() > 80 {
-            let oldest = st.iter().filter(|(_, s)| !s.loading).min_by_key(|(_, s)| s.at).map(|(k, _)| k.clone());
-            if let Some(k) = oldest {
-                st.remove(&k);
-            }
-        }
+        let request = Arc::new(());
+        st.insert(key.to_string(), Slot { data: None, loading: Some(request.clone()), refresh_again: false, at: Instant::now() });
+        let evicted = evict_oldest(&mut st, key);
         drop(st);
-        self.load(key);
+        self.load(key, request);
+        drop(evicted);
         None
     }
 
@@ -223,13 +240,15 @@ impl Net {
 
     pub fn refresh(&self, key: &str) {
         let mut st = self.store.lock().unwrap();
-        match st.get_mut(key) {
-            Some(s) if s.loading => { s.refresh_again = true; return; }
-            Some(s) => s.loading = true,
-            None => return,
+        let Some(slot) = st.get_mut(key) else { return };
+        if slot.loading.is_some() {
+            slot.refresh_again = true;
+            return;
         }
+        let request = Arc::new(());
+        slot.loading = Some(request.clone());
         drop(st);
-        self.load(key);
+        self.load(key, request);
     }
 
     /// Обновляем «Мне нравится» и коллекцию в том порядке, в каком сервер подтвердил лайки.
@@ -251,7 +270,7 @@ impl Net {
     fn update_likes(&self, track: &Track, liked: bool, toggled_like: bool) {
         let mut store = self.store.lock().unwrap();
         for key in ["likes", "collection"] {
-            if store.get(key).is_some_and(|s| !s.loading && matches!(s.data, Some(Err(_)))) {
+            if store.get(key).is_some_and(|s| s.loading.is_none() && matches!(s.data, Some(Err(_)))) {
                 store.remove(key);
             }
         }
@@ -294,7 +313,7 @@ impl Net {
         }
     }
 
-    fn load(&self, key: &str) {
+    fn load(&self, key: &str, request: Arc<()>) {
         let (api, uid, store, notify, key) = (self.api.clone(), self.uid.clone(), self.store.clone(), self.notify.clone(), key.to_string());
         std::thread::spawn(move || loop {
             let res = fetch(&api, &uid, &key).map(Arc::new);
@@ -302,15 +321,18 @@ impl Net {
                 log(format!("{key}: {e}"));
             }
             let mut st = store.lock().unwrap();
-            let slot = st.entry(key.clone()).or_insert(Slot { data: None, loading: true, refresh_again: false, at: Instant::now() });
+            let Some(slot) = pending(&mut st, &key, &request) else { break };
             if std::mem::take(&mut slot.refresh_again) { continue; }
-            match (&slot.data, res) {
-                (Some(Ok(_)), Err(_)) => {}
-                (_, res) => slot.data = Some(res),
-            }
-            slot.loading = false;
+            let old = match (&slot.data, res) {
+                (Some(Ok(_)), Err(_)) => None,
+                (_, res) => slot.data.replace(res),
+            };
+            slot.loading = None;
+            let evicted = evict_oldest(&mut st, &key);
             drop(st);
             notify();
+            // У больших плейлистов освобождение строк тоже требует времени.
+            drop((old, evicted));
             break;
         });
     }
@@ -379,12 +401,50 @@ impl Net {
 mod tests {
     use super::*;
 
+    fn loading(request: &Arc<()>) -> Slot {
+        Slot { data: None, loading: Some(request.clone()), refresh_again: false, at: Instant::now() }
+    }
+
+    #[test]
+    fn forgotten_response_cannot_recreate_or_overwrite_a_page() {
+        let net = Net::new(Api::new(""), "test".into(), Arc::new(|| {}));
+        let (old, new) = (Arc::new(()), Arc::new(()));
+        let key = "dislikes";
+        net.store.lock().unwrap().insert(key.into(), loading(&old));
+        net.forget(key);
+        let mut pages = net.store.lock().unwrap();
+        assert!(pending(&mut pages, key, &old).is_none());
+        assert!(pages.is_empty());
+        pages.insert(key.into(), loading(&new));
+        assert!(pending(&mut pages, key, &old).is_none());
+        pending(&mut pages, key, &new).unwrap().loading = None;
+        assert!(pending(&mut pages, key, &old).is_none());
+    }
+
+    #[test]
+    fn concurrent_page_loads_return_to_cache_limit() {
+        let count = MAX_PAGES + 12;
+        let mut pages = HashMap::new();
+        for i in 0..count {
+            let key = i.to_string();
+            pages.insert(key.clone(), loading(&Arc::new(())));
+            assert!(evict_oldest(&mut pages, &key).is_none());
+        }
+        for i in 0..count {
+            let key = i.to_string();
+            pages.get_mut(&key).unwrap().loading = None;
+            evict_oldest(&mut pages, &key);
+            assert!(pages.contains_key(&key));
+        }
+        assert_eq!(pages.len(), MAX_PAGES);
+    }
+
     #[test]
     fn saved_like_updates_open_and_cached_favorites() {
         let track = |i: u32| crate::api::parse_track(&serde_json::json!({"id": i, "title": format!("Track {i}")})).unwrap();
         let tracks: Vec<_> = (1..=12).map(track).collect();
         let net = Net::new(Api::new(""), "test".into(), Arc::new(|| {}));
-        let slot = |data| Slot { data: Some(Ok(Arc::new(data))), loading: false, refresh_again: false, at: Instant::now() };
+        let slot = |data| Slot { data: Some(Ok(Arc::new(data))), loading: None, refresh_again: false, at: Instant::now() };
         let collection = Collection { likes_count: 12, likes_preview: tracks[..8].to_vec(), ..Default::default() };
         let list = ListData { kind: ListKind::Likes, title: String::new(), covers: vec![], tracks, playlist: None, album: None, artist: None };
         {
@@ -421,7 +481,7 @@ mod tests {
         let Data::Collection(c) = &*preview else { unreachable!() };
         assert_eq!((c.likes_count, c.likes_preview[0].id.as_str()), (12, "77"));
         assert!(net.peek("likes").is_none());
-        net.store.lock().unwrap().get_mut("collection").unwrap().loading = true;
+        net.store.lock().unwrap().get_mut("collection").unwrap().loading = Some(Arc::new(()));
         net.like_saved(&track(78), true);
         assert!(net.store.lock().unwrap()["collection"].refresh_again);
     }

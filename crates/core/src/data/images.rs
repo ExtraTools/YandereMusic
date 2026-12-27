@@ -50,27 +50,42 @@ fn original(bytes: &[u8]) -> Option<image::DynamicImage> {
 /// Декодировать картинку и уменьшить так, чтобы большая сторона не превышала `px`.
 pub fn decode(bytes: &[u8], px: u32) -> Option<RgbaImage> {
     if px == 0 { return None; }
-    let mut img = original(bytes)?.into_rgba8();
-    if img.width() > px || img.height() > px {
+    let img = original(bytes)?;
+    let img = if img.width() > px || img.height() > px {
         let (w, h) = if img.width() >= img.height() {
             (px, (px as u64 * img.height() as u64 / img.width() as u64).max(1) as u32)
         } else {
             ((px as u64 * img.width() as u64 / img.height() as u64).max(1) as u32, px)
         };
-        // Если сервер проигнорировал запрошенный размер, не создаём большой
-        // промежуточный буфер f32 ради миниатюры. На близких размерах и для
-        // крупной обложки плеера сохраняем исходный фильтр.
-        img = if px <= 192 && img.width() / w >= 3 && img.height() / h >= 3 {
-            image::imageops::thumbnail(&img, w, h)
-        } else {
-            image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle)
-        };
-    }
+        // У JPEG и других RGB8 альфа всегда 255. Добавляем её уже к уменьшенной
+        // копии, чтобы не разворачивать ещё один полноразмерный буфер в каждом
+        // рабочем потоке. У остальных форматов сохраняем порядок преобразований.
+        let thumbnail = px <= 192 && img.width() / w >= 3 && img.height() / h >= 3;
+        match img {
+            image::DynamicImage::ImageRgb8(rgb) => {
+                image::DynamicImage::ImageRgb8(scale(&rgb, w, h, thumbnail)).into_rgba8()
+            }
+            other => scale(&other.into_rgba8(), w, h, thumbnail),
+        }
+    } else {
+        img.into_rgba8()
+    };
     let (width, height) = (img.width(), img.height());
     Some(RgbaImage { pixels: img.into_raw(), width, height })
 }
 
-/// Лимит применяется и к ответам без Content-Length.
+fn scale<P: image::Pixel<Subpixel = u8> + 'static>(
+    img: &image::ImageBuffer<P, Vec<u8>>, w: u32, h: u32, thumbnail: bool,
+) -> image::ImageBuffer<P, Vec<u8>> {
+    // Если сервер проигнорировал запрошенный размер, не создаём большой
+    // промежуточный буфер f32 ради миниатюры.
+    if thumbnail {
+        image::imageops::thumbnail(img, w, h)
+    } else {
+        image::imageops::resize(img, w, h, image::imageops::FilterType::Triangle)
+    }
+}
+
 /// Общий выключатель для интерфейса, медиасессии и тегов загрузок.
 static ARTWORK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
@@ -108,8 +123,10 @@ fn load_image(url: &str, px: u32, client: impl FnOnce() -> Option<Client>) -> Op
 fn download(http: &Client, url: &str) -> Option<Vec<u8>> {
     let resp = http.get(url).send().and_then(|r| r.error_for_status())
         .map_err(|e| log(format!("обложка: {}", e.without_url()))).ok()?;
-    if resp.content_length().is_some_and(|n| n > MAX_BYTES as u64) { return None; }
-    let mut bytes = Vec::new();
+    let len = resp.content_length().unwrap_or(0);
+    if len > MAX_BYTES as u64 { return None; }
+    let mut bytes = Vec::with_capacity((len as usize).min(64 * 1024));
+    // Лимит применяется и к ответам без Content-Length.
     resp.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() <= MAX_BYTES && !bytes.is_empty()).then_some(bytes)
 }
@@ -230,6 +247,27 @@ mod tests {
         let mut bytes = Cursor::new(Vec::new());
         pixels.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
         assert!(decode(&bytes.into_inner(), 64).is_none());
+    }
+
+    #[test]
+    fn rgb_resize_matches_full_rgba_for_both_filters() {
+        let rgb = image::RgbImage::from_fn(631, 327, |x, y| {
+            image::Rgb([x as u8, (x * y) as u8, (y + x) as u8])
+        });
+        for format in [image::ImageFormat::Jpeg, image::ImageFormat::Png] {
+            let mut buf = Cursor::new(Vec::new());
+            rgb.write_to(&mut buf, format).unwrap();
+            let img = original(buf.get_ref()).unwrap();
+            assert!(matches!(img, image::DynamicImage::ImageRgb8(_)));
+            let full = img.into_rgba8();
+            for px in [1, 128, 192, 193, 513, 630] {
+                let h = (px * full.height() / full.width()).max(1);
+                let expected = scale(&full, px, h, px <= 192);
+                let actual = decode(buf.get_ref(), px).unwrap();
+                assert_eq!((actual.width, actual.height), (px, h));
+                assert_eq!(&actual.pixels, expected.as_raw());
+            }
+        }
     }
 
     #[test]

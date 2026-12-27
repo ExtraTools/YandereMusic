@@ -2,6 +2,14 @@
 
 [**Скачать последнюю версию**](https://github.com/ExtraTools/YandereMusic/releases/latest)  ·  [Архив файлов](https://github.com/ExtraTools/YandereMusic/tree/releases)
 
+## [2.1](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.1-build27)
+
+<!-- rs:all -->
+- Общее: Для постеров в новостях требуется меньше памяти. Изображения готовятся в фоне.
+- Android: «Моя волна» пропускает лишние вычисления в нижней части фона и не запрашивает второй кадр при смене палитры.
+- ПК: Списки начинают двигаться с первого щелчка колёсика. «Моя волна» повторно использует расчёты соседних пикселей.
+- ПК: Плеер обрабатывает стереозвук блоками с сохранением точности.
+
 ## [2.0.2](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.0.2-build26)
 
 <!-- rs:all -->

@@ -13,6 +13,7 @@ mod original;
 mod pages;
 mod profile;
 mod progress;
+mod queue;
 mod settings;
 mod sys;
 mod updates;
@@ -20,7 +21,7 @@ mod vector;
 mod wave_gl;
 
 use covers::Images;
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::ComponentHandle;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -322,7 +323,7 @@ fn run() -> Result<(), slint::PlatformError> {
 
     // В фоне и на паузе таймер позиции стоит. Команды приходят через notify.
     let weak = ui.as_weak();
-    let queue = RefCell::new(Arc::default());
+    let queue = queue::bind(&ui);
     let last_signal = std::cell::Cell::new(None);
     let timer = Rc::new(slint::Timer::default());
     ui.on_refresh(move || {
@@ -647,7 +648,7 @@ fn timer_text(sec: f32) -> String {
 }
 
 /// Состояние плеера → свойства окна и сцена волны.
-fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wave>>, queue: &RefCell<Arc<[Track]>>) {
+fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wave>>, queue: &RefCell<queue::View>) {
     now::set_uid(&s.uid);
     if ui.global::<Prof>().get_login().as_str() != s.login {
         ui.global::<Prof>().set_login(s.login.as_str().into());
@@ -698,33 +699,10 @@ fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wa
     now.set_wave_retry(s.track.is_none() && s.status == Status::Ready && s.paused && !s.loading && s.error.is_some());
     now.set_status(status.into());
 
-    if ui.get_queue_visible() && (!Arc::ptr_eq(&queue.borrow(), &s.upcoming)
-        || now.get_queue().row_count() != s.upcoming.len()) {
-        set_queue(ui, &s.upcoming);
-        *queue.borrow_mut() = s.upcoming.clone();
-    }
+    queue::sync(ui, queue, &s.upcoming);
     if wave.borrow_mut().as_mut().is_some_and(|w| w.set_mood(s.track.as_ref().and_then(|t| t.mood))) {
         ui.window().request_redraw();
     }
-}
-
-fn set_queue(ui: &App, tracks: &[Track]) {
-    let model = Rc::new(VecModel::from(tracks.iter().map(now::track_row).collect::<Vec<_>>()));
-    let px = (52.0 * ui.window().scale_factor()).round() as u32;
-    IMAGES.with(|images| {
-        for (i, t) in tracks.iter().enumerate() {
-            let Some(uri) = &t.cover else { continue };
-            let weak = Rc::downgrade(&model);
-            images.get(&api::pic(uri, px), px, move |img| {
-                let Some(m) = weak.upgrade() else { return };
-                if let Some(mut row) = m.row_data(i) {
-                    row.cover = img.clone();
-                    m.set_row_data(i, row);
-                }
-            });
-        }
-    });
-    ui.global::<Now>().set_queue(ModelRc::from(model));
 }
 
 /// Вход по коду: показать код, открыть ya.ru/device, ждать подтверждения в фоне.
@@ -1044,7 +1022,8 @@ fn install_wave(ui: &App, fragment: Arc<OnceLock<String>>, wave: Rc<RefCell<Opti
                     let motion = if ui.get_wave_moving() { wave_gl::Motion::Moving } else { wave_gl::Motion::Still };
                     if !ui.get_wave_transitions() { w.finish_transitions(); }
                     unsafe { w.draw(size.width, size.height, shift, motion) };
-                    if w.animating() {
+                    // Во время движения следующий кадр уже запланирован таймером волны.
+                    if motion == wave_gl::Motion::Still && w.needs_frame() {
                         ui.window().request_redraw();
                     }
                 }

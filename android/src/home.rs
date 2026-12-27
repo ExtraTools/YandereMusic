@@ -1,21 +1,15 @@
 //! Колесо волн под плашкой трека. Данные качаются в фоне, состояние живёт в UI-потоке.
 
 use crate::blob::{self, Blobs};
-use crate::covers::Images;
+use crate::covers::{Images, Tile};
 use crate::{App, WheelCard};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::sync::Arc;
 use yamusic_core::api::{self, Api, WheelItem};
 use yamusic_core::config::log;
-
-#[derive(Default)]
-struct Tile {
-    owner: Rc<()>,
-    pending: Weak<()>,
-}
 
 struct Home {
     ui: slint::Weak<App>,
@@ -115,13 +109,9 @@ pub fn load_visible(first: i32, count: i32) {
             let i = (center + d).rem_euclid(n as i64) as usize;
             let Some(uri) = &home.wheel[i].cover else { continue };
             let tile = home.tiles.entry(i).or_default();
-            if tile.pending.strong_count() > 0 || model.row_data(i).is_some_and(|row| row.cover.size().width > 0) { continue; }
+            if tile.pending() || model.row_data(i).is_some_and(|row| row.cover.size().width > 0) { continue; }
             let m = Rc::downgrade(&model);
-            // Если загрузчик отменит запрос, слабая ссылка сама освободит слот.
-            let request = Rc::new(());
-            tile.pending = Rc::downgrade(&request);
-            home.images.get_for_wheel(&api::pic(uri, px), px, Rc::downgrade(&tile.owner), move |img| {
-                drop(request);
+            home.images.get_for_tile(&api::pic(uri, px), px, tile, move |img| {
                 let Some(m) = m.upgrade() else { return };
                 if let Some(mut row) = m.row_data(i) {
                     row.cover = img.clone();

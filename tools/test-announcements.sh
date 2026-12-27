@@ -40,10 +40,15 @@ fn published_json_is_accepted() {
     let cached: data::Cache = data::read(&packed[..], data::LIMIT * 2).unwrap();
     let verify = |n: &data::Notice| {
         if let Some(poster) = &n.poster {
-            poster.prepare();
-            assert_eq!(poster.pixels().expect("Повреждённый WebP").dimensions(), (720, 792));
+            assert_eq!(poster.decode().expect("Повреждённый WebP").dimensions(), (720, 792));
         }
     };
+    let android = data::Audience { platform:"android", version:"2.1", build:Some(27) };
+    let hidden: Vec<_> = match &cached.notice {
+        data::Feed::One(n) => vec![n.id.clone()],
+        data::Feed::Many { items, .. } => items.iter().map(|n| n.id.clone()).collect(),
+    };
+    assert_eq!(cached.posters(android, 100, &hidden).count(), 0);
     match cached.notice {
         data::Feed::One(n) => verify(&n),
         data::Feed::Many { items, .. } => items.iter().for_each(verify),

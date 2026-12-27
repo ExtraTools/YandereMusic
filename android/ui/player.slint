@@ -715,6 +715,18 @@ export component Player inherits Rectangle {
             width: min(root.width, 680px);
             content-width: self.width;
             content-height: max(self.height, 168px + Now.queue.length * 68px);
+            // Запас в две строки по обе стороны окна для плавной прокрутки.
+            property <int> first: max(0, floor((-self.content-y - 168px) / 68px) - 2);
+            property <int> end: max(0, ceil((self.height - self.content-y - 168px) / 68px) + 2);
+            property <bool> demand: root.open && Now.artwork;
+            function request-art() {
+                if self.demand { Now.queue-window(self.first, self.end); }
+                else { Now.queue-window(0, 0); }
+            }
+            init => { self.request-art(); }
+            changed first => { self.request-art(); }
+            changed end => { self.request-art(); }
+            changed demand => { self.request-art(); }
             Text {
                 x: T.gutter; y: 14px;
                 text: "Сейчас играет";

@@ -623,6 +623,11 @@ fn check_controls(ui: &App, w: u32, h: u32) {
     let signal = Rc::new(Cell::new(""));
     let now = ui.global::<Now>();
     now.set_wave_retry(true);
+    let queue_window = Rc::new(Cell::new((0, 0)));
+    now.on_queue_window({
+        let range = queue_window.clone();
+        move |first, end| range.set((first, end))
+    });
     let sleep = Rc::new(Cell::new((0, false)));
     now.on_start_timer({
         let sleep = sleep.clone();
@@ -689,8 +694,12 @@ fn check_controls(ui: &App, w: u32, h: u32) {
             2 => {
                 tap(x - 24., 48.);
                 assert!(ui.get_queue_visible(), "кнопка очереди");
+                now.set_queue(ModelRc::new(VecModel::from(vec![Row::default(); 30])));
             }
             3 => {
+                let (first, end) = queue_window.get();
+                assert_eq!(first, 0);
+                assert!((3..20).contains(&end), "запрос обложек за пределами окна: {end}");
                 tap(24., 48.);
                 assert!(!ui.get_queue_visible());
                 tap(24., 48.);

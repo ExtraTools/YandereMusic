@@ -559,11 +559,26 @@ fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     at(y1, y2, t)
 }
 
+/// Четыре узла одной ячейки. В пределах строки пиксели одного слоя
+/// используют общие углы до перехода к следующему столбцу сетки.
+#[derive(Clone, Copy, Default)]
+struct Cell {
+    column: Option<usize>,
+    values: [f32; 4],
+}
+
+#[derive(Clone, Copy)]
+struct GridPoint {
+    index: usize,
+    fraction: f32,
+}
+
 /// Таблицы, которые не меняются от кадра к кадру, и рабочие буферы.
 struct Renderer {
     /// Сторона холста в пикселях счёта и шаг сетки шума в них же.
     res: usize,
     grid: usize,
+    points: Vec<GridPoint>,
     /// Координата сцены по центру пикселя: по x слева направо, по y снизу вверх.
     axis: Vec<f32>,
     /// Место пикселя в таблице искры: отсчёт × `LUT_SUB` + доля.
@@ -622,6 +637,10 @@ impl Renderer {
         Renderer {
             res,
             grid,
+            points: (0..res).map(|p| GridPoint {
+                index: p / grid,
+                fraction: (p % grid) as f32 / grid as f32,
+            }).collect(),
             axis,
             angle,
             lut: vec![0.0; LUT + 1],
@@ -654,10 +673,19 @@ impl Renderer {
 
     /// Шум круга `which` (0 — общий) в точке пикселя, билинейно по узлам сетки.
     #[inline]
-    fn noise(&mut self, which: usize, col: usize, row: usize, layer: &Layer, time: f32) -> f32 {
+    fn noise(&mut self, which: usize, x: GridPoint, y: GridPoint, cell: &mut Cell, layer: &Layer, time: f32) -> f32 {
+        if cell.column != Some(x.index) {
+            cell.values = self.corners(which, x.index, y.index, layer, time);
+            cell.column = Some(x.index);
+        }
+        let v = cell.values;
+        let top = v[0] + (v[1] - v[0]) * x.fraction;
+        let bottom = v[2] + (v[3] - v[2]) * x.fraction;
+        top + (bottom - top) * y.fraction
+    }
+
+    fn corners(&mut self, which: usize, gx: usize, gy: usize, layer: &Layer, time: f32) -> [f32; 4] {
         let (grid, res) = (self.grid, self.res);
-        let (gx, gy) = (col / grid, row / grid);
-        let (tx, ty) = ((col % grid) as f32 / grid as f32, (row % grid) as f32 / grid as f32);
         let mut v = [0f32; 4];
         for (k, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
             let at = (gy + dy) * self.grid_n + gx + dx;
@@ -676,9 +704,7 @@ impl Renderer {
             }
             v[k] = n;
         }
-        let top = v[0] + (v[1] - v[0]) * tx;
-        let bottom = v[2] + (v[3] - v[2]) * tx;
-        top + (bottom - top) * ty
+        v
     }
 
     /// Нарисовать кадр на холсте (`res`×`res`, альфа уже умножена). Вне `crop`
@@ -729,6 +755,8 @@ impl Renderer {
 
         for row in y0..y1 {
             let uy = self.axis[res - 1 - row];
+            let y = self.points[row];
+            let mut cells = [Cell::default(); 4];
             for col in x0..x1 {
                 let ux = self.axis[col];
                 let len = (ux * ux + uy * uy).sqrt();
@@ -748,7 +776,8 @@ impl Renderer {
                 if len >= reach + 0.3 {
                     continue;
                 }
-                let n0 = self.noise(0, col, row, &layers[0], time);
+                let x = self.points[col];
+                let n0 = self.noise(0, x, y, &mut cells[0], &layers[0], time);
 
                 let mut rgb = [0f32; 3];
                 let mut alpha = 0f32;
@@ -760,7 +789,7 @@ impl Renderer {
                     }
                     let (lx, ly) = (ux * l.scale + l.shift[0], uy * l.scale + l.shift[1]);
                     let llen = (lx * lx + ly * ly).sqrt();
-                    let r0 = self.noise(i + 1, col, row, &l, time);
+                    let r0 = self.noise(i + 1, x, y, &mut cells[i + 1], &l, time);
                     let v0 = smoothstep(r0 + 0.1 + (l.sin_t + 1.0), r0, llen);
                     let a = v0 * smoothstep(outer, 0.5, len);
                     if a <= 0.0 {
@@ -768,7 +797,7 @@ impl Renderer {
                     }
                     let d0 = (llen - r0).abs();
                     let glow = l.strength_base / (1.0 + d0 + d0 * 10.0);
-                    let flash = 0.6 * l.like * (1.0 - smoothstep(0.2, outer * 0.8, len));
+                    let flash = if l.like == 0.0 { 0.0 } else { 0.6 * l.like * (1.0 - smoothstep(0.2, outer * 0.8, len)) };
                     let m = ly * 2.0;
                     for (ch, value) in rgb.iter_mut().enumerate() {
                         let col = (l.c1[ch] + l.dc[ch] * m + glow).clamp(0.0, 1.0) + flash;

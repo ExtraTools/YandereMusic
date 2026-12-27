@@ -138,13 +138,11 @@ fn transition_publishes_one_consistent_snapshot_before_the_mixer_reads() {
 
 #[test]
 fn restored_position_survives_starting_the_next_source() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     let mut e = engine();
     e.cmd(Cmd::PlayList { source: source(), tracks: vec![track(1), track(2)], start: 0, after: After::Loop });
     e.cmd(Cmd::Next);
     e.resume_at = Some(("2".into(), 1.5));
-    let (out, mut samples) = Output::for_test();
+    let (out, _samples) = Output::for_test();
     let sink = out.sink();
     e.audio = Some((out, sink));
     let (session, updates, _events) = Session::channel();
@@ -156,18 +154,8 @@ fn restored_position_survives_starting_the_next_source() {
     assert_eq!(&frames[..2], &[0xff, 0xfb]);
     let buf = Buf::from_bytes(&frames.repeat(16));
     let src = Decoded::open(buf.reader()).unwrap();
-    // try_seek ждёт подтверждения от микшера. Воспроизведение остаётся на паузе.
-    let done = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !done.load(Ordering::Relaxed) && Instant::now() < deadline {
-                samples.next();
-            }
-        });
-        e.play_loaded((buf, src, "MP3".into(), crate::player::AudioOrigin::Network));
-        done.store(true, Ordering::Relaxed);
-    });
+    // Позиция на паузе известна до первого обращения микшера.
+    e.play_loaded((buf, src, "MP3".into(), crate::player::AudioOrigin::Network));
     let (_, Update::Queue(now)) = updates.try_recv().unwrap() else { panic!() };
     assert_eq!(now.index, 1);
     assert_eq!(now.tracks[now.index].id, "2");

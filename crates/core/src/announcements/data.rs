@@ -279,12 +279,13 @@ impl State {
 }
 
 impl Cache {
-    pub fn prepare_posters(&self, user: Audience) {
-        for item in self.notice.items().iter().filter(|n| n.applies(user)) {
-            if let Some(poster) = &item.poster {
-                poster.prepare();
-            }
-        }
+    /// Будущие новости готовим заранее. Уже скрытые и истёкшие постеры
+    /// не должны снова занимать память при запуске или ответе 304.
+    pub fn posters<'a>(&'a self, user: Audience, now: u64, hidden: &'a [String]) -> impl Iterator<Item = &'a Poster> {
+        self.notice.items().iter()
+            .filter(move |n| n.applies(user) && !hidden.contains(&n.id)
+                && n.window().is_some_and(|(_, end)| now < end))
+            .filter_map(|n| n.poster.as_ref())
     }
 
     // Только подтверждённое удаление или отключение очищает рабочую копию.

@@ -75,26 +75,16 @@ struct Uniforms {
     alpha: Option<glow::UniformLocation>,
     blobs_alpha: Option<glow::UniformLocation>,
     size: Option<glow::UniformLocation>,
-    offset_x: Option<glow::UniformLocation>,
     offset_y: Option<glow::UniformLocation>,
     scale: Option<glow::UniformLocation>,
-    audio: Option<glow::UniformLocation>,
-    background: Option<glow::UniformLocation>,
-    gradient: Option<glow::UniformLocation>,
     color: Option<glow::UniformLocation>,
-    react: Option<glow::UniformLocation>,
     rotation: Option<glow::UniformLocation>,
-    interaction: Option<glow::UniformLocation>,
-    point: Option<glow::UniformLocation>,
-    horizontal: Option<glow::UniformLocation>,
-    volume: Option<glow::UniformLocation>,
 }
 
 pub struct Wave {
     gl: glow::Context,
     wave: glow::Program,
     blit: glow::Program,
-    blit_tex: Option<glow::UniformLocation>,
     quad: glow::Buffer,
     vao: Option<glow::VertexArray>,
     target: Option<Target>,
@@ -171,21 +161,11 @@ impl Wave {
             alpha: loc("vAlpha"),
             blobs_alpha: loc("vBlobsAlpha"),
             size: loc("vScreenSize"),
-            offset_x: loc("vSceneOffsetX"),
             offset_y: loc("vSceneOffsetY"),
             scale: loc("vSceneScale"),
-            audio: loc("vAudio"),
-            background: loc("vColorBackground"),
-            gradient: loc("vColorBackgroundGradient"),
             color: loc("vColor"),
-            react: loc("vReact"),
             rotation: loc("vRotation"),
-            interaction: loc("vInteraction"),
-            point: loc("vInteractionPoint"),
-            horizontal: loc("vGradientHorizontal"),
-            volume: loc("vVolumeBackgroundEnabled"),
         };
-        let blit_tex = gl.get_uniform_location(blit, "u_tex");
         let now = Instant::now();
         let palette = mood::palette(None);
         let mut alpha = Tween::new(0.01);
@@ -196,7 +176,6 @@ impl Wave {
             gl,
             wave,
             blit,
-            blit_tex,
             quad,
             vao,
             target: None,
@@ -239,8 +218,7 @@ impl Wave {
     }
 
     /// Идёт ли переход: только тогда нужны новые кадры.
-    pub fn animating(&self) -> bool {
-        let now = Instant::now();
+    fn animating(&self, now: Instant) -> bool {
         ![&self.mix, &self.alpha, &self.blobs].iter().all(|t| t.done(now))
     }
 
@@ -253,6 +231,11 @@ impl Wave {
             }
         }
         out
+    }
+
+    /// Нужен ещё кадр, чтобы завершить смену палитры на неподвижном фоне.
+    pub fn needs_frame(&self) -> bool {
+        self.target.is_some() && self.dirty
     }
 
     /// Нарисовать кадр волны во весь экран `width`×`height` (в пикселях).
@@ -288,7 +271,8 @@ impl Wave {
         let (w, h) = (width as i32 + 2 * shift.abs(), height as i32);
         let left = shift.min(0) * 2;
         let (tw, th) = ((w / DOWNSCALE).max(1), (h / DOWNSCALE).max(1));
-        if self.target.as_ref().is_none_or(|t| t.width != tw || t.height != th) {
+        let resized = self.target.as_ref().is_none_or(|t| t.width != tw || t.height != th);
+        if resized {
             if let Some(old) = self.target.take() {
                 gl.delete_framebuffer(old.fbo);
                 gl.delete_texture(old.tex);
@@ -309,12 +293,15 @@ impl Wave {
         if let Some(vao) = self.vao {
             gl.bind_vertex_array(Some(vao));
         }
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.quad));
-        gl.enable_vertex_attrib_array(0);
-        gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
+        // В ES 3 привязка вершин хранится в нашем VAO, в ES 2 она общая с интерфейсом.
+        if resized || self.vao.is_none() {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.quad));
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
+        }
 
         // При неподвижном фоне используем готовую текстуру и после перерисовки текста.
-        let animating = self.animating();
+        let animating = self.animating(now);
         if self.dirty || animating || advance {
             // Волна в маленькую текстуру.
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
@@ -322,22 +309,20 @@ impl Wave {
             gl.use_program(Some(self.wave));
             let u = &self.u;
             gl.uniform_1_f32(u.time.as_ref(), self.time);
-            gl.uniform_1_f32(u.alpha.as_ref(), self.alpha.get(now));
-            gl.uniform_1_f32(u.blobs_alpha.as_ref(), self.blobs.get(now));
-            gl.uniform_2_f32(u.size.as_ref(), tw as f32, th as f32);
-            gl.uniform_1_f32(u.offset_x.as_ref(), 0.0);
-            gl.uniform_1_f32(u.offset_y.as_ref(), SCENE_OFFSET_Y);
-            gl.uniform_1_f32(u.scale.as_ref(), 1.0);
-            gl.uniform_1_f32_slice(u.audio.as_ref(), &[0.0; 3]);
-            gl.uniform_3_f32(u.background.as_ref(), 0.0, 0.0, 0.0);
-            gl.uniform_3_f32(u.gradient.as_ref(), 0.0, 0.0, 0.0);
-            gl.uniform_3_f32_slice(u.color.as_ref(), self.palette(now).as_flattened());
-            gl.uniform_1_f32_slice(u.react.as_ref(), &[0.0; 3]);
-            gl.uniform_3_f32_slice(u.rotation.as_ref(), &[-0.3, 0.3, 0.2, -0.3, -0.3, -0.2, -0.3, -0.3, 0.2]);
-            gl.uniform_1_f32(u.interaction.as_ref(), 0.0);
-            gl.uniform_2_f32(u.point.as_ref(), 0.0, 0.0);
-            gl.uniform_1_f32(u.horizontal.as_ref(), 0.0);
-            gl.uniform_1_i32(u.volume.as_ref(), 0);
+            // Uniform принадлежат программе. После линковки значения равны нулю
+            // (включая номер текстуры), а константы нужны лишь при создании цели.
+            if resized {
+                gl.uniform_2_f32(u.size.as_ref(), tw as f32, th as f32);
+                gl.uniform_1_f32(u.offset_y.as_ref(), SCENE_OFFSET_Y);
+                gl.uniform_1_f32(u.scale.as_ref(), 1.0);
+                gl.uniform_3_f32_slice(u.rotation.as_ref(), &[-0.3, 0.3, 0.2, -0.3, -0.3, -0.2, -0.3, -0.3, 0.2]);
+            }
+            // dirty остаётся поднят и на первый кадр после окончания перехода.
+            if self.dirty || animating {
+                gl.uniform_1_f32(u.alpha.as_ref(), self.alpha.get(now));
+                gl.uniform_1_f32(u.blobs_alpha.as_ref(), self.blobs.get(now));
+                gl.uniform_3_f32_slice(u.color.as_ref(), self.palette(now).as_flattened());
+            }
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             self.dirty = animating;
         }
@@ -351,7 +336,6 @@ impl Wave {
             gl.bind_sampler(0, None);
         }
         gl.bind_texture(glow::TEXTURE_2D, Some(target.tex));
-        gl.uniform_1_i32(self.blit_tex.as_ref(), 0);
         gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
 
         self.restore(&saved);

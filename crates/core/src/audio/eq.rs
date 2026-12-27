@@ -75,6 +75,16 @@ struct Biquad {
 }
 
 impl Biquad {
+    #[inline]
+    fn process(self, y: f32, s: &mut [f32; 4]) -> f32 {
+        let out = self.b0 * y + self.b1 * s[0] + self.b2 * s[1] - self.a1 * s[2] - self.a2 * s[3];
+        s[1] = s[0];
+        s[0] = y;
+        s[3] = s[2];
+        s[2] = out;
+        out
+    }
+
     /// Пиковый фильтр по RBJ Audio EQ Cookbook, добротность 1,4 — примерно октава.
     fn peaking(freq: f32, gain_db: f32, rate: f32) -> Biquad {
         let a = 10f32.powf(gain_db / 40.0);
@@ -272,16 +282,24 @@ impl<S: Source<Item = f32>> Eq<S> {
         let mut y = x * self.preamp.at(self.frame);
         let st = &mut self.state[ch];
         for (i, band) in self.bands.iter().enumerate() {
-            let f = band.filter;
-            let s = &mut st[i];
-            let out = f.b0 * y + f.b1 * s[0] + f.b2 * s[1] - f.a1 * s[2] - f.a2 * s[3];
-            s[1] = s[0];
-            s[0] = y;
-            s[3] = s[2];
-            s[2] = out;
-            y = out;
+            y = band.filter.process(y, &mut st[i]);
         }
         soft_limit(y)
+    }
+
+    // Вне рампы у каналов общие коэффициенты и независимая история.
+    // Считаем их рядом, сохраняя порядок умножений и сложений в каждом.
+    fn stereo(&mut self, samples: &mut [f32]) {
+        let [left, right] = self.state.as_mut_slice() else { unreachable!() };
+        let gain = self.preamp.from.1;
+        for frame in samples.as_chunks_mut::<2>().0 {
+            let [mut l, mut r] = frame.map(|v| v * gain);
+            for (i, band) in self.bands.iter().enumerate() {
+                l = band.filter.process(l, &mut left[i]);
+                r = band.filter.process(r, &mut right[i]);
+            }
+            *frame = [soft_limit(l), soft_limit(r)];
+        }
     }
 
     fn apply_block(&mut self, mut samples: &mut [f32]) {
@@ -293,6 +311,13 @@ impl<S: Source<Item = f32>> Eq<S> {
                 let end = self.ch + n;
                 self.frame += (end.div_ceil(self.channels) - usize::from(self.ch != 0)) as u64;
                 self.ch = end % self.channels;
+                self.count += n as u32;
+                samples = &mut samples[n..];
+            } else if self.on && self.channels == 2 && self.ch == 0 && self.preamp.to.is_empty()
+                && self.count < CHECK_INTERVAL - 2 && samples.len() >= 2 {
+                let n = samples.len().min((CHECK_INTERVAL - 1 - self.count) as usize) & !1;
+                self.stereo(&mut samples[..n]);
+                self.frame += (n / 2) as u64;
                 self.count += n as u32;
                 samples = &mut samples[n..];
             } else {
@@ -411,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn block_bypass_matches_sample_clock_and_switches_at_frame_boundaries() {
+    fn blocks_match_sample_clock_and_switches_at_frame_boundaries() {
         for channels in [1, 2, 6] {
             let params = Arc::new(EqParams::default());
             params.set(false, 1.25, &PRESETS[14].1);
@@ -441,6 +466,7 @@ mod tests {
                 if end == 2047 {
                     assert!(blocks.state.is_empty());
                 }
+                assert_eq!(blocks.state, reference.state);
             }
             assert!(blocks.on);
             assert_eq!(blocks.state.len(), usize::from(channels));

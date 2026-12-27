@@ -1,7 +1,7 @@
 //! Постер из локального редактора. Приложение не исполняет удалённый HTML.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 const MAX_BYTES: usize = 120 * 1024;
 const SIZE: (u32, u32) = (720, 792);
@@ -10,7 +10,6 @@ const SIZE: (u32, u32) = (720, 792);
 #[serde(try_from = "String", into = "String")]
 pub struct Poster {
     bytes: Arc<[u8]>,
-    pixels: Arc<OnceLock<Option<image::RgbImage>>>,
 }
 
 impl PartialEq for Poster {
@@ -48,27 +47,17 @@ impl TryFrom<String> for Poster {
         {
             return Err("нужен один кадр 720 × 792");
         }
-        Ok(Self {
-            bytes: b.into(),
-            pixels: Arc::default(),
-        })
+        Ok(Self { bytes: b.into() })
     }
 }
 
 impl Poster {
-    // Только из рабочего потока и только для своей платформы. При HTTP 304
-    // повторно используем уже декодированный буфер, при ошибке остаётся текст.
-    pub(super) fn prepare(&self) {
-        self.pixels.get_or_init(|| {
-            image::load_from_memory_with_format(&self.bytes, image::ImageFormat::WebP)
-                .ok()
-                .filter(|img| (img.width(), img.height()) == SIZE)
-                .map(image::DynamicImage::into_rgb8)
-        });
-    }
-
-    pub fn pixels(&self) -> Option<&image::RgbImage> {
-        self.pixels.get()?.as_ref()
+    /// Временный буфер для рабочего потока. В кэше остаётся только сжатый WebP.
+    pub fn decode(&self) -> Option<image::RgbImage> {
+        image::load_from_memory_with_format(&self.bytes, image::ImageFormat::WebP)
+            .ok()
+            .filter(|img| (img.width(), img.height()) == SIZE)
+            .map(image::DynamicImage::into_rgb8)
     }
 }
 
@@ -97,7 +86,6 @@ mod tests {
             assert!(Poster::try_from(STANDARD.encode(b)).is_err());
         }
         let truncated = Poster::try_from(STANDARD.encode(header)).unwrap();
-        truncated.prepare();
-        assert!(truncated.pixels().is_none());
+        assert!(truncated.decode().is_none());
     }
 }

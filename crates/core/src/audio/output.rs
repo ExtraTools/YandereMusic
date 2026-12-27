@@ -3,12 +3,8 @@
 use crate::config::log;
 use rodio::cpal::traits::{DeviceTrait, StreamTrait};
 use rodio::cpal::{self, FromSample, SampleFormat, SizedSample, StreamConfig, SupportedStreamConfig};
-#[cfg(not(target_os = "android"))]
-use rodio::mixer::{mixer, Mixer, MixerSource};
-#[cfg(any(target_os = "android", test))]
-mod mobile;
-#[cfg(target_os = "android")]
-use mobile::{mixer, Mixer, MixerSource};
+mod block;
+use block::{mixer, Mixer, MixerSource};
 use rodio::{ChannelCount, Player as Sink, SampleRate};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -30,13 +26,17 @@ pub struct Tap {
     rate: AtomicU32,
 }
 
-pub static TAP: Tap = Tap {
-    on: AtomicBool::new(false),
-    ring: [const { AtomicU32::new(0) }; TAP_LEN],
-    pos: AtomicUsize::new(0),
-    writes: AtomicU32::new(0),
-    rate: AtomicU32::new(44_100),
-};
+const fn new_tap() -> Tap {
+    Tap {
+        on: AtomicBool::new(false),
+        ring: [const { AtomicU32::new(0) }; TAP_LEN],
+        pos: AtomicUsize::new(0),
+        writes: AtomicU32::new(0),
+        rate: AtomicU32::new(44_100),
+    }
+}
+
+pub static TAP: Tap = new_tap();
 
 // Слушает только пятно на ПК, на Android его нет.
 #[cfg_attr(target_os = "android", allow(dead_code))]
@@ -69,35 +69,30 @@ fn hold_peak(sample: f32) -> f32 {
     (PEAK_KNEE + rise).copysign(sample)
 }
 
-#[cfg(target_os = "android")]
-fn fill<T: SizedSample + FromSample<f32>>(data: &mut [T], mixer: &mut MixerSource, _: usize) {
-    mixer.fill(data, |x| T::from_sample(hold_peak(x)));
-}
-
 #[cfg(not(target_os = "android"))]
-/// Заполнить буфер звуковой карты из микшера. Пока отвод слушают, последние `TAP_LEN` кадров
-/// буфера (среднее по каналам, как сводит в моно анализатор) уходят в [`TAP`].
-fn fill<T: SizedSample + FromSample<f32>>(data: &mut [T], mixer: &mut MixerSource, channels: usize) {
-    if !TAP.on.load(Ordering::Relaxed) {
-        data.iter_mut().for_each(|d| *d = T::from_sample(hold_peak(mixer.next().unwrap_or(0.0))));
-        return;
-    }
-    let from = (data.len() / channels).saturating_sub(TAP_LEN);
-    let mut pos = TAP.pos.load(Ordering::Relaxed);
-    for (i, frame) in data.chunks_mut(channels).enumerate() {
+/// Для пятна нужны только последние 32 кадра. Сводим их в моно после
+/// ограничителя, до округления в формат устройства. Остальной звук сразу
+/// пишем в буфер драйвера.
+fn fill_tapped<T: SizedSample + FromSample<f32>>(
+    data: &mut [T], mixer: &mut MixerSource, channels: usize, tail: &mut [f32], tap: &Tap,
+) {
+    let from = (data.len() / channels).saturating_sub(TAP_LEN) * channels;
+    let (main, last) = data.split_at_mut(from);
+    mixer.fill(main, |x| T::from_sample(hold_peak(x)));
+    let tail = &mut tail[..last.len()];
+    mixer.fill(tail, hold_peak);
+    let mut pos = tap.pos.load(Ordering::Relaxed);
+    for (dst, frame) in last.chunks_mut(channels).zip(tail.chunks(channels)) {
         let mut sum = 0.0;
-        for d in frame {
-            let s = hold_peak(mixer.next().unwrap_or(0.0));
+        for (d, &s) in dst.iter_mut().zip(frame) {
             sum += s;
             *d = T::from_sample(s);
         }
-        if i >= from {
-            TAP.ring[pos].store((sum / channels as f32).to_bits(), Ordering::Relaxed);
-            pos = (pos + 1) % TAP_LEN;
-        }
+        tap.ring[pos].store((sum / channels as f32).to_bits(), Ordering::Relaxed);
+        pos = (pos + 1) % TAP_LEN;
     }
-    TAP.pos.store(pos, Ordering::Relaxed);
-    TAP.writes.fetch_add(1, Ordering::Relaxed);
+    tap.pos.store(pos, Ordering::Relaxed);
+    tap.writes.fetch_add(1, Ordering::Relaxed);
 }
 
 // Падение AAudio должно разбудить движок, даже когда экран погас.
@@ -203,9 +198,14 @@ impl Output {
 
     /// Микшер без звуковой карты. Тест сам решает, когда читать первые сэмплы.
     #[cfg(test)]
-    pub(crate) fn for_test() -> (Self, MixerSource) {
+    pub(crate) fn for_test() -> (Self, impl Iterator<Item = f32>) {
         let sample_rate = 44100;
-        let (mixer, samples) = mixer(ChannelCount::new(2).unwrap(), SampleRate::new(sample_rate).unwrap());
+        let (mixer, mut stream) = mixer(ChannelCount::new(2).unwrap(), SampleRate::new(sample_rate).unwrap());
+        let samples = std::iter::from_fn(move || {
+            let mut sample = [0.0];
+            stream.fill(&mut sample, |x| x);
+            Some(sample[0])
+        });
         (Self { _stream: None, mixer, sample_rate, broken: Arc::default() }, samples)
     }
 
@@ -215,10 +215,7 @@ impl Output {
 
     /// Новый Sink на этом выходе.
     pub fn sink(&self) -> Sink {
-        #[cfg(target_os = "android")]
-        { self.mixer.sink() }
-        #[cfg(not(target_os = "android"))]
-        { Sink::connect_new(&self.mixer) }
+        self.mixer.sink()
     }
 
     pub(crate) fn on_broken(&self, wake: impl Fn() + Send + Sync + 'static) {
@@ -249,10 +246,20 @@ fn build<T: SizedSample + FromSample<f32>>(
     broken: &Arc<OutputFault>,
 ) -> Result<cpal::Stream, cpal::Error> {
     let broken = broken.clone();
+    #[cfg(not(target_os = "android"))]
     let channels = cfg.channels.max(1) as usize;
+    // Запас на неполный последний кадр. Память выделяем до старта колбэка.
+    #[cfg(not(target_os = "android"))]
+    let mut tail = vec![0.0; (TAP_LEN + 1) * channels];
     dev.build_output_stream::<T, _, _>(
         *cfg,
-        move |data, _| fill(data, &mut mixer, channels),
+        move |data, _| {
+            #[cfg(not(target_os = "android"))]
+            if TAP.on.load(Ordering::Relaxed) {
+                return fill_tapped(data, &mut mixer, channels, &mut tail, &TAP);
+            }
+            mixer.fill(data, |x| T::from_sample(hold_peak(x)));
+        },
         move |e| broken.report(e),
         None,
     )
@@ -296,6 +303,41 @@ fn fallback_formats(config: cpal::SupportedStreamConfigRange) -> impl Iterator<I
         (min < studio && studio < max).then_some(studio),
         (min != max).then_some(min),
     ].into_iter().flatten().map(move |rate| config.with_sample_rate(rate))
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+#[test]
+fn tapped_output_matches_rodio_and_preserves_partial_frames() {
+    use rodio::{buffer::SamplesBuffer, cpal::Sample, mixer as reference};
+
+    for width in [1, 2, 6] {
+        let channels = ChannelCount::new(width).unwrap();
+        let rate = SampleRate::new(48_000).unwrap();
+        let (input, mut stream) = mixer(channels, rate);
+        let (old_input, mut old) = reference::mixer(channels, rate);
+        let active = [input.sink(), Sink::connect_new(&old_input)];
+        let data = (0..4096).map(|i| (i % 211) as f32 * 0.012 - 1.2).collect::<Vec<_>>();
+        let source = SamplesBuffer::new(channels, rate, data);
+        for sink in &active { sink.append(source.clone()); }
+
+        let width = usize::from(width);
+        let tap = new_tap();
+        let mut tail = vec![0.0; (TAP_LEN + 1) * width];
+        let mut history = [0.0_f32; TAP_LEN];
+        for (i, n) in [0, 1, 11, 64, 193, 517, 4096, 384].into_iter().enumerate() {
+            let mut out = vec![0_i16; n];
+            fill_tapped(&mut out, &mut stream, width, &mut tail, &tap);
+            let pcm = (0..n).map(|_| hold_peak(old.next().unwrap_or(0.0))).collect::<Vec<_>>();
+            assert!(out.iter().copied().eq(pcm.iter().copied().map(i16::from_sample)));
+            for frame in pcm.chunks(width) {
+                history.rotate_left(1);
+                history[TAP_LEN - 1] = frame.iter().fold(0.0, |sum, s| sum + s) / width as f32;
+            }
+            let (writes, samples, _) = tap.snapshot();
+            assert_eq!(writes, i as u32 + 1);
+            assert_eq!(samples.map(f32::to_bits), history.map(f32::to_bits));
+        }
+    }
 }
 
 #[cfg(test)]

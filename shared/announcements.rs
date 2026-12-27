@@ -9,9 +9,13 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
-use yamusic_core::announcements::{self, now, Audience, Notice, State};
+use yamusic_core::announcements::{self, now, Audience, Cache, Notice, Poster, State};
 
 static STORE: OnceLock<Mutex<State>> = OnceLock::new();
+// Один буфер на уникальный постер для всей ленты и Image в Slint. В том
+// числе запоминаем ошибку WebP, чтобы не повторять декодирование при HTTP 304.
+type Posters = Vec<(Poster, Option<slint::SharedPixelBuffer<slint::Rgb8Pixel>>)>;
+static POSTERS: Mutex<Posters> = Mutex::new(Vec::new());
 static BUSY: AtomicBool = AtomicBool::new(false);
 thread_local! {
     static NEXT: Timer = Timer::default();
@@ -31,6 +35,24 @@ fn audience() -> Audience {
         version: env!("CARGO_PKG_VERSION"),
         build: None,
     }
+}
+
+fn prepare_posters(cache: &Cache, hidden: &[String]) -> Posters {
+    let previous = POSTERS.lock().unwrap().clone();
+    let mut next = Posters::new();
+    for poster in cache.posters(audience(), now(), hidden) {
+        if next.iter().any(|(p, _)| p == poster) {
+            continue;
+        }
+        let buffer = match previous.iter().find(|(p, _)| p == poster) {
+            Some((_, buffer)) => buffer.clone(),
+            None => poster.decode().map(|img| {
+                slint::SharedPixelBuffer::clone_from_slice(img.as_raw(), img.width(), img.height())
+            }),
+        };
+        next.push((poster.clone(), buffer));
+    }
+    next
 }
 
 fn format_notice(n: &Notice) -> Bulletin {
@@ -55,14 +77,10 @@ fn format_notice(n: &Notice) -> Bulletin {
     } else {
         Vec::new()
     };
-    let poster = n.poster.as_ref().and_then(|p| p.pixels()).map(|img| {
-        slint::Image::from_rgb8(
-            slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(
-                img.as_raw(),
-                img.width(),
-                img.height(),
-            ),
-        )
+    let poster = n.poster.as_ref().and_then(|poster| {
+        let buffers = POSTERS.lock().unwrap();
+        let (_, buf) = buffers.iter().find(|(p, _)| p == poster)?;
+        buf.clone().map(slint::Image::from_rgb8)
     });
     let poster_description = if poster.is_some() {
         blocks
@@ -162,7 +180,8 @@ fn refresh(ui: &Window, manual: bool) {
             let store = STORE.get_or_init(|| {
                 let state = announcements::load();
                 if let Some(cache) = &state.cache {
-                    cache.prepare_posters(audience());
+                    let buffers = prepare_posters(cache, &state.dismissed);
+                    *POSTERS.lock().unwrap() = buffers;
                 }
                 Mutex::new(state)
             });
@@ -173,8 +192,11 @@ fn refresh(ui: &Window, manual: bool) {
                 let cached = state.cache.clone();
                 drop(state);
                 if let Some(cache) = announcements::fetch(cached) {
-                    cache.prepare_posters(audience());
-                    store.lock().unwrap().cache = Some(cache);
+                    let hidden = store.lock().unwrap().dismissed.clone();
+                    let buffers = prepare_posters(&cache, &hidden);
+                    let mut state = store.lock().unwrap();
+                    *POSTERS.lock().unwrap() = buffers;
+                    state.cache = Some(cache);
                 }
             } else {
                 drop(state);

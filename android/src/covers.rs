@@ -9,9 +9,22 @@ use yamusic_core::data::images::{Ask, Loader};
 /// Бюджет кэша обложек на телефоне.
 const BUDGET: usize = 16 << 20;
 
+/// Маркер видимой обложки. Слабая ссылка освобождает слот и при отмене загрузки.
+#[derive(Default)]
+pub struct Tile {
+    owner: Rc<()>,
+    pending: Weak<()>,
+}
+
+impl Tile {
+    pub fn pending(&self) -> bool {
+        self.pending.strong_count() > 0
+    }
+}
+
 enum Owner {
     Portrait,
-    Wheel(Weak<()>),
+    Tile(Weak<()>),
     Row(Weak<dyn Model<Data = crate::PRow>>),
     Card(Weak<dyn Model<Data = crate::PCard>>),
 }
@@ -24,7 +37,7 @@ struct Waiter {
 impl Waiter {
     fn alive(&self) -> bool {
         match &self.owner {
-            Some(Owner::Wheel(tile)) => tile.strong_count() > 0,
+            Some(Owner::Tile(tile)) => tile.strong_count() > 0,
             Some(Owner::Row(row)) => row.strong_count() > 0,
             Some(Owner::Card(card)) => card.strong_count() > 0,
             Some(Owner::Portrait) | None => true,
@@ -96,8 +109,13 @@ impl Images {
         self.request(url, px, Ask::Never, Some(Owner::Portrait), f)
     }
 
-    pub fn get_for_wheel(&self, url: &str, px: u32, owner: Weak<()>, f: impl FnOnce(&Image) + 'static) {
-        self.request(url, px, Ask::Shown, Some(Owner::Wheel(owner)), f)
+    pub fn get_for_tile(&self, url: &str, px: u32, tile: &mut Tile, f: impl FnOnce(&Image) + 'static) {
+        let request = Rc::new(());
+        tile.pending = Rc::downgrade(&request);
+        self.request(url, px, Ask::Shown, Some(Owner::Tile(Rc::downgrade(&tile.owner))), move |image| {
+            drop(request);
+            f(image);
+        });
     }
 
     pub fn get_for_row(&self, url: &str, px: u32, owner: Weak<dyn Model<Data = crate::PRow>>, f: impl FnOnce(&Image) + 'static) {

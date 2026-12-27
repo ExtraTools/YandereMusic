@@ -74,14 +74,11 @@ const START_LIMIT: Duration = Duration::from_secs(12);
 /// Если выход снова сломался быстрее этого, не переоткрываем его, а ставим паузу до Play.
 const BROKEN_AGAIN: Duration = Duration::from_secs(30);
 
-// После естественного конца clear() оставляет в rodio позицию предыдущего трека
-// до первого чтения нового источника. У нового Sink свой счётчик на том же выходе.
+// После потери устройства колбэков может уже не быть, а clear() ждал бы
+// подтверждения. Новый Sink на том же выходе сразу получает нулевую позицию.
 pub(super) fn prepare_sink(sink: &mut Sink, create: impl FnOnce() -> Sink) {
-    sink.clear();
-    if !sink.get_pos().is_zero() {
-        *sink = create();
-        sink.pause();
-    }
+    *sink = create();
+    sink.pause();
 }
 
 impl Engine {
@@ -92,13 +89,7 @@ impl Engine {
     pub(super) fn track_sink(&mut self) -> Option<&Sink> {
         let gain = self.gain();
         let (out, sink) = self.audio.as_mut()?;
-        if cfg!(target_os = "android") {
-            // Sink::clear ждёт ответа микшера. При смене устройства колбэков может уже не быть.
-            *sink = out.sink();
-            sink.pause();
-        } else {
-            prepare_sink(sink, || out.sink());
-        }
+        prepare_sink(sink, || out.sink());
         sink.set_volume(gain);
         Some(sink)
     }
@@ -144,13 +135,8 @@ impl Engine {
         self.stall = (0.0, Instant::now());
         let rate = self.audio.as_ref().map_or_else(|| src.sample_rate().get(), |(out, _)| out.sample_rate());
         let eq = Eq::new(src, self.eq.clone());
-        let ahead = if cfg!(target_os = "android") {
-            let (source, clock) = Ahead::playback(eq, rate, Eq::read_into);
-            self.clock = Some(clock);
-            source
-        } else {
-            Ahead::new(eq, rate)
-        };
+        let (ahead, clock) = Ahead::playback(eq, rate, Eq::read_into);
+        self.clock = Some(clock);
         Fade::new(ahead, fade_in, self.fade_out.clone())
     }
 
@@ -286,12 +272,8 @@ impl Engine {
         sink.pause();
         sink.set_volume(vol);
         sink.append(src);
-        if let Some(clock) = &self.clock {
-            if pos > 0.0 {
-                clock.seek(Duration::from_secs_f32(pos));
-            }
-        } else if let Err(e) = sink.try_seek(Duration::from_secs_f32(pos)) {
-            log(format!("seek: {e:?}"));
+        if let Some(clock) = self.clock.as_ref().filter(|_| pos > 0.0) {
+            clock.seek(Duration::from_secs_f32(pos));
         }
         if !paused {
             sink.play();
@@ -302,11 +284,7 @@ impl Engine {
 
     pub(super) fn stop_audio(&mut self) {
         if let Some(s) = self.sink() {
-            if cfg!(target_os = "android") {
-                s.stop();
-            } else {
-                s.clear();
-            }
+            s.stop();
         }
         self.clock = None;
         self.fading = None;
