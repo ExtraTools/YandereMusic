@@ -3,16 +3,16 @@
 </p>
 
 <p align="center">
-  <strong>Яндекс Музыка RS 2.0.2</strong><br>
+  <strong>Яндекс Музыка RS 2.1</strong><br>
   Неофициальный клиент для Android и Windows на Rust и Slint
 </p>
 
 | Платформа | Скачать |
 | --- | --- |
-| Android 8+ · ARM64 | [**APK**](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0.2-build26/Music-2.0.2-build26-arm64.apk) · [Патч с 2.0.1](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0.2-build26/Music-2.0.1-to-2.0.2-arm64.ympatch) |
-| Windows 10 и 11 · x64 | [**Установщик**](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0.2-build26/YandereMusic-2.0.2-Windows-x64-Setup.exe) · [Переносная версия](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0.2-build26/YandereMusic-2.0.2-Windows-x64-Portable.zip) |
+| Android 8+ · ARM64 | [**APK**](https://github.com/ExtraTools/YandereMusic/releases/download/v2.1-build27/Music-2.1-build27-arm64.apk) · [Патч с 2.0.2](https://github.com/ExtraTools/YandereMusic/releases/download/v2.1-build27/Music-2.0.2-to-2.1-arm64.ympatch) |
+| Windows 10 и 11 · x64 | [**Установщик**](https://github.com/ExtraTools/YandereMusic/releases/download/v2.1-build27/YandereMusic-2.1-Windows-x64-Setup.exe) · [Переносная версия](https://github.com/ExtraTools/YandereMusic/releases/download/v2.1-build27/YandereMusic-2.1-Windows-x64-Portable.zip) |
 
-**Новое в 2.0.2** · В [новостях RS](docs/ANNOUNCEMENTS.md) появились постеры. На Android из карточки «Твоя волна теперь на ПК» можно открыть страницу загрузки версии для Windows.
+**[Что нового в 2.1](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.1-build27)** · На ПК списки реагируют с первого щелчка колёсика. На Android «Моя волна» реже перерисовывает экран, а очередь загружает обложки по мере прокрутки.
 
 ## Теперь и на ПК
 
