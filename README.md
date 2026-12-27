@@ -4,6 +4,7 @@
 
 | Версия | Android · ARM64 | Патч | Исходники |
 |:--|:--|:--|:--|
+| [**1.9.4**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.9.4-build22) | [APK · 13,9 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.4-build22/Music-1.9.4-build22-arm64.apk) | [с 1.9.3](https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.4-build22/Music-1.9.3-to-1.9.4-arm64.ympatch) | [ZIP](sources/YandereMusic-1.9.4-build22-source.zip) |
 | [**1.9.3**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.9.3-build21) | [APK · 13,9 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.3-build21/Music-1.9.3-build21-arm64.apk) | Полный APK | [ZIP](sources/YandereMusic-1.9.3-build21-source.zip) |
 | [**1.9.2**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.9.2-build19) | [APK · 13,9 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.2-build19/Music-1.9.2-build19-arm64.apk) | [со сборки 18](patches/Music-1.9.2-to-1.9.2-arm64.ympatch) | [ZIP](sources/YandereMusic-1.9.2-build19-source.zip) |
 | [**1.9.1**](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.9.1-build15) | [APK · 13,7 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.1-build15/Music-1.9.1-build15-arm64.apk) | [с 1.9](https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.1-build15/Music-1.9-to-1.9.1-arm64.ympatch) | [ZIP](sources/YandereMusic-1.9.1-build15-source.zip) |
