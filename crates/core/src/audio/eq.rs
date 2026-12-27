@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+const CHECK_INTERVAL: u32 = 2048;
+
 pub const FREQS: [f32; 10] = [60.0, 170.0, 310.0, 600.0, 1000.0, 3000.0, 6000.0, 12000.0, 14000.0, 16000.0];
 
 /// Пресеты в порядке выпадающего списка. Первый — «Своя настройка».
@@ -166,6 +168,7 @@ pub struct Eq<S> {
     bands: [Band; 10],
     /// Состояние фильтров: [канал][полоса] = (x1, x2, y1, y2).
     state: Vec<[[f32; 4]; 10]>,
+    channels: usize,
     ch: usize,
     count: u32,
 }
@@ -173,21 +176,27 @@ pub struct Eq<S> {
 impl<S: Source<Item = f32>> Eq<S> {
     pub fn new(inner: S, params: Arc<EqParams>) -> Self {
         let mut eq = Eq {
+            channels: usize::from(inner.channels().get()),
             inner,
+            version: params.version.load(Ordering::Acquire),
+            on: params.on.load(Ordering::Relaxed),
+            preamp: Ramp::new(f32::from_bits(params.preamp.load(Ordering::Relaxed))),
             params,
-            version: 0,
-            on: false,
-            preamp: Ramp::new(1.0),
             frame: 0,
             bands: std::array::from_fn(|_| Band::new()),
             state: Vec::new(),
             ch: 0,
             count: 0,
         };
-        eq.refresh();
-        // Новый трек начинает с уже установленного значения, без рампы.
-        eq.preamp = Ramp::new(f32::from_bits(eq.params.preamp.load(Ordering::Relaxed)));
-        eq.snap_bands();
+        // Запоминаем начальные уровни для плавного включения на любом кадре.
+        // До первого включения не нужны ни коэффициенты, ни история фильтров.
+        for (band, gain) in eq.bands.iter_mut().zip(&eq.params.gains) {
+            band.built = f32::from_bits(gain.load(Ordering::Relaxed));
+            band.gain.from = (Some(0), band.built);
+        }
+        if eq.on {
+            eq.prepare_filters();
+        }
         eq
     }
 
@@ -202,32 +211,31 @@ impl<S: Source<Item = f32>> Eq<S> {
         }
         self.version = v;
         self.on = self.params.on.load(Ordering::Relaxed);
-        let rate = self.rate();
+        self.channels = usize::from(self.inner.channels().get());
         // Оригинал применяет настройки, только пока эквалайзер включён.
-        if self.on {
-            let at = self.frame + (0.3 * rate) as u64;
-            let preamp = f32::from_bits(self.params.preamp.load(Ordering::Relaxed));
-            self.preamp.to.push_back((at, preamp));
-            for (i, band) in self.bands.iter_mut().enumerate() {
-                let gain = f32::from_bits(self.params.gains[i].load(Ordering::Relaxed));
-                band.gain.to.push_back((at, gain));
-            }
+        if !self.on {
+            return;
         }
-        let channels = self.inner.channels().get() as usize;
-        if self.state.len() != channels {
-            self.state = vec![[[0.0; 4]; 10]; channels];
+        self.prepare_filters();
+        let rate = self.rate();
+        let at = self.frame + (0.3 * rate) as u64;
+        let preamp = f32::from_bits(self.params.preamp.load(Ordering::Relaxed));
+        self.preamp.to.push_back((at, preamp));
+        for (i, band) in self.bands.iter_mut().enumerate() {
+            let gain = f32::from_bits(self.params.gains[i].load(Ordering::Relaxed));
+            band.gain.to.push_back((at, gain));
         }
     }
 
-    /// Поставить полосы на текущие децибелы. Якорь рампы — этот кадр, поэтому
-    /// следующая правка ползунка едет 0,3 с, а не начинается «давним» скачком.
-    fn snap_bands(&mut self) {
-        let rate = self.rate();
-        for (i, band) in self.bands.iter_mut().enumerate() {
-            let gain = f32::from_bits(self.params.gains[i].load(Ordering::Relaxed));
-            band.gain = Ramp { from: (Some(self.frame), gain), to: VecDeque::new() };
-            band.filter = Biquad::peaking(FREQS[i], gain, rate);
-            band.built = gain;
+    fn prepare_filters(&mut self) {
+        if self.state.is_empty() {
+            let rate = self.rate();
+            for (band, freq) in self.bands.iter_mut().zip(FREQS) {
+                band.filter = Biquad::peaking(freq, band.built, rate);
+            }
+        }
+        if self.state.len() != self.channels {
+            self.state = vec![[[0.0; 4]; 10]; self.channels];
         }
     }
 
@@ -242,28 +250,23 @@ impl<S: Source<Item = f32>> Eq<S> {
             band.built = gain;
         }
     }
-}
 
-impl<S: Source<Item = f32>> Iterator for Eq<S> {
-    type Item = f32;
-
-    fn next(&mut self) -> Option<f32> {
-        let x = self.inner.next()?;
+    fn apply(&mut self, x: f32) -> f32 {
         self.count += 1;
-        if self.count >= 2048 && self.ch == 0 {
+        if self.count >= CHECK_INTERVAL && self.ch == 0 {
             self.count = 0;
             self.refresh();
         }
-        let channels = self.state.len().max(1);
-        let ch = self.ch % channels;
-        self.ch = (self.ch + 1) % channels;
+        let ch = self.ch;
+        self.ch = if ch + 1 == self.channels { 0 } else { ch + 1 };
         if ch == 0 {
             self.frame += 1;
         }
         if !self.on {
-            return Some(x);
+            return x;
         }
-        if ch == 0 {
+        // Рампы всех полос и предусиления получают одну и ту же метку кадра.
+        if ch == 0 && !self.preamp.to.is_empty() {
             self.update_bands();
         }
         let mut y = x * self.preamp.at(self.frame);
@@ -278,7 +281,43 @@ impl<S: Source<Item = f32>> Iterator for Eq<S> {
             s[2] = out;
             y = out;
         }
-        Some(soft_limit(y))
+        soft_limit(y)
+    }
+
+    fn apply_block(&mut self, mut samples: &mut [f32]) {
+        while !samples.is_empty() {
+            if !self.on && self.count < CHECK_INTERVAL - 1 {
+                // До ближайшей проверки настроек данные уже готовы. Продвигаем
+                // часы целым блоком, не читая и не перезаписывая сами сэмплы.
+                let n = samples.len().min((CHECK_INTERVAL - 1 - self.count) as usize);
+                let end = self.ch + n;
+                self.frame += (end.div_ceil(self.channels) - usize::from(self.ch != 0)) as u64;
+                self.ch = end % self.channels;
+                self.count += n as u32;
+                samples = &mut samples[n..];
+            } else {
+                // Настройки по-прежнему меняются только перед первым каналом кадра.
+                samples[0] = self.apply(samples[0]);
+                samples = &mut samples[1..];
+            }
+        }
+    }
+}
+
+impl Eq<super::decode::Decoded> {
+    pub(crate) fn read_into(&mut self, out: &mut Vec<f32>, count: usize) {
+        let start = out.len();
+        self.inner.read_into(out, count);
+        self.apply_block(&mut out[start..]);
+    }
+}
+
+impl<S: Source<Item = f32>> Iterator for Eq<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let x = self.inner.next()?;
+        Some(self.apply(x))
     }
 }
 
@@ -368,6 +407,45 @@ mod tests {
         let mut eq = Eq::new(src, params);
         assert_eq!(eq.next(), Some(1.2));
         assert_eq!(eq.next(), Some(-1.2));
+        assert!(eq.state.is_empty());
+    }
+
+    #[test]
+    fn block_bypass_matches_sample_clock_and_switches_at_frame_boundaries() {
+        for channels in [1, 2, 6] {
+            let params = Arc::new(EqParams::default());
+            params.set(false, 1.25, &PRESETS[14].1);
+            let data: Vec<f32> = (0..196_608).map(|i| ((i * 73 % 997) as f32 - 498.0) / 400.0).collect();
+            let input = rodio::buffer::SamplesBuffer::new(
+                rodio::ChannelCount::new(channels).unwrap(), rodio::SampleRate::new(44_100).unwrap(), data.clone(),
+            );
+            let mut reference = Eq::new(input.clone(), params.clone());
+            let mut blocks = Eq::new(input, params.clone());
+            let mut at = 0;
+            // Намеренно обрываем порции внутри кадра и на границе проверки настроек.
+            for (end, enabled, preset) in [
+                (2047, false, 14), (2048, true, 14), (4097, true, 4), (37_000, false, 4),
+                (65_535, true, 9), (125_107, true, 5), (140_010, false, 5), (196_608, true, 14),
+            ] {
+                params.set(enabled, if enabled { 0.8 } else { 1.25 }, &PRESETS[preset].1);
+                for block in data[at..end].chunks(517) {
+                    let mut got = block.to_vec();
+                    blocks.apply_block(&mut got);
+                    for x in got {
+                        assert_eq!(x.to_bits(), reference.next().unwrap().to_bits(), "каналов {channels}, отсчёт {at}");
+                        at += 1;
+                    }
+                    assert_eq!((blocks.frame, blocks.ch, blocks.count), (reference.frame, reference.ch, reference.count));
+                    assert_eq!(blocks.on, reference.on);
+                }
+                if end == 2047 {
+                    assert!(blocks.state.is_empty());
+                }
+            }
+            assert!(blocks.on);
+            assert_eq!(blocks.state.len(), usize::from(channels));
+            assert!(reference.next().is_none());
+        }
     }
 
     #[test]

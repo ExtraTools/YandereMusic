@@ -2,6 +2,11 @@
 
 [**Скачать последнюю версию**](https://github.com/ExtraTools/YandereMusic/releases/latest)  ·  [Архив файлов](https://github.com/ExtraTools/YandereMusic/tree/releases)
 
+## [1.9.4](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.9.4-build22)
+
+- При выключенном эквалайзере плеер передаёт звук целыми блоками без обработки фильтрами.
+- Пересчёт стереозвука с 44,1 на 48 кГц требует меньше вычислений при той же точности.
+
 ## [1.9.3](https://github.com/ExtraTools/YandereMusic/releases/tag/v1.9.3-build21)
 
 - В истории обновлений осталась одна запись 1.9.2. Пропущенные версии можно раскрыть отдельно.

@@ -145,7 +145,7 @@ impl Engine {
         let rate = self.audio.as_ref().map_or_else(|| src.sample_rate().get(), |(out, _)| out.sample_rate());
         let eq = Eq::new(src, self.eq.clone());
         let ahead = if cfg!(target_os = "android") {
-            let (source, clock) = Ahead::playback(eq, rate);
+            let (source, clock) = Ahead::playback(eq, rate, Eq::read_into);
             self.clock = Some(clock);
             source
         } else {

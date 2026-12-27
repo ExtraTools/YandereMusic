@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.3-build21/Music-1.9.3-build21-arm64.apk"><strong>↓ Скачать APK 1.9.3</strong></a>
+  <a href="https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.4-build22/Music-1.9.4-build22-arm64.apk"><strong>↓ Скачать APK 1.9.4</strong></a>
    · <a href="https://github.com/ExtraTools/YandereMusic/releases">Все версии</a>
 </p>
 

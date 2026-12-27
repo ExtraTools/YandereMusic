@@ -15,6 +15,12 @@ use std::time::Duration;
 
 /// Сэмплов в одной порции.
 const CHUNK: usize = 1024;
+type ReadSamples<S> = fn(&mut S, &mut Vec<f32>, usize);
+
+fn read_samples<S: Source<Item = f32>>(source: &mut S, out: &mut Vec<f32>, count: usize) {
+    out.extend(source.take(count));
+}
+
 /// Сколько звука держать готовым. Больше — дольше доходят правки эквалайзера.
 const AHEAD: Duration = Duration::from_millis(250);
 
@@ -109,16 +115,16 @@ pub struct Ahead<S> {
 
 impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
     pub fn new(inner: S, output_rate: u32) -> Self {
-        Self::create(inner, output_rate, false)
+        Self::create(inner, output_rate, false, read_samples)
     }
 
-    pub(crate) fn playback(inner: S, output_rate: u32) -> (Self, PlaybackClock) {
-        let source = Self::create(inner, output_rate, true);
+    pub(crate) fn playback(inner: S, output_rate: u32, read: ReadSamples<S>) -> (Self, PlaybackClock) {
+        let source = Self::create(inner, output_rate, true, read);
         let clock = source.clock();
         (source, clock)
     }
 
-    fn create(inner: S, output_rate: u32, realtime: bool) -> Self {
+    fn create(inner: S, output_rate: u32, realtime: bool, read: ReadSamples<S>) -> Self {
         let output_rate = if output_rate == 0 { inner.sample_rate().get() } else { output_rate };
         let (channels, total) = (inner.channels().get(), inner.total_duration());
         let width = usize::from(channels.max(1));
@@ -150,7 +156,7 @@ impl<S: Source<Item = f32> + Send + 'static> Ahead<S> {
                             }
                             active = gen;
                         }
-                        chunk.extend(resampler.by_ref().take(chunk_size));
+                        resampler.read_into(&mut chunk, chunk_size, read);
                         gen
                     };
                     if gen != sh.gen.load(Ordering::Acquire) { continue; }
@@ -323,6 +329,59 @@ impl<S: Source<Item = f32>> Source for Ahead<S> {
 /// Сколько кадров входа отдавать sinc за один вызов. Выход короче или длиннее
 /// в зависимости от отношения частот.
 const INPUT_CHUNK: usize = 256;
+const TAPS: usize = 128;
+
+#[cfg(any(target_os = "android", test))]
+mod stereo;
+
+enum Sinc {
+    Standard(Async<f32>),
+    #[cfg(any(target_os = "android", test))]
+    Stereo(Box<stereo::Stereo>),
+}
+
+impl Sinc {
+    fn new(input_rate: u32, output_rate: u32, channels: usize) -> (Self, usize) {
+        let ratio = f64::from(output_rate) / f64::from(input_rate);
+        let params = SincInterpolationParameters::new(TAPS, WindowFunction::BlackmanHarris2);
+        #[cfg(any(target_os = "android", test))]
+        if (input_rate, output_rate, channels) == (44_100, 48_000, 2) {
+            let delay = (TAPS as f64 * ratio / 2.0) as usize;
+            return (Self::Stereo(Box::new(stereo::Stereo::new(ratio, &params))), delay);
+        }
+        let filter = Async::new_sinc(ratio, 1.0, &params, INPUT_CHUNK, channels, FixedAsync::Input)
+            .expect("параметры ресемплера корректны");
+        let delay = filter.output_delay();
+        (Self::Standard(filter), delay)
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Standard(sinc) => sinc.reset(),
+            #[cfg(any(target_os = "android", test))]
+            Self::Stereo(sinc) => sinc.reset(),
+        }
+    }
+
+    fn process(&mut self, input: &[f32], output: &mut Vec<f32>) -> rubato::ResampleResult<()> {
+        match self {
+            Self::Standard(sinc) => {
+                let channels = sinc.nbr_channels();
+                let frames = input.len() / channels;
+                let out_frames = sinc.output_frames_next();
+                let partial_len = (frames < INPUT_CHUNK).then_some(frames);
+                let indexing = Indexing { partial_len, ..Indexing::default() };
+                output.resize(out_frames * channels, 0.0);
+                let input = InterleavedSlice::new(input, channels, frames).expect("вход ресемплера");
+                let mut out = InterleavedSlice::new_mut(output, channels, out_frames).expect("выход ресемплера");
+                sinc.process_into_buffer(&input, &mut out, Some(&indexing))?;
+            }
+            #[cfg(any(target_os = "android", test))]
+            Self::Stereo(sinc) => sinc.process(input, output),
+        }
+        Ok(())
+    }
+}
 
 /// Оконный sinc. При совпадении частот фильтр не строится и сэмплы идут как есть.
 ///
@@ -330,15 +389,13 @@ const INPUT_CHUNK: usize = 256;
 /// длина совпала с отношением частот. Перемотка сбрасывает состояние фильтра.
 struct Resampler<S> {
     source: S,
-    sinc: Option<Async<f32>>,
+    sinc: Option<Sinc>,
     input_rate: u32,
     output_rate: u32,
     channels: usize,
     /// Кадров выхода, которые sinc задерживает. Столько первых кадров выбрасываем.
     delay: usize,
     input: Vec<f32>,
-    scratch: Vec<f32>,
-    output: Vec<f32>,
     pending: Vec<f32>,
     pending_at: usize,
     skip: usize,
@@ -354,25 +411,12 @@ impl<S: Source<Item = f32>> Resampler<S> {
         let channels = usize::from(source.channels().get());
         let input_rate = source.sample_rate().get();
         let same = input_rate == output_rate || input_rate == 0 || output_rate == 0 || channels == 0;
-        let sinc = if same {
-            None
+        let (sinc, delay) = if same {
+            (None, 0)
         } else {
-            // 128 отсчётов и таблица на 128 долей: для обычного 44.1 → 48 кГц этого
-            // достаточно. Таблица — десятки килобайт и живёт, только пока играет трек.
-            let params = SincInterpolationParameters::new(128, WindowFunction::BlackmanHarris2);
-            Some(
-                Async::<f32>::new_sinc(
-                    f64::from(output_rate) / f64::from(input_rate),
-                    1.0,
-                    &params,
-                    INPUT_CHUNK,
-                    channels,
-                    FixedAsync::Input,
-                )
-                .expect("параметры ресемплера корректны"),
-            )
+            let (filter, delay) = Sinc::new(input_rate, output_rate, channels);
+            (Some(filter), delay)
         };
-        let delay = sinc.as_ref().map(|sinc| sinc.output_delay()).unwrap_or(0);
         Self {
             source,
             sinc,
@@ -381,8 +425,6 @@ impl<S: Source<Item = f32>> Resampler<S> {
             channels,
             delay,
             input: Vec::new(),
-            scratch: Vec::new(),
-            output: Vec::new(),
             pending: Vec::new(),
             pending_at: 0,
             skip: delay,
@@ -418,128 +460,65 @@ impl<S: Source<Item = f32>> Resampler<S> {
         (self.frames_in as u128 * u128::from(self.output_rate)).div_ceil(u128::from(self.input_rate)) as usize
     }
 
-    fn read_frame(&mut self) -> bool {
-        let start = self.input.len();
-        for _ in 0..self.channels {
-            match self.source.next() {
-                Some(sample) => self.input.push(sample),
-                None => {
-                    self.input.truncate(start);
-                    return false;
-                }
-            }
+    /// Очередь забирает готовые участки PCM целиком. Между порциями остаётся
+    /// только смещение в последнем блоке фильтра.
+    fn read_into(&mut self, out: &mut Vec<f32>, count: usize, read: ReadSamples<S>) {
+        if self.sinc.is_none() {
+            read(&mut self.source, out, count);
+            return;
         }
-        self.frames_in += 1;
-        true
-    }
-
-    /// Один вызов sinc. `partial` — кадры входа, если их меньше порции, или 0, чтобы добрать хвост тишиной.
-    fn convert(&mut self, frames: usize, partial: Option<usize>) -> bool {
-        let channels = self.channels;
-        let out_frames = {
-            let Some(sinc) = self.sinc.as_ref() else {
-                self.finished = true;
-                return false;
-            };
-            sinc.output_frames_next()
-        };
-        if out_frames == 0 {
-            self.finished = true;
-            return false;
-        }
-        let mut input_buf = std::mem::take(&mut self.scratch);
-        input_buf.clear();
-        input_buf.extend_from_slice(&self.input[..frames * channels]);
-        let mut output_buf = std::mem::take(&mut self.output);
-        output_buf.resize(out_frames * channels, 0.0);
-        let indexing = Indexing { partial_len: partial, ..Indexing::default() };
-        let result = {
-            let sinc = self.sinc.as_mut().expect("фильтр уже построен");
-            let input = InterleavedSlice::new(&input_buf, channels, frames).expect("вход ресемплера");
-            let mut output =
-                InterleavedSlice::new_mut(&mut output_buf, channels, out_frames).expect("выход ресемплера");
-            sinc.process_into_buffer(&input, &mut output, Some(&indexing))
-        };
-        self.scratch = input_buf;
-        self.output = output_buf;
-        let (consumed, written) = match result {
-            Ok(counts) => counts,
-            Err(error) => {
-                crate::config::log(format!("ресемплер: {error}"));
-                self.finished = true;
-                return false;
+        let end = out.len() + count;
+        while out.len() < end {
+            if self.pending_at == self.pending.len() && !self.pump(read) {
+                break;
             }
-        };
-        let drop_samples = consumed * channels;
-        if drop_samples >= self.input.len() {
-            self.input.clear();
-        } else {
-            self.input.drain(..drop_samples);
-        }
-        self.enqueue(written);
-        if written == 0 && consumed == 0 {
-            self.finished = true;
-            return false;
-        }
-        true
-    }
-
-    fn enqueue(&mut self, written: usize) {
-        let channels = self.channels;
-        for frame in 0..written {
-            if self.skip > 0 {
-                self.skip -= 1;
-                continue;
-            }
-            if self.input_done && self.emitted >= self.expected_frames() {
-                self.finished = true;
-                return;
-            }
-            let base = frame * channels;
-            for channel in 0..channels {
-                self.pending.push(self.output[base + channel]);
-            }
-            self.emitted += 1;
+            let n = (self.pending.len() - self.pending_at).min(end - out.len());
+            out.extend_from_slice(&self.pending[self.pending_at..self.pending_at + n]);
+            self.pending_at += n;
         }
     }
 
-    fn pump(&mut self) -> bool {
+    fn pump(&mut self, read: ReadSamples<S>) -> bool {
         if self.finished {
             return false;
         }
-        let need = match self.sinc.as_ref() {
-            Some(sinc) => sinc.input_frames_next(),
-            None => {
+        if !self.input_done {
+            let count = INPUT_CHUNK * self.channels;
+            read(&mut self.source, &mut self.input, count);
+            self.input_done = self.input.len() < count;
+            let frames = self.input.len() / self.channels;
+            self.input.truncate(frames * self.channels);
+            self.frames_in += frames;
+        }
+        if self.input.is_empty() {
+            if self.frames_in == 0 || self.emitted >= self.expected_frames() || self.silence_pumps >= 32 {
                 self.finished = true;
                 return false;
             }
-        };
-        if need == 0 {
+            self.silence_pumps += 1;
+        }
+
+        // Вход имеет фиксированный размер. Короткий последний блок и хвост
+        // дополняются нулями в фильтре. Выход сразу доступен итератору без копий.
+        let sinc = self.sinc.as_mut().expect("фильтр уже построен");
+        if let Err(error) = sinc.process(&self.input, &mut self.pending) {
+            crate::config::log(format!("ресемплер: {error}"));
+            self.pending.clear();
             self.finished = true;
             return false;
         }
-        while self.input.len() < need * self.channels && !self.input_done {
-            if !self.read_frame() {
-                self.input_done = true;
-            }
+        self.input.clear();
+        let frames = self.pending.len() / self.channels;
+        let skipped = self.skip.min(frames);
+        self.skip -= skipped;
+        self.pending_at = skipped * self.channels;
+        let mut ready = frames - skipped;
+        if self.input_done {
+            ready = ready.min(self.expected_frames().saturating_sub(self.emitted));
+            self.pending.truncate(self.pending_at + ready * self.channels);
         }
-        let ready = self.input.len() / self.channels;
-        if ready >= need {
-            return self.convert(need, None);
-        }
-        if ready > 0 {
-            return self.convert(ready, Some(ready));
-        }
-        if self.frames_in == 0 || self.emitted >= self.expected_frames() {
-            self.finished = true;
-            return false;
-        }
-        self.silence_pumps += 1;
-        if self.silence_pumps > 32 {
-            self.finished = true;
-            return false;
-        }
-        self.convert(0, Some(0))
+        self.emitted += ready;
+        true
     }
 }
 
@@ -560,7 +539,7 @@ impl<S: Source<Item = f32>> Iterator for Resampler<S> {
                 }
                 return Some(sample);
             }
-            if !self.pump() {
+            if !self.pump(read_samples) {
                 return None;
             }
         }
@@ -618,7 +597,7 @@ mod tests {
         let (resume, gate) = mpsc::channel();
         let (events, rx) = mpsc::channel();
         let blocked = Blocked { gate: Some(gate), events, offset: 0, seekable: true };
-        let (mut output, clock) = Ahead::playback(blocked, 48_000);
+        let (mut output, clock) = Ahead::playback(blocked, 48_000, read_samples);
         let wait = || rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(wait(), "ожидание");
         let (done, check) = mpsc::channel();
@@ -653,7 +632,7 @@ mod tests {
     fn rebuffer_keeps_short_tail_and_drops_stale_chunks_after_seek() {
         for seek in [false, true] {
             let src = rodio::buffer::SamplesBuffer::new(rodio::ChannelCount::new(2).unwrap(), rodio::SampleRate::new(48_000).unwrap(), vec![0.0; CHUNK]);
-            let (mut output, clock) = Ahead::playback(src, 48_000);
+            let (mut output, clock) = Ahead::playback(src, 48_000, read_samples);
             // Управляем доставкой порций независимо от планировщика потоков.
             let (tx, rx) = sync_channel(8);
             output.rx = rx;
@@ -680,7 +659,7 @@ mod tests {
         let (resume, gate) = mpsc::channel();
         let (events, rx) = mpsc::channel();
         let blocked = Blocked { gate: Some(gate), events, offset: 0, seekable: false };
-        let (mut output, clock) = Ahead::playback(blocked, 48_000);
+        let (mut output, clock) = Ahead::playback(blocked, 48_000, read_samples);
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "ожидание");
         output.try_seek(Duration::from_secs(3)).unwrap();
         resume.send(()).unwrap();
@@ -776,6 +755,108 @@ mod tests {
             settled.iter().all(|sample| (sample - 0.5).abs() < 1e-2),
             "после перемотки в сигнал: {settled:?}"
         );
+    }
+
+    #[test]
+    fn decoded_chunks_match_scalar_playback_and_seek() {
+        use crate::audio::{decode::Decoded, eq::{Eq, EqParams, PRESETS}};
+        use std::io::Cursor;
+
+        for bytes in [
+            &include_bytes!("../../tests/fixtures/native.flac")[..],
+            &include_bytes!("../../tests/fixtures/flac24.m4a")[..],
+            &include_bytes!("../../tests/fixtures/silence.mp3")[..],
+        ] {
+            for enabled in [false, true] {
+                let params = Arc::new(EqParams::default());
+                params.set(enabled, 0.8, &PRESETS[14].1);
+                let source = || Eq::new(Decoded::open(Cursor::new(bytes)).unwrap(), params.clone());
+                for rate in [source().sample_rate().get(), 48_000, 32_000] {
+                    let mut scalar = Resampler::new(source(), rate);
+                    let mut blocks = Resampler::new(source(), rate);
+                    let mut chunk = Vec::new();
+                    // Перемотка при непустом выходном блоке не оставляет старых сэмплов.
+                    blocks.read_into(&mut chunk, 7, Eq::read_into);
+                    assert_eq!(chunk.len(), 7);
+                    blocks.seek(Duration::ZERO).unwrap();
+                    scalar.seek(Duration::ZERO).unwrap();
+                    let mut count = 0;
+                    for n in [1, 255, 513, CHUNK].into_iter().cycle() {
+                        chunk.clear();
+                        blocks.read_into(&mut chunk, n, Eq::read_into);
+                        assert!(chunk.len() <= n);
+                        for sample in &chunk {
+                            assert_eq!(Some(sample.to_bits()), scalar.next().map(f32::to_bits));
+                        }
+                        count += chunk.len();
+                        if chunk.len() < n { break; }
+                    }
+                    assert!(count > 0);
+                    assert_eq!(scalar.next(), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn android_stereo_matches_rubato_bit_for_bit_including_seek_and_tail() {
+        let rate = 48_000;
+        let ratio = f64::from(rate) / 44_100.0;
+        let reference = || {
+            Async::new_sinc(
+                ratio, 1.0, &SincInterpolationParameters::new(128, WindowFunction::BlackmanHarris2),
+                256, 2, FixedAsync::Input,
+            ).unwrap()
+        };
+        let mut seed = 1057_u32;
+        // Асимметричные каналы, неполные блоки, точные границы и накопление
+        // погрешности шага фазы на протяжении тысяч периодов.
+        for frames in [0, 1, 63, 128, 255, 256, 257, 512, 76_001, 441_071] {
+            let samples: Vec<_> = (0..frames * 2).map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed as i32) as f32 / i32::MAX as f32
+            }).collect();
+            let input = rodio::buffer::SamplesBuffer::new(
+                rodio::ChannelCount::new(2).unwrap(), rodio::SampleRate::new(44_100).unwrap(), samples,
+            );
+            let mut actual = Resampler::new(input.clone(), rate);
+            let mut expected = Resampler::new(input, rate);
+            assert!(matches!(actual.sinc, Some(Sinc::Stereo(_))));
+            let standard = reference();
+            assert_eq!(actual.delay, standard.output_delay());
+            expected.sinc = Some(Sinc::Standard(standard));
+            if frames > 44_100 {
+                for ms in [0, 151, 14, 0] {
+                    let pos = Duration::from_millis(ms);
+                    actual.seek(pos).unwrap();
+                    expected.seek(pos).unwrap();
+                    assert!(actual.by_ref().take(1701).map(f32::to_bits)
+                        .eq(expected.by_ref().take(1701).map(f32::to_bits)));
+                }
+                actual.seek(Duration::ZERO).unwrap();
+                expected.seek(Duration::ZERO).unwrap();
+            }
+            let mut n = 0;
+            for expected_sample in expected {
+                assert_eq!(actual.next().map(f32::to_bits), Some(expected_sample.to_bits()),
+                    "кадров {frames}, сэмпл {n}");
+                n += 1;
+            }
+            assert_eq!(actual.next(), None);
+            assert_eq!(n, (frames * 48_000_usize).div_ceil(44_100) * 2);
+        }
+    }
+
+    #[test]
+    fn android_stereo_does_not_change_other_formats() {
+        for (rate, out, channels) in [(44_100, 48_000, 1), (48_000, 44_100, 2), (96_000, 48_000, 2), (32_000, 48_000, 6)] {
+            let (sinc, _) = Sinc::new(rate, out, channels);
+            assert!(matches!(sinc, Sinc::Standard(_)));
+        }
+        let input = stereo_ramp();
+        let same = Resampler::new(input.clone(), 44_100);
+        assert!(same.sinc.is_none());
+        assert!(same.map(f32::to_bits).eq(input.map(f32::to_bits)));
     }
 
     #[test]

@@ -171,6 +171,20 @@ impl Decoded {
         self.decoder.codec_params().codec == CODEC_ID_MP3
     }
 
+    /// Копируем готовые PCM-данные прямо из пакета Symphonia. Возврат
+    /// неполной порции означает конец потока, как и у посэмплового итератора.
+    pub(super) fn read_into(&mut self, out: &mut Vec<f32>, mut count: usize) {
+        while count > 0 {
+            if self.at >= self.buffer.len() && !self.decode_next() {
+                break;
+            }
+            let n = count.min(self.buffer.len() - self.at);
+            out.extend_from_slice(&self.buffer[self.at..self.at + n]);
+            self.at += n;
+            count -= n;
+        }
+    }
+
     /// Следующий пакет своей дорожки в буфер. `false` — трек кончился или оборвался.
     fn decode_next(&mut self) -> bool {
         let mut errors = 0;
