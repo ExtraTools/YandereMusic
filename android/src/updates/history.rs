@@ -116,6 +116,16 @@ pub(super) fn missing(
     None
 }
 
+/// Старые перевыпуски могут иметь больший код, чем уже установленная
+/// версия с тем же названием. В списке пропусков их повторять не нужно.
+pub(super) fn intermediate(rows: Vec<Entry>) -> Vec<ReleaseNote> {
+    let mut known: HashSet<_> = HISTORY.split("\n## [").skip(1)
+        .filter_map(|s| Some(header(s.lines().next()?)?.0.to_owned()))
+        .collect();
+    rows.into_iter().filter(|row| known.insert(row.version.clone()))
+        .map(ReleaseNote::from).collect()
+}
+
 pub(crate) fn releases() -> Vec<ReleaseNote> {
     let mut seen = HashSet::new();
     HISTORY
@@ -165,9 +175,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn intermediate_skips_installed_and_older_reissues() {
+        let rows = ["1.9.2", env!("ANDROID_VERSION_NAME"), "123.45.67", "123.45.67", "1.9.1"].map(|v| Entry {
+            version: v.to_string(), notes: "Описание".to_string(),
+        });
+        let result = intermediate(Vec::from(rows));
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].version, "123.45.67");
+    }
+
     fn snapshot() -> String {
-        let marker = format!("\n## [1.9.2]({PREFIX}1.9.2-build19)");
-        format!("{marker}{}", HISTORY.split_once(&marker).unwrap().1)
+        // Фиксированный снимок для сценариев с пропуском сборок. Эти проверки
+        // не должны зависеть от номера последнего перевыпуска 1.9.2.
+        let (_, older) = HISTORY.split_once("\n## [1.9.1]").unwrap();
+        format!("\n## [1.9.2]({PREFIX}1.9.2-build19)\n- Обновление\n\n## [1.9.1]{older}")
     }
 
     #[test]

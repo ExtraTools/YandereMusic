@@ -40,7 +40,7 @@ impl Batch {
     }
 
     pub fn relative(&self) -> PathBuf {
-        Path::new("YandexMusic").join(&self.folder).join(PROFILES[self.quality])
+        Path::new(super::storage::ROOT).join(&self.folder).join(PROFILES[self.quality])
     }
 
     fn valid(&self) -> bool {

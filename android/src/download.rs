@@ -1,8 +1,14 @@
 //! Выбор качества и отображение очереди. Активная задача живёт независимо от окна.
 
+mod storage;
+use crate::pages::tracks_word;
+
+#[path = "../../shared/download/catalog.rs"]
 mod catalog;
 pub use catalog::local_key;
+#[path = "../../shared/download/journal.rs"]
 mod journal;
+#[path = "../../shared/download/queue.rs"]
 mod queue;
 pub(crate) use journal::Disk;
 use crate::settings::post_disk;

@@ -1,5 +1,6 @@
 import { Nav } from "navigation.slint";
-import { VersionGlyph, ReleaseNote, ReleaseRow, UpdateArt, UpdateChoice, UpdateIcon } from "update-art.slint";
+import { ReleaseNote, ReleaseRow, UpdateChoice, UpdateIcon } from "update-art.slint";
+import { VersionGlyph, UpdateArt } from "../../shared/ui/update.slint";
 // Экраны профиля, настроек и сведения о приложении.
 
 import { Icons, Now, Sheet, Toggle, QualityOption, AudioQualityList, WaveGlow, T, IconButton } from "common.slint";
@@ -1411,6 +1412,7 @@ component UpdatePage inherits Rectangle {
 
     // Шапка находится над списком, а жесты получает расположенный под ней Flickable.
     hero := UpdateArt {
+        dark: T.dark; amoled: T.amoled; top: T.top;
         x: 0; y: 0; width: root.width;
         expanded: root.expanded; shrink: root.shrink;
         height: T.top + root.expanded + (root.compact - root.expanded) * root.collapse;

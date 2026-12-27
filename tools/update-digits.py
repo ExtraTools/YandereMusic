@@ -48,4 +48,4 @@ for row, digit in enumerate('0123456789'):
             centered.paste(mask, (offset, 0))
             cell.putalpha(centered)
             sheet.paste(cell, (x, y))
-sheet.save(Path(__file__).resolve().parents[1] / 'android/ui/update-digits.png', optimize=True)
+sheet.save(Path(__file__).resolve().parents[1] / 'shared/ui/update-digits.png', optimize=True)

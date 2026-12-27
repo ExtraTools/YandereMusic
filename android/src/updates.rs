@@ -4,10 +4,11 @@
 
 pub(crate) mod history;
 mod history_feed;
+#[path = "../../shared/version.rs"]
 mod version;
 mod announcement;
 
-use crate::{sys, App, Prof};
+use crate::{sys, App, Prof, VersionGlyph};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
@@ -280,7 +281,7 @@ fn check(manual: bool) {
             let current = STATE.with_borrow(|s| s.check_id == check_id
                 && s.release.as_ref().is_some_and(|r| r.build == latest));
             if current {
-                let notes = rows.into_iter().map(crate::ReleaseNote::from).collect::<Vec<_>>();
+                let notes = history::intermediate(rows);
                 ui.global::<Prof>().set_intermediate(ModelRc::new(VecModel::from(notes)));
             }
         });

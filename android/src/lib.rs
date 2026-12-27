@@ -891,18 +891,6 @@ fn web_icon(sprite: &assets::Sprite, name: &str) -> Option<slint::Image> {
     slint::Image::load_from_svg_data(svg.as_bytes()).ok()
 }
 
-/// Иконки, для которых в спрайте веб-версии нет похожих.
-const OWN_ICONS: &[(&str, &str)] = &[
-    (
-        "ui_kit_ic_profile_24",
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20c1.4-3.3 4.2-5 7.5-5s6.1 1.7 7.5 5"/></svg>"##,
-    ),
-    (
-        "ic_logout_24",
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20H10"/><path d="M15 8l4 4-4 4M19 12H9"/></svg>"##,
-    ),
-];
-
 /// Иконки Android и ближайшие к ним символы спрайта веб-версии.
 const WEB_ICONS: &[(&str, &str)] = &[
     ("ic_lightning_16", "lightning_xxs"),

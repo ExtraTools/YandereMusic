@@ -86,7 +86,9 @@ Android и энергосбережение производителя могу�
 
 Обновляй стабильные версии с 1.2 полным APK или патчем с соседней версии. При переходе с 1.0, 1.1 или тестовой 1.2 сначала сохрани копию музыки. Подпись отличается, поэтому потребуется переустановка с потерей входа и настроек.
 
-[Патч для предыдущей сборки](https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.2-build19/Music-1.9.2-to-1.9.2-arm64.ympatch) подходит только для 1.9.2 с кодом 18. Для других сборок [скачай полный APK](https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.2-build19/Music-1.9.2-build19-arm64.apk). Если в версии 1.7 появляется «Неизвестная версия», установи APK вручную. Начиная с 1.7.1 клиент распознаёт номера из трёх частей.
+**Переход на 1.9.3.** Для всех выпусков 1.9.2 открой [полный APK](https://github.com/ExtraTools/YandereMusic/releases/download/v1.9.3-build21/Music-1.9.3-build21-arm64.apk) поверх установленного приложения. При обновлении с прежней подписью музыка и настройки сохраняются.
+
+Если в версии 1.7 появляется «Неизвестная версия», установи APK вручную. Начиная с 1.7.1 клиент распознаёт номера из трёх частей.
 
 У выпуска **1.8.1** в GitHub тег `v1.8-build11`. Клиент 1.7 принимает только два числа в версии тега и ищет файлы по ней. Поэтому патч `Music-1.8-to-1.8-arm64.ympatch` переводит с 1.8 на 1.8.1. В [архиве](https://github.com/ExtraTools/YandereMusic/tree/releases) эти же файлы подписаны полной версией. Теги `v1.8.1-build11` и `v1.8-build11` указывают на один коммит.
 
@@ -118,6 +120,8 @@ bash tools/apk.sh
 
 ```bash
 bash tools/test-likes.sh
+bash tools/test-versions.sh
+bash tools/test-announcements.sh
 bash tools/test-updates.sh
 cargo test --locked --workspace --profile fast
 cargo clippy --locked --workspace --all-targets --profile fast -- -D warnings

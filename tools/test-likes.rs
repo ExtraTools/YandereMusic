@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 #[path = "../crates/core/src/data/save/names.rs"]
 pub mod names;
-#[path = "../android/src/download/queue.rs"]
+#[path = "../shared/download/queue.rs"]
 mod queue;
-#[path = "../android/src/download/journal.rs"]
+#[path = "../shared/download/journal.rs"]
 mod journal;
 
 static OWNER: AtomicUsize = AtomicUsize::new(0);
@@ -34,7 +34,7 @@ fn flush() {
     disk(Box::new(move || tx.send(()).unwrap()));
     rx.recv_timeout(Duration::from_secs(30)).unwrap();
 }
-#[path = "../android/src/download/catalog.rs"]
+#[path = "../shared/download/catalog.rs"]
 mod catalog;
 
 use api::{Api, Track};
@@ -54,6 +54,9 @@ mod diagnostics {
 }
 fn toast(_: impl Into<String>) {}
 fn progress_changed(_: bool) {}
+#[path = "../android/src/download/storage.rs"]
+mod storage;
+use pages::tracks_word;
 mod pages {
     pub fn tracks_word(n: u64) -> String { n.to_string() }
 }
@@ -664,6 +667,7 @@ fn journal_restores_incomplete_and_failed_separately_and_preserves_quality() {
     assert_eq!(req.relative(2),Path::new("YandexMusic/Albums/991/MP3-192"));
     queue::enqueue(req,2);
     wait_for(|| HOLD.load(Ordering::Acquire));
+    assert_eq!(queue::current(), Some(("Albums/991".into(), "hold".into())));
     let mut snapshot = saved_state();
     let raw = std::str::from_utf8(&snapshot).unwrap();
     assert!(raw.contains("\n+1\n!2\n"));
@@ -876,4 +880,76 @@ fn wifi_policy_with_all_local_tracks_finishes_without_network() {
     assert_eq!(queue::progress().done,2);
     assert_eq!(queue::progress().errors,0);
     assert!(!queue::busy());
+}
+
+#[test]
+fn switching_music_folder_resets_the_visible_index() {
+    reset();
+    let dir = Path::new("Music/YandexMusic/Likes/MP3-320");
+    std::fs::create_dir_all(dir).unwrap();
+    let file = dir.join("Артист - Маяк.mp3");
+    std::fs::write(&file, b"song").unwrap();
+    let key = catalog::local_key(&track("Маяк"));
+    catalog::refresh();
+    assert!(catalog::contains(&key));
+    let mut previous = catalog::open(&track("Маяк"));
+    assert!(queue::change_root(|| {}));
+    assert!(previous.next().is_none(), "После смены папки старые пути недействительны");
+    assert!(!catalog::contains(&key));
+    assert!(file.is_file());
+    catalog::refresh();
+    assert!(catalog::contains(&key));
+}
+
+#[test]
+fn newly_saved_track_does_not_wait_for_first_media_scan() {
+    reset();
+    assert!(queue::change_root(|| {}));
+    let path = PathBuf::from("YandexMusic/Likes/Lossless/Артист - Свежая запись.flac");
+    let target = Path::new("Music").join(&path);
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, b"song").unwrap();
+    let t = track("Свежая запись");
+    catalog::saved(&t, path);
+    RELEASE.store(true, Ordering::Release);
+    SCAN_STARTED.store(false, Ordering::Release);
+    SCAN_PAUSED.store(true, Ordering::Release);
+    let mut files = catalog::open(&t);
+    assert_eq!(files.next().unwrap().1, "Локально · FLAC");
+    assert!(!SCAN_STARTED.load(Ordering::Acquire));
+    // Вторая копия нужна только при отказе декодера первой.
+    let other = target.with_extension("MP3");
+    std::fs::write(other, b"other").unwrap();
+    assert_eq!(files.next().unwrap().1, "Локально · MP3");
+    assert!(SCAN_STARTED.swap(false, Ordering::AcqRel));
+    assert!(files.next().is_none());
+}
+
+#[test]
+fn changing_folder_during_download_is_rejected() {
+    reset();
+    let item = Track { title: "Смена каталога".into(), ..track("hold") };
+    queue::enqueue(queue::Request::new(Arc::new(Api), "Likes".into(), Naming::Plain, vec![item], true), 0);
+    wait_for(|| HOLD.load(Ordering::Acquire));
+    assert!(!queue::change_root(|| panic!("Во время загрузки папка должна остаться прежней")));
+    queue::cancel();
+    RELEASE.store(true, Ordering::Release);
+    assert_eq!(finish(), ["hold"]);
+    assert!(queue::change_root(|| {}));
+}
+
+#[test]
+fn scan_started_in_previous_folder_cannot_publish_count_or_paths() {
+    reset();
+    assert!(queue::change_root(|| {}));
+    STORE.store(4, Ordering::Release);
+    SCAN_STARTED.store(false, Ordering::Release);
+    SCAN_PAUSED.store(true, Ordering::Release);
+    let scan = std::thread::spawn(catalog::refresh);
+    wait_for(|| SCAN_STARTED.load(Ordering::Acquire));
+    assert!(queue::change_root(|| {}));
+    RELEASE.store(true, Ordering::Release);
+    assert_eq!(scan.join().unwrap(), (0, false));
+    assert!(!catalog::contains(&catalog::local_key(&track("Только в медиатеке"))));
+    SCAN_STARTED.store(false, Ordering::Release);
 }

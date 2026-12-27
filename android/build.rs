@@ -1,6 +1,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=AndroidManifest.xml");
     println!("cargo:rerun-if-changed=ui");
+    println!("cargo:rerun-if-changed=../shared/ui");
     let manifest = std::fs::read_to_string("AndroidManifest.xml").expect("нет манифеста");
     let attr = |name| {
         let marker = format!("android:{name}=\"");

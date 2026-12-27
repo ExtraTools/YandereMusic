@@ -1,5 +1,5 @@
-//! Подсветка номера версии не влияет на проверку совместимости APK и патчей.
-use crate::VersionGlyph;
+//! Подсветка номера версии в интерфейсе Android и ПК. На выбор обновления не влияет.
+use super::VersionGlyph;
 use std::{fs, path::Path};
 
 fn parts(text: &str) -> Option<[u32; 3]> {

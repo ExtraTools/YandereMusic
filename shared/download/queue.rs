@@ -2,12 +2,13 @@
 //! состояния, чтобы выход из аккаунта всегда следовал за последней записью.
 use super::journal::{Batch, Book, Disk, Live};
 use std::net::IpAddr;
-use super::{progress_changed, sys, toast};
+use super::{progress_changed, storage, sys, toast, tracks_word};
+pub(super) use storage::move_to;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use yamusic_core::api::{Api, Track, STOPPED};
+use yamusic_core::api::{Api, Track};
 use yamusic_core::config::log;
 use yamusic_core::diagnostics::event;
 use yamusic_core::data::save::{is_saved_in, save_track_at_quality, saved_already, saved_stems, track_file_stem, Naming};
@@ -40,6 +41,7 @@ pub enum Network {
     #[default]
     Offline,
     Online,
+    #[cfg_attr(not(any(windows, target_os = "android")), allow(dead_code))]
     Wifi(IpAddr),
 }
 
@@ -87,8 +89,7 @@ fn publish(mut state: std::sync::MutexGuard<'_, State>, job: u64, finished: bool
     let revision = state.revision;
     let progress = state.progress.clone().unwrap_or_default();
     drop(state);
-    sys::download_notice(job, revision, &progress);
-    progress_changed(finished);
+    storage::notice(job, revision, &progress, finished);
 }
 
 pub struct Request {
@@ -108,13 +109,33 @@ impl Request {
 
     /// Шторка подтверждения и очередь всегда показывают одну и ту же папку.
     pub(super) fn relative(&self, quality: usize) -> PathBuf {
-        Path::new("YandexMusic").join(&self.folder).join(PROFILES[quality])
+        Path::new(storage::ROOT).join(&self.folder).join(PROFILES[quality])
     }
 }
 
 pub fn busy() -> bool {
     let state = STATE.lock().unwrap();
     state.active.is_some() || state.restoring
+}
+
+/// Автозагрузка лайка может стартовать одновременно со сменой папки на ПК.
+/// Обновляем в памяти путь и индекс до выдачи следующего задания.
+#[cfg(not(target_os = "android"))]
+pub(super) fn change_root(set: impl FnOnce()) -> bool {
+    let state = STATE.lock().unwrap();
+    if state.active.is_some() || state.restoring { return false; }
+    super::catalog::change_root(set);
+    true
+}
+
+/// Короткий снимок без копирования всей партии. Путь сохраняется при паузе
+/// и после продолжения из журнала, независимо от открытой страницы.
+#[cfg(not(target_os = "android"))]
+pub fn current() -> Option<(PathBuf, String)> {
+    let state = STATE.lock().unwrap();
+    let live = state.book.live.as_ref()?;
+    let track = live.batch.tracks.get(live.done)?;
+    Some((live.batch.folder.clone(), track.id.clone()))
 }
 
 pub fn progress() -> Progress {
@@ -222,7 +243,7 @@ pub fn saved_batches() -> (String, String) {
             Some("Playlists") => "Плейлист",
             _ => "Треки",
         };
-        format!("{folder} · {} · {}", crate::pages::tracks_word(b.tracks.len() as u64), PROFILES[b.quality])
+        format!("{folder} · {} · {}", tracks_word(b.tracks.len() as u64), PROFILES[b.quality])
     }).unwrap_or_default();
     (label(state.book.pending.front()), label(state.book.failed.front()))
 }
@@ -300,7 +321,14 @@ pub fn pause(paused: bool) {
     command(None, if paused { Command::Pause } else { Command::Resume });
 }
 
-pub enum Command { Pause, Resume, Cancel, Timeout, Unavailable }
+pub enum Command {
+    Pause, Resume, Cancel,
+    // Сигналы от Android Foreground Service.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    Timeout,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    Unavailable,
+}
 
 /// Команды из шторки привязаны к конкретной партии. Повтор старого нажатия
 /// после смены аккаунта или после старта другой очереди не должен её затронуть.
@@ -438,7 +466,7 @@ fn launch(mut state: std::sync::MutexGuard<'_, State>, api: Arc<Api>, batch: Arc
     });
     publish(state, job, false);
     event("Загрузки", PROFILES[quality]);
-    toast(format!("Скачиваем {}", crate::pages::tracks_word(total as u64)));
+    toast(format!("Скачиваем {}", tracks_word(total as u64)));
     let worker = std::thread::Builder::new().name("music-download".into()).spawn(move || {
         if let Some(saved) = checkpoint { let _ = saved.recv(); }
         let result = if ready(job, false).is_none() {
@@ -551,7 +579,7 @@ impl Library {
         let collisions = req.collisions();
         let mut existing = HashSet::new();
         let mut subfolders: HashMap<String, HashSet<String>> = HashMap::new();
-        if let Some(paths) = relative.to_str().and_then(|path| sys::saved_audio(path).ok()) {
+        if let Some(paths) = relative.to_str().and_then(|path| storage::published(path)?.ok()) {
             for path in paths.lines() {
                 let Some((stem, ext)) = path.rsplit_once('.') else { continue };
                 if !matches!(ext.to_ascii_lowercase().as_str(), "mp3" | "flac" | "m4a" | "aac") { continue; }
@@ -603,6 +631,11 @@ impl Library {
             .and_then(|mut file| writeln!(file, "{id}\t{stem}"));
         if res.is_err() { log("Не удалось обновить индекс сохранённых треков"); }
     }
+}
+
+fn full_disk(error: &str) -> bool {
+    error.contains("os error 28") || (cfg!(windows) &&
+        (error.contains("os error 112)") || error.contains("os error 39)")))
 }
 
 fn run(api: &Api, req: &Batch, job: u64, stop: &AtomicBool) -> (usize, usize, String) {
@@ -657,7 +690,7 @@ fn run(api: &Api, req: &Batch, job: u64, stop: &AtomicBool) -> (usize, usize, St
                 };
                 let result = save_track_at_quality(
                     client, &tmp, t, req.naming(), quality == 0, [0, 0, 1, 2][quality],
-                    concat!("YandereMusic ", env!("ANDROID_VERSION_NAME")), stop,
+                    storage::VENDOR, stop,
                 ).and_then(|file| {
                     let result = move_to(&file, &music, dir, stop);
                     let _ = std::fs::remove_file(file);
@@ -679,10 +712,10 @@ fn run(api: &Api, req: &Batch, job: u64, stop: &AtomicBool) -> (usize, usize, St
                     failed += 1;
                     failed_in_row += 1;
                     event("Загрузки", "Не удалось сохранить трек");
-                    if e.contains("os error 28") || failed_in_row >= 5 {
+                    if full_disk(&e) || failed_in_row >= 5 {
                         report(job, index + 1, failed);
                     }
-                    if e.contains("os error 28") {
+                    if full_disk(&e) {
                         event("Загрузки", "Недостаточно места");
                         reason = "Не хватает места";
                         break;
@@ -720,47 +753,4 @@ fn run(api: &Api, req: &Batch, job: u64, stop: &AtomicBool) -> (usize, usize, St
         if failed > 0 { format!("{text} · ошибок {failed}") } else { text }
     };
     (saved + skipped + failed, failed, text)
-}
-
-fn check_stop(stop: &AtomicBool) -> Result<(), String> {
-    if stop.load(Ordering::Acquire) { Err(STOPPED.into()) } else { Ok(()) }
-}
-
-fn copy_checked(src: &Path, mut out: std::fs::File, stop: &AtomicBool) -> Result<(), String> {
-    use std::io::{Read, Write};
-    let mut input = std::fs::File::open(src).map_err(|e| e.to_string())?;
-    let size = input.metadata().map_err(|e| e.to_string())?.len();
-    let mut buf = vec![0; 64 * 1024];
-    let mut count = 0;
-    loop {
-        check_stop(stop)?;
-        let n = input.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 { break; }
-        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        count += n as u64;
-    }
-    if count == 0 || count != size { return Err("Неполная копия файла".into()); }
-    out.sync_all().map_err(|e| e.to_string())?;
-    drop(out);
-    check_stop(stop)
-}
-
-/// Основной путь — незавершённая запись MediaStore. На API 26–28 создаём файл
-/// исключительно через create_new, чтобы не заменить чужой файл между проверкой и записью.
-pub(super) fn move_to(file: &Path, music: &Path, dir: &Path, stop: &AtomicBool) -> Result<PathBuf, String> {
-    check_stop(stop)?;
-    let relative = dir.strip_prefix(music).map_err(|_| "Папка находится вне Music")?;
-    let name = file.file_name().and_then(|s| s.to_str()).ok_or("Пустое имя файла")?;
-    if sys::publish_audio(relative.to_str().ok_or("Недопустимый путь")?, name, |out| copy_checked(file, out, stop))? {
-        return Ok(relative.join(name));
-    }
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let dst = dir.join(name);
-    let out = std::fs::File::create_new(&dst).map_err(|e| e.to_string())?;
-    if let Err(e) = copy_checked(file, out, stop) {
-        let _ = std::fs::remove_file(dst);
-        return Err(e);
-    }
-    sys::scan_file(&dst);
-    Ok(relative.join(name))
 }

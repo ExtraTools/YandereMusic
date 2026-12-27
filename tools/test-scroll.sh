@@ -6,8 +6,9 @@ root=$PWD
 d=$(mktemp -d)
 trap 'rm -rf -- "$d"' EXIT
 mkdir "$d/src"
-ln -s "$root"/{crates,vendor} "$d/"
-ln -s "$root/android/ui" "$d/ui"
+ln -s "$root"/{crates,vendor,shared} "$d/"
+mkdir "$d/android"
+ln -s "$root/android/ui" "$d/android/ui"
 cp tools/test-scroll.rs "$d/src/main.rs"
 cp android/src/blob.rs "$d/src/blob.rs"
 # Собираем отдельную цель с теми же версиями, чтобы не подменить build.rs десктопа.
@@ -24,7 +25,7 @@ cat > "$d/build.rs" <<'RS'
 fn main() {
     let config = slint_build::CompilerConfiguration::new()
         .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
-    slint_build::compile_with_config("ui/app.slint", config).unwrap();
+    slint_build::compile_with_config("android/ui/app.slint", config).unwrap();
 }
 RS
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
