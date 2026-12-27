@@ -239,6 +239,13 @@ fn first_frame_start(now: Instant, interval: Duration) -> Instant {
     now.checked_sub(interval.min(Duration::from_secs_f64(1.0 / 60.0))).unwrap_or(now)
 }
 
+/// Громкость и колесо станций делят смещение на этот шаг. Windows позволяет
+/// отключить вертикальную прокрутку, оставив горизонтальную.
+fn notch_scale(horizontal: f32, vertical: f32) -> Option<f32> {
+    let step = if vertical > 0.0 { vertical } else { horizontal };
+    (step > 0.0).then_some(step)
+}
+
 struct Anim {
     curve: Curve,
     start: Instant,
@@ -272,18 +279,20 @@ pub(super) fn notch(lx: f32, ly: f32) -> bool {
     if lx.fract() != 0.0 || ly.fract() != 0.0 {
         return false;
     }
-    let mut vertical = None;
+    let mut delta = None;
     with_ctx(|c| {
         if !c.lite.get() {
-            let px = line_px(false);
-            c.ui().global::<App>().set_wheel_notch(px);
-            vertical = Some(px);
+            let horizontal = if lx != 0.0 { line_px(true) } else { 0.0 };
+            let vertical = line_px(false);
+            if let Some(scale) = notch_scale(horizontal, vertical) {
+                c.ui().global::<App>().set_wheel_notch(scale);
+            }
+            delta = Some((lx * horizontal, ly * vertical));
         }
     });
-    let Some(px) = vertical else { return false };
-    let dx = if lx != 0.0 { lx * line_px(true) } else { 0.0 };
-    if dx != 0.0 || ly * px != 0.0 {
-        scroll(keys::cursor(), dx, ly * px);
+    let Some((dx, dy)) = delta else { return false };
+    if dx != 0.0 || dy != 0.0 {
+        scroll(keys::cursor(), dx, dy);
     }
     true
 }
@@ -441,6 +450,13 @@ mod tests {
             assert_eq!(curve.value(t), first);
             assert_eq!(curve.value(curve.duration()), [0.0, -200.0]);
         }
+    }
+
+    #[test]
+    fn disabled_axis_never_sets_zero_divisor() {
+        assert_eq!(notch_scale(0.0, 0.0), None);
+        assert_eq!(notch_scale(32.0, 0.0), Some(32.0));
+        assert_eq!(notch_scale(32.0, 100.0), Some(100.0));
     }
 
     #[test]
