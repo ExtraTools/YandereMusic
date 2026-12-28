@@ -1,8 +1,10 @@
 // Плеер, текст и очередь. На широком экране обложка и управление стоят рядом.
 import { Now, SignalMark, Row, IconButton, SkipIcon, DeviceIcon, Cover, MiniPlayer, TrackRow, T, WaveAction } from "common.slint";
 
+// Общая сетка не зависит от полей значков из APK или веб-спрайта.
+// Состояние меняет только цвет, размеры и область нажатия остаются прежними.
 component ToolButton inherits Rectangle {
-    in property <image> icon;
+    in property <string> glyph;
     in property <string> label;
     in property <bool> active;
     in property <bool> dim;
@@ -13,16 +15,17 @@ component ToolButton inherits Rectangle {
     accessible-label: root.label + (root.active ? ". Включено" : "");
     accessible-action-default => { if !root.dim { root.clicked(); } }
     Rectangle {
-        width: tap.pressed ? 38px : 42px;
-        height: self.width;
+        width: 42px; height: 42px;
         border-radius: 15px;
-        animate width { duration: T.quick; easing: ease-out; }
-        background: root.active ? T.accent : tap.pressed ? #ffffff30 : #ffffff14;
-        Image {
-            source: root.icon;
-            width: 23px;
-            height: 23px;
-            colorize: root.dim ? #ffffff60 : root.active ? #151515 : #ffffffdf;
+        background: root.active ? (tap.pressed ? T.accent-down : T.accent)
+            : tap.pressed ? #ffffff30 : #ffffff14;
+        Path {
+            width: 24px; height: 24px;
+            viewbox-width: 24; viewbox-height: 24;
+            stroke: root.dim ? #ffffff60 : root.active ? #151515 : #ffffffdf;
+            stroke-width: 2px;
+            stroke-line-cap: round; stroke-line-join: round;
+            commands: root.glyph;
         }
     }
     tap := TouchArea {
@@ -455,31 +458,32 @@ export component Player inherits Rectangle {
                     height: 48px;
                     alignment: space-between;
                     ToolButton {
-                        icon: Now.repeat == 2 ? Now.icons.repeat-one : Now.icons.repeat;
+                        glyph: "M3 11V9Q3 6 6 6H20 M17 3L20 6L17 9 M21 13V15Q21 18 18 18H4 M7 15L4 18L7 21"
+                            + (Now.repeat == 2 ? " M10.5 10.7L12.5 9.5V14.5" : "");
                         label: Now.repeat == 2 ? "Повтор одного трека" : "Повтор";
                         active: Now.repeat != 0;
                         clicked => { Now.toggle-repeat(); }
                     }
                     ToolButton {
-                        icon: Now.icons.timer;
+                        glyph: "M9.5 2.5H14.5 M12 2.5V6 M18 8L20 6 M12 6A7.75 7.75 0 1 1 12 21.5A7.75 7.75 0 1 1 12 6 M12 10V14";
                         label: Now.timer-on ? "Таймер сна. " + Now.timer-left : "Таймер сна";
                         active: Now.timer-on;
                         clicked => { root.open-timer(); }
                     }
                     ToolButton {
-                        icon: Now.icons.lyrics;
+                        glyph: "M3 5H13 M8 5V15 M14 10H21 M14 15H21 M4 20H21";
                         label: "Текст песни";
                         dim: !Now.has-lyrics;
                         active: Now.has-lyrics && Now.lyrics-mode;
                         clicked => { Now.lyrics-mode = !Now.lyrics-mode; }
                     }
                     ToolButton {
-                        icon: Now.icons.sound;
+                        glyph: "M3 5.5H21 M5.5 12H18.5 M9 18.5H15";
                         label: "Качество звука";
                         clicked => { root.open-quality(); }
                     }
                     ToolButton {
-                        icon: Now.shuffle ? Now.icons.shuffle-on : Now.icons.shuffle;
+                        glyph: "M3 6H5C10 6 14 18 19 18H21 M18 15L21 18L18 21 M3 18H5Q7.3 18 9.5 15 M14.5 9Q16.7 6 19 6H21 M18 3L21 6L18 9";
                         label: "Перемешать";
                         active: Now.shuffle;
                         clicked => { Now.toggle-shuffle(); }

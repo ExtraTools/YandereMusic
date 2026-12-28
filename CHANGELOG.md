@@ -2,6 +2,11 @@
 
 [**Скачать последнюю версию**](https://github.com/ExtraTools/YandereMusic/releases/latest)  ·  [Архив файлов](https://github.com/ExtraTools/YandereMusic/tree/releases)
 
+## [2.2.1](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.2.1-build29)
+
+<!-- rs:android -->
+- Android: Выровняли значки повтора, таймера, текста, качества звука и перемешивания. Кнопки сохраняют размер при нажатии и переключении режима.
+
 ## [2.2](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.2-build28)
 
 <!-- rs:all -->

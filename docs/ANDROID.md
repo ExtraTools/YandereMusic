@@ -88,7 +88,7 @@ Android и энергосбережение производителя могу�
 
 Обновляй стабильные версии с 1.2 полным APK или патчем с соседней версии. При переходе с 1.0, 1.1 или тестовой 1.2 сначала сохрани копию музыки. Подпись отличается, поэтому потребуется переустановка с потерей входа и настроек.
 
-**Переход на 2.2.** Установи [полный APK](https://github.com/ExtraTools/YandereMusic/releases/download/v2.2-build28/Music-2.2-build28-arm64.apk) поверх стабильной версии с той же подписью. В приложении 2.1 можно выбрать [патч](https://github.com/ExtraTools/YandereMusic/releases/download/v2.2-build28/Music-2.1-to-2.2-arm64.ympatch). Для него нужен исходный APK 2.1. Сам патч Android не устанавливает.
+**Переход на 2.2.1.** Установи [полный APK](https://github.com/ExtraTools/YandereMusic/releases/download/v2.2.1-build29/Music-2.2.1-build29-arm64.apk) поверх стабильной версии с той же подписью. В приложении 2.2 можно выбрать [патч](https://github.com/ExtraTools/YandereMusic/releases/download/v2.2.1-build29/Music-2.2-to-2.2.1-arm64.ympatch). Для него нужен исходный APK 2.2. Сам патч Android не устанавливает.
 
 Если в версии 1.7 появляется «Неизвестная версия», установи APK вручную. Начиная с 1.7.1 клиент распознаёт номера из трёх частей.
 

@@ -700,6 +700,25 @@ fn check_controls(ui: &App, w: u32, h: u32) {
         let sleep = sleep.clone();
         move |minutes, end| sleep.set((minutes, end))
     });
+    now.on_stop_timer({
+        let signal = signal.clone();
+        move || signal.set("остановка таймера")
+    });
+    now.on_toggle_repeat({
+        let signal = signal.clone();
+        move || signal.set("повтор")
+    });
+    now.on_toggle_shuffle({
+        let signal = signal.clone();
+        move || signal.set("перемешать")
+    });
+    now.on_set_quality({
+        let signal = signal.clone();
+        move |i| {
+            assert_eq!(i, 3, "экономичное качество");
+            signal.set("качество");
+        }
+    });
     now.on_play_pause({
         let signal = signal.clone();
         move || signal.set("пуск")
@@ -739,7 +758,11 @@ fn check_controls(ui: &App, w: u32, h: u32) {
         let margin = (x * 0.055).clamp(16., 24.);
         let top = 24. + ((y - 600.) * 0.32).clamp(60., 104.);
         let base = top + (x - 2. * margin).min(y - top - 304.);
-        let open_timer = || tap(x / 4. + 20., base + 262.);
+        // Центры крайних зон находятся в 40 dp от края. Границы касания
+        // должны оставаться на месте даже при смене значка или подписи.
+        let center = |i: usize| 40. + (x - 80.) * i as f32 / 4.;
+        let tool = |i, dx| tap(center(i) + dx, base + 262.);
+        let open_timer = || tool(1, 0.);
         match tick {
             0 => {
                 assert!(!ui.global::<T>().get_motion() && !ui.get_wave_moving());
@@ -763,8 +786,46 @@ fn check_controls(ui: &App, w: u32, h: u32) {
                 assert_eq!(ui.get_progress_bar_width(), 0., "точная позиция в плеере");
                 assert!(ui.get_details_visible() && !ui.get_lyrics_visible());
                 assert!(!ui.get_portrait_visible(), "фото за плеером не нужно");
+                tool(2, 0.);
+                assert!(!now.get_lyrics_mode(), "нет текста — кнопка недоступна");
                 now.set_has_lyrics(true);
-                tap(x / 2., base + 262.);
+                for mode in [0, 1, 2] {
+                    now.set_repeat(mode);
+                    now.set_shuffle(mode == 1);
+                    now.set_timer_on(mode == 1);
+                    let img = win.take_snapshot().unwrap();
+                    // Сравниваем видимые контуры. У старых иконок рамки были
+                    // одинаковыми, но пустые поля внутри отличались вдвое.
+                    for i in 0..5 {
+                        let cx = center(i).round() as i32;
+                        let cy = (base + 262.).round() as i32;
+                        let active = (i == 0 && mode != 0) || (matches!(i, 1 | 4) && mode == 1);
+                        let (mut left, mut right, mut top, mut bottom) = (13, -13, 13, -13);
+                        for dy in -12..12 {
+                            for dx in -12..12 {
+                                let p = img.as_slice()[((cy + dy) * w as i32 + cx + dx) as usize];
+                                if (p.r.min(p.g) < 128) == active {
+                                    left = left.min(dx);
+                                    right = right.max(dx);
+                                    top = top.min(dy);
+                                    bottom = bottom.max(dy);
+                                }
+                            }
+                        }
+                        let size = (right - left).max(bottom - top) + 1;
+                        assert!((18..=21).contains(&size), "значок {i}, режим {mode}, размер {size}");
+                        assert!((left + right + 1).abs() <= 3 && (top + bottom + 1).abs() <= 3,
+                            "значок {i} сместился в режиме {mode}");
+                    }
+                    for dx in [-21., 21.] {
+                        tool(0, dx);
+                        assert_eq!(signal.replace(""), "повтор", "режим {mode}, сдвиг {dx}");
+                        tool(4, dx);
+                        assert_eq!(signal.replace(""), "перемешать", "режим {mode}, сдвиг {dx}");
+                    }
+                }
+                now.set_repeat(0);
+                tool(2, 0.);
                 assert!(ui.get_lyrics_visible(), "текст доступен на паузе");
                 ui.set_foreground(false);
                 assert!(!ui.get_details_visible() && !ui.get_lyrics_visible());
@@ -884,6 +945,12 @@ fn check_controls(ui: &App, w: u32, h: u32) {
             }
             15 => {
                 assert!(!ui.get_light_status() && !ui.get_light_navigation());
+                tool(3, 0.);
+                let _ = win.take_snapshot().unwrap();
+                tap(x / 2., y - 54.);
+                assert_eq!(signal.replace(""), "качество", "четвёртая кнопка открывает качество звука");
+                tap(24., 36.);
+                let _ = win.take_snapshot().unwrap();
                 open_timer();
             }
             16 => {
@@ -904,6 +971,14 @@ fn check_controls(ui: &App, w: u32, h: u32) {
             19 => {
                 tap(x / 2., y - 44.);
                 assert!(sleep.get().1, "таймер до конца трека");
+                now.set_timer_on(true);
+                now.set_timer_left("1:02:03".into());
+                let _ = win.take_snapshot().unwrap();
+                open_timer();
+                let _ = win.take_snapshot().unwrap();
+                tap(x / 2., y - 44.);
+                assert_eq!(signal.replace(""), "остановка таймера", "повторное открытие активного таймера");
+                now.set_timer_on(false);
                 now.set_playlists(ModelRc::from(playlists.clone()));
                 pages.set_pick_open(true);
             }
