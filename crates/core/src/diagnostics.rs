@@ -1,29 +1,41 @@
-//! Локальный журнал Android и ПК. В очереди только метки из кода, числа и время.
-//! Поток интерфейса не форматирует строки и не ждёт ни диска, ни свободного места в очереди.
+//! Локальная диагностика Android и ПК. В очередь попадают только фиксированные
+//! метки, числа и время. Ни диск, ни заполненная очередь не задерживают плеер.
+mod storage;
+#[cfg(test)]
+mod tests;
 
 use chrono::{DateTime, Utc};
 use std::fmt::Write as _;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write as _};
+use std::io::{self, Write};
 use std::panic::Location;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
+use storage::{Snapshot, PART_SIZE};
 
-const CURRENT: &str = "events.log";
-const PREVIOUS: &str = "events.previous.log";
-const LIMIT: u64 = 128 * 1024;
-const LINES: usize = 100;
-const QUEUE: usize = 128;
+const QUEUE: usize = 2048;
+const BATCH: usize = 16 * 1024;
+const MAX_ROW: usize = 640;
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 static WRITER: OnceLock<Option<SyncSender<Command>>> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
+static MISSED: AtomicU64 = AtomicU64::new(0);
+
+type Field = (&'static str, u64);
+const EMPTY: [Field; 4] = [("", 0); 4];
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum Level {
+    Info,
+    Warning,
+    Error,
+}
 
 enum Record {
-    Event(&'static str, &'static str),
-    Fault(&'static Location<'static>),
+    Event(Level, &'static str, &'static str, [Field; 4]),
+    Fault(&'static Location<'static>, &'static str),
     Http(&'static str, Result<u16, &'static str>, Duration),
 }
 
@@ -31,22 +43,39 @@ enum Command {
     Add(SystemTime, Record),
     Flush,
     Finish(SyncSender<()>),
-    Read(View, SyncSender<io::Result<String>>),
+    Read(bool, SyncSender<io::Result<Snapshot>>),
 }
 
-enum View {
-    Recent,
-    Export,
-    Clear,
-}
-
-/// Вызвать после загрузки настроек на рабочем потоке, даже при отключённой записи.
+/// Вызывается после загрузки настроек, в том числе при отключённой записи.
 pub fn init(enabled: bool) {
-    // Старый журнал мог содержать адреса, имена файлов и ответы сервера. Не импортируем его.
     DIR.get_or_init(crate::config::dir);
     #[cfg(target_os = "android")]
-    let _ = fs::remove_file(crate::config::dir().join("log.txt"));
+    let _ = std::fs::remove_file(crate::config::dir().join("log.txt"));
     set_enabled(enabled);
+}
+
+/// Статические сведения для сопоставления запусков. Не пишем модель
+/// устройства, владельца, состояние авторизации или идентификаторы.
+pub fn session(cfg: &crate::config::Config, elapsed: Duration) {
+    detail(std::env::consts::OS, std::env::consts::ARCH, &[
+        ("Запуск мс", elapsed.as_millis() as u64),
+        ("Профиль качества", cfg.quality as u64),
+        ("Анимация", cfg.wave_motion as u64),
+        ("Экономия", if cfg!(target_os = "android") { cfg.power_saving } else { cfg.mode == "lite" } as u64),
+    ]);
+    detail("Хранилище", "Настройки", &[
+        ("Аудиокэш МБ", if cfg.cache_audio { cfg.audio_cache_mb as u64 } else { 0 }),
+        ("Обложки МБ", cfg.cover_cache_mb as u64),
+    ]);
+}
+
+/// В панике не форматируем payload, который может содержать секреты.
+pub fn panic_report(info: &std::panic::PanicHookInfo<'_>) {
+    if std::thread::current().name() == Some("diagnostics") { return; }
+    let line = info.location().map_or(0, |site| site.line());
+    let column = info.location().map_or(0, |site| site.column());
+    error("Приложение", "Паника Rust", &[("Строка", line.into()), ("Столбец", column.into())]);
+    finish();
 }
 
 pub fn set_enabled(enabled: bool) {
@@ -57,8 +86,7 @@ pub fn set_enabled(enabled: bool) {
 }
 
 fn writer() -> io::Result<&'static SyncSender<Command>> {
-    // После перезапуска процесса Android может вернуть результат выбора файла
-    // до загрузки настроек. Не создаём в этот момент журнал во временной папке.
+    // Android может вернуть результат выбора файла до загрузки настроек.
     let dir = DIR.get().ok_or_else(|| io::Error::other("Журнал ещё не инициализирован"))?;
     WRITER.get_or_init(|| {
         let (tx, rx) = mpsc::sync_channel(QUEUE);
@@ -69,35 +97,93 @@ fn writer() -> io::Result<&'static SyncSender<Command>> {
 }
 
 fn record(entry: Record) {
-    if ENABLED.load(Ordering::Acquire) {
-        if let Some(Some(tx)) = WRITER.get() {
-            // При перегрузке пропускаем событие, чтобы не задерживать звук и интерфейс.
-            let _ = tx.try_send(Command::Add(SystemTime::now(), entry));
+    if !ENABLED.load(Ordering::Acquire) { return; }
+    if let Some(Some(tx)) = WRITER.get() {
+        if tx.try_send(Command::Add(SystemTime::now(), entry)).is_err() {
+            MISSED.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
 
-/// Только фиксированные метки. Пользовательские строки, URL и ошибки сюда не передаём.
-pub fn event(area: &'static str, text: &'static str) {
-    record(Record::Event(area, text));
+fn message(level: Level, area: &'static str, text: &'static str, values: &[Field]) {
+    let mut fields = EMPTY;
+    for (field, value) in fields.iter_mut().zip(values) {
+        *field = *value;
+    }
+    record(Record::Event(level, area, text, fields));
 }
 
-pub(crate) fn fault(location: &'static Location<'static>) {
-    record(Record::Fault(location));
+/// Никаких пользовательских строк, идентификаторов, URL или фрагментов ответа.
+pub fn event(area: &'static str, text: &'static str) {
+    record(Record::Event(Level::Info, area, text, EMPTY));
+}
+
+/// До четырёх числовых показателей, например длительность запроса и размер списка.
+pub fn detail(area: &'static str, text: &'static str, values: &[Field]) {
+    message(Level::Info, area, text, values);
+}
+
+pub fn warn(area: &'static str, text: &'static str, values: &[Field]) {
+    message(Level::Warning, area, text, values);
+}
+
+pub fn error(area: &'static str, text: &'static str, values: &[Field]) {
+    message(Level::Error, area, text, values);
+}
+
+pub(crate) fn fault(site: &'static Location<'static>, message: &str) {
+    if !ENABLED.load(Ordering::Relaxed) { return; }
+    // Часть старых сообщений — успешные операции со значком и внешними
+    // клиентами. Их исходные строки могут содержать приватные поля.
+    let known = if message.starts_with("discord TX ") { Some(("Discord", "Отправка")) }
+        else if message.starts_with("discord RX ") { Some(("Discord", "Ответ")) }
+        else if message.starts_with("discord OK ") { Some(("Discord", "Подключено")) }
+        else if matches!(message, "трей снова доступен" | "значок в трее добавлен") {
+            Some(("Окно", "Значок в трее"))
+        } else { None };
+    if let Some((area, text)) = known { event(area, text); }
+    else { record(Record::Fault(site, reason(message))); }
+}
+
+/// Совместимость со старыми местами вызова. Исходная ошибка может содержать
+/// секреты. Из неё выбираем только категорию, строка никогда не копируется.
+pub fn reason(message: &str) -> &'static str {
+    if message.contains("timed out") || message.contains("ответил вовремя") || message.contains("таймаут") {
+        "Превышено время ожидания"
+    } else if message.contains("No space left") || message.contains("недостаточно места") || message.contains("os error 28") {
+        "Недостаточно места"
+    } else if message.contains("Permission denied") || message.contains("Access is denied") || message.contains("нет доступа") {
+        "Доступ запрещён"
+    } else if message.contains("No such file") || message.contains("not found") || message.contains("не найден") {
+        "Ресурс не найден"
+    } else if message.contains("HTTP 401") || message.contains("авторизац") || message.contains("войти") {
+        "Нужна авторизация"
+    } else if message.contains("HTTP 403") {
+        "Сервер отклонил доступ"
+    } else if message.contains("HTTP 429") {
+        "Лимит запросов"
+    } else if message.contains("TLS") || message.contains("certificate") {
+        "Защищённое соединение"
+    } else if message.contains("соединен") || message.contains("сеть") || message.contains("connect") || message.contains("network") {
+        "Ошибка соединения"
+    } else if message.contains("JSON") || message.contains("ответ сервера") {
+        "Не удалось разобрать ответ"
+    } else if message.contains("декод") || message.contains("decode") {
+        "Ошибка декодирования"
+    } else {
+        "Сбой операции"
+    }
 }
 
 pub(crate) fn http(class: &'static str, status: Result<u16, &'static str>, elapsed: Duration) {
     record(Record::Http(class, status, elapsed));
 }
 
-/// При сворачивании не ждём подтверждения от накопителя.
 pub fn flush() {
-    if let Some(Some(tx)) = WRITER.get() {
-        let _ = tx.try_send(Command::Flush);
-    }
+    if let Some(Some(tx)) = WRITER.get() { let _ = tx.try_send(Command::Flush); }
 }
 
-/// При закрытии процесса на ПК ждём только подтверждение записи, не читаем журнал.
+/// Ограниченное ожидание только при завершении работы или после паники.
 pub fn finish() {
     let Some(Some(tx)) = WRITER.get() else { return };
     let (done, ready) = mpsc::sync_channel(1);
@@ -106,51 +192,109 @@ pub fn finish() {
     }
 }
 
-/// Запрос через ту же очередь учитывает записи в буфере. Вызывать вне потока интерфейса.
-pub fn read(clear: bool) -> io::Result<String> {
-    query(if clear { View::Clear } else { View::Recent })
-}
-
-/// Снимок обеих частей по порядку записи, только после выбора файла пользователем.
-/// Вызов блокирующий. Писатель освобождается до передачи данных в Android.
-pub fn export() -> io::Result<String> {
-    query(View::Export)
-}
-
-fn query(view: View) -> io::Result<String> {
+fn snapshot(clear: bool) -> io::Result<Snapshot> {
     let (reply, result) = mpsc::sync_channel(1);
-    writer()?.send(Command::Read(view, reply)).map_err(io::Error::other)?;
+    writer()?.send(Command::Read(clear, reply)).map_err(|_| io::Error::other("Журнал закрыт"))?;
     result.recv().map_err(io::Error::other)?
 }
 
+pub struct Preview {
+    pub text: String,
+    pub size: String,
+    pub megabytes: f32,
+}
+
+/// Все операции чтения выполняются рабочим потоком, не писателем и не UI.
+pub fn read(clear: bool, errors_only: bool) -> io::Result<Preview> {
+    let mut snap = snapshot(clear)?;
+    let bytes = snap.bytes();
+    let size = if bytes < 1_000_000 {
+        format!("{} КБ", bytes.div_ceil(1000))
+    } else {
+        format!("{:.1} МБ", bytes as f64 / 1e6).replace('.', ",")
+    };
+    Ok(Preview { text: snap.recent(errors_only)?, size, megabytes: bytes as f32 / 1e6 })
+}
+
+/// Без промежуточного файла или большой строки в Rust и Java.
+pub fn export_to(output: impl Write) -> io::Result<u64> {
+    snapshot(false)?.export(output)
+}
+
+/// Сохранять на ПК только в папку, выбранную пользователем. Никогда не
+/// перезаписываем существующие файлы даже при двух одновременных экспортах.
+pub fn export_folder(dir: &Path) -> io::Result<PathBuf> {
+    let mut snap = snapshot(false)?;
+    let path = dir.join(format!("RS-log-{}.txt", Utc::now().format("%Y%m%d-%H%M%S-%3f")));
+    let out = storage::private_options().create_new(true).open(&path)?;
+    if let Err(e) = snap.export(out) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(path)
+}
+
 fn line(buffer: &mut String, at: SystemTime, record: Record) {
+    let start = buffer.len();
     let timestamp = DateTime::<Utc>::from(at);
-    let time = timestamp.format("%d.%m %H:%M:%SZ");
+    let time = timestamp.format("%Y-%m-%d %H:%M:%S%.3fZ");
+    let level = match &record {
+        Record::Event(level, ..) => *level,
+        Record::Http(_, Ok(200..=399), _) => Level::Info,
+        _ => Level::Error,
+    };
+    let label = match level {
+        Level::Info => "ИНФО",
+        Level::Warning => "ВНИМАНИЕ",
+        Level::Error => "ОШИБКА",
+    };
+    let _ = write!(buffer, "{time}  {label}  ");
     match record {
-        Record::Event(area, text) => {
-            if area.len() + text.len() <= 256 && !area.contains(char::is_control) && !text.contains(char::is_control) {
-                let _ = writeln!(buffer, "{time}  {area} · {text}");
+        Record::Event(_, area, text, fields) => {
+            let _ = write!(buffer, "{area} · {text}");
+            for (name, value) in fields {
+                if name.is_empty() { break; }
+                let _ = write!(buffer, " · {name}: {value}");
             }
+            buffer.push('\n');
         }
-        Record::Fault(site) => {
+        Record::Fault(site, category) => {
             let file = site.file().rsplit(['/', '\\']).next().unwrap_or_default();
-            let kind = if cfg!(target_os = "android") { "Ошибка" } else { "Событие" };
-            let _ = writeln!(buffer, "{time}  {kind} · {file}:{}", site.line());
+            let _ = writeln!(buffer, "{category} · {file}:{}", site.line());
         }
         Record::Http(class, result, elapsed) => {
             let ms = elapsed.as_millis();
             let _ = match result {
-                Ok(code) => writeln!(buffer, "{time}  {class} · HTTP {code} · {ms} мс"),
-                Err(kind) => writeln!(buffer, "{time}  {class} · {kind} · {ms} мс"),
+                Ok(code) => writeln!(buffer, "{class} · HTTP {code} · {ms} мс"),
+                Err(kind) => writeln!(buffer, "{class} · {kind} · {ms} мс"),
             };
         }
     }
+    if storage::recorded(&buffer[start..], false).is_none() {
+        buffer.truncate(start);
+    }
+}
+
+/// Сигнализируем о переполнении и сбоях накопителя в следующей успешной
+/// пачке. Нет циклов повторной записи и роста буфера при нехватке места.
+fn commit(dir: &Path, buffer: &mut String, lost: &mut u64) {
+    let overflow = MISSED.swap(0, Ordering::Relaxed);
+    if overflow > 0 || *lost > 0 {
+        line(buffer, SystemTime::now(), Record::Event(Level::Warning, "Журнал", "Пропуски",
+            [("Очередь", overflow), ("Запись на диск", *lost), ("", 0), ("", 0)]));
+    }
+    if buffer.is_empty() { return; }
+    if storage::append(dir, buffer.as_bytes(), PART_SIZE).is_err() {
+        *lost = lost.saturating_add(overflow).saturating_add(buffer.lines().count() as u64);
+    } else {
+        *lost = 0;
+    }
+    buffer.clear();
 }
 
 fn run(dir: &Path, rx: Receiver<Command>) {
     let mut buffer = String::new();
-    let mut failure = None;
-    // Без событий спим бессрочно. Единственный таймер ограничивает задержку записи пачки.
+    let mut lost = 0;
     while let Ok(mut command) = rx.recv() {
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
@@ -158,187 +302,28 @@ fn run(dir: &Path, rx: Receiver<Command>) {
                 Command::Add(at, entry) => line(&mut buffer, at, entry),
                 Command::Flush => break,
                 Command::Finish(done) => {
-                    if let Err(e) = append(dir, &buffer) { failure = Some(e); }
-                    buffer.clear();
+                    commit(dir, &mut buffer, &mut lost);
                     let _ = done.send(());
                     break;
                 }
-                Command::Read(view, reply) => {
-                    let result = if matches!(view, View::Clear) {
-                        failure = None;
-                        erase(dir).map(|()| String::new())
+                Command::Read(clear, reply) => {
+                    let result = if clear {
+                        buffer.clear();
+                        lost = 0;
+                        MISSED.store(0, Ordering::Relaxed);
+                        storage::erase(dir).map(|()| Snapshot::default())
                     } else {
-                        append(dir, &buffer)
-                            .and_then(|()| failure.take().map_or(Ok(()), Err))
-                            .and_then(|()| snapshot(dir, view))
+                        commit(dir, &mut buffer, &mut lost);
+                        Snapshot::open(dir)
                     };
-                    buffer.clear();
                     let _ = reply.send(result);
                     break;
                 }
             }
-            if buffer.len() >= 8192 || Instant::now() >= deadline {
-                break;
-            }
+            if buffer.len() >= BATCH || Instant::now() >= deadline { break; }
             let Ok(next) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else { break };
             command = next;
         }
-        if let Err(e) = append(dir, &buffer) {
-            failure = Some(e);
-        }
-        buffer.clear();
-    }
-}
-
-fn append(dir: &Path, data: &str) -> io::Result<()> {
-    if data.is_empty() {
-        return Ok(());
-    }
-    fs::create_dir_all(dir)?;
-    let path = dir.join(CURRENT);
-    if fs::metadata(&path).is_ok_and(|m| m.len() + data.len() as u64 > LIMIT) {
-        fs::rename(&path, dir.join(PREVIOUS))?;
-    }
-    let mut options = OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.create(true).append(true).open(path)?.write_all(data.as_bytes())
-}
-
-// Не выдаём произвольный файл вместо журнала и отбрасываем оборванную последнюю
-// строку. Источник данных — только Record, старый log.txt в выборку не попадает.
-fn recorded(row: &str) -> Option<&str> {
-    let text = row.strip_suffix('\n')?;
-    let (time, body) = text.split_once("Z  ")?;
-    (time.len() == 14 && text.len() <= 384 && body.contains(" · ")
-        && !text.contains(['/', '\\', '@', '=', '?']) && !text.contains(char::is_control))
-        .then_some(text)
-}
-
-fn snapshot(dir: &Path, view: View) -> io::Result<String> {
-    let export = matches!(view, View::Export);
-    let mut result = String::new();
-    let mut left = LINES;
-    for name in if export { [PREVIOUS, CURRENT] } else { [CURRENT, PREVIOUS] } {
-        let mut data = String::new();
-        match File::open(dir.join(name)) {
-            Ok(f) => f.take(LIMIT).read_to_string(&mut data)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        let rows = data.split_inclusive('\n').filter_map(recorded);
-        if export {
-            // Сохраняем исходные переводы строк. В сумме не более двух частей по LIMIT байт.
-            for row in rows {
-                result.push_str(row);
-                result.push('\n');
-            }
-        } else {
-            for row in rows.rev() {
-                if !result.is_empty() {
-                    result.push('\n');
-                }
-                result.push_str(row);
-                left -= 1;
-                if left == 0 {
-                    return Ok(result);
-                }
-            }
-        }
-    }
-    Ok(result)
-}
-
-fn erase(dir: &Path) -> io::Result<()> {
-    for name in [CURRENT, PREVIOUS, "log.txt"] {
-        if let Err(e) = fs::remove_file(dir.join(name)) {
-            if e.kind() != io::ErrorKind::NotFound {
-                return Err(e);
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::Config;
-
-    #[test]
-    fn diagnostics_defaults_and_opt_out() {
-        let old: Config = serde_json::from_str("{}").unwrap();
-        assert!(old.diagnostics);
-        let disabled: Config = serde_json::from_str(r#"{"diagnostics": false}"#).unwrap();
-        assert!(!disabled.diagnostics);
-        assert_eq!(serde_json::to_value(disabled).unwrap()["diagnostics"], false);
-    }
-
-    #[test]
-    fn diagnostics_no_paths_or_injected_lines() {
-        let mut text = String::new();
-        line(&mut text, SystemTime::UNIX_EPOCH, Record::Fault(Location::caller()));
-        line(&mut text, SystemTime::UNIX_EPOCH, Record::Http("API", Ok(503), Duration::from_millis(37)));
-        line(&mut text, SystemTime::UNIX_EPOCH, Record::Event("Сеть", "перенос\nновая строка"));
-        assert!(!text.contains(['/', '\\']));
-        assert!(text.contains(" · diagnostics.rs:"));
-        assert!(text.contains("API · HTTP 503 · 37 мс"));
-        assert_eq!(text.lines().count(), 2);
-        assert!(recorded("01.01 00:00:00Z  Сеть · https://host/token\n").is_none());
-        assert!(recorded("01.01 00:00:00Z  Ошибка · /tmp/private\n").is_none());
-        assert!(recorded("01.01 00:00:00Z  Тест · обрыв").is_none());
-    }
-
-    #[test]
-    fn diagnostics_rotation_and_ordered_clear() {
-        let dir = std::env::temp_dir().join(format!("ym-journal-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        erase(&dir).unwrap();
-        assert!(snapshot(&dir, View::Recent).unwrap().is_empty());
-        fs::write(dir.join("log.txt"), "legacy").unwrap();
-        let mut data = String::new();
-        for i in 0..100 {
-            line(&mut data, SystemTime::UNIX_EPOCH, Record::Http("API", Ok(200), Duration::from_millis(i)));
-        }
-        fs::write(dir.join(CURRENT), format!("{}\n{data}", "x".repeat(LIMIT as usize - data.len() - 1))).unwrap();
-        std::thread::scope(|scope| {
-            let (tx, rx) = mpsc::sync_channel(QUEUE);
-            scope.spawn(|| run(&dir, rx));
-            let push = |label| tx.send(Command::Add(SystemTime::now(), Record::Event("Тест", label))).unwrap();
-            let query = |view| {
-                let (reply, result) = mpsc::sync_channel(1);
-                tx.send(Command::Read(view, reply)).unwrap();
-                result.recv().unwrap().unwrap()
-            };
-            push("первое");
-            tx.send(Command::Flush).unwrap();
-            push("второе");
-            let recent = query(View::Recent);
-            let rows = recent.lines().collect::<Vec<_>>();
-            assert_eq!(rows.len(), 100);
-            assert!(rows[0].ends_with("второе") && rows[1].ends_with("первое"));
-            assert!(rows[2].ends_with("· 99 мс"));
-            assert!(rows[99].ends_with("· 2 мс"));
-            assert_eq!(fs::metadata(dir.join(PREVIOUS)).unwrap().len(), LIMIT);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                assert_eq!(fs::metadata(dir.join(CURRENT)).unwrap().permissions().mode() & 0o777, 0o600);
-            }
-            push("третье");
-            let all = query(View::Export);
-            assert!(all.len() as u64 <= 2 * LIMIT);
-            assert!(all.starts_with(&data) && !all.contains("legacy"));
-            assert!(all.find("первое").unwrap() < all.find("второе").unwrap());
-            assert!(all.ends_with("третье\n"));
-            push("очистить и буфер");
-            assert!(query(View::Clear).is_empty());
-            assert!(query(View::Recent).is_empty());
-            assert!(query(View::Export).is_empty());
-        });
-        fs::remove_dir(dir).unwrap();
+        if !buffer.is_empty() { commit(dir, &mut buffer, &mut lost); }
     }
 }

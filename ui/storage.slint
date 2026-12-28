@@ -6,7 +6,7 @@ import { App } from "state.slint";
 import { Theme } from "theme.slint";
 import { ReleaseRow } from "../shared/ui/release.slint";
 import { UpdateArt } from "../shared/ui/update.slint";
-import { Icons, Icon, ScrollBar } from "widgets.slint";
+import { FormFocus, Icons, Icon, ScrollBar } from "widgets.slint";
 
 component Action inherits Rectangle {
     in property <string> label;
@@ -16,6 +16,19 @@ component Action inherits Rectangle {
     callback clicked;
     height: 44px;
     border-radius: 22px;
+    border-width: key.has-focus ? 2px : 0px;
+    border-color: accent ? #7c5100 : Theme.dark ? #ffde24 : #956300;
+    key := FocusScope {
+        enabled: root.enabled;
+        changed has-focus => { if self.has-focus { FormFocus.show(root.absolute-position.y, root.height); } }
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
     accessible-role: button;
     accessible-label: label;
     accessible-enabled: enabled;
@@ -46,14 +59,28 @@ component Row inherits Rectangle {
     callback clicked;
     height: desc == "" ? 54px : 72px;
     accessible-role: button;
-    accessible-label: title + (desc == "" ? "" : ". " + desc);
+    accessible-label: title + (desc == "" ? "" : ". " + desc)
+        + (toggle ? (on ? ". Включено" : ". Выключено") : choice && on ? ". Выбрано" : "");
+    accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     border-radius: 18px;
-    border-width: choice && on ? 1px : 0px;
+    border-width: key.has-focus ? 2px : choice && on ? 1px : 0px;
+    key := FocusScope {
+        enabled: root.enabled;
+        changed has-focus => { if self.has-focus { FormFocus.show(root.absolute-position.y, root.height); } }
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
     border-color: Theme.dark ? #ffe000 : #bb9100;
     background: area.has-hover ? Theme.controls-color-secondary-default-hovered
         : choice && on ? #ffde0015 : Theme.controls-color-secondary-default-enabled;
-    opacity: enabled ? 1 : 0.52;
+    opacity: !enabled ? 0.52 : area.pressed ? 0.76 : 1;
+    animate opacity { duration: App.motion ? 95ms : 0ms; }
     animate background { duration: App.motion ? 140ms : 0ms; }
     VerticalLayout {
         x: 18px;
@@ -490,6 +517,7 @@ component Updates inherits Rectangle {
         height: root.height - 138px;
         content-y <=> flick.content-y;
         content-height: flick.content-height - 138px;
+        storage: true;
         remember: false;
     }
 
@@ -562,6 +590,30 @@ component LocalLog inherits VerticalLayout {
         on: App.diagnostics;
         clicked => { App.setting("diagnostics"); }
     }
+    Detail {
+        text: (App.log-size != "" ? App.log-size + " из 100 МБ" : "До 100 МБ") + " · старые записи заменяются новыми";
+    }
+    Action {
+        label: App.exporting-log ? "Сохраняем…" : "Сохранить весь журнал в TXT";
+        accent: true;
+        enabled: !App.exporting-log;
+        clicked => { App.setting("export-log"); }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Action {
+            label: "Все события";
+            accent: !App.log-issues;
+            enabled: !App.reading-log;
+            clicked => { App.log-issues = false; App.setting("read-log"); }
+        }
+        Action {
+            label: "Проблемы";
+            accent: App.log-issues;
+            enabled: !App.reading-log;
+            clicked => { App.log-issues = true; App.setting("read-log"); }
+        }
+    }
     HorizontalLayout {
         spacing: 8px;
         Action { label: "Обновить"; enabled: !App.reading-log; clicked => { App.setting("read-log"); } }
@@ -576,7 +628,7 @@ component LocalLog inherits VerticalLayout {
             }
         }
     }
-    Detail { text: "Последние 100 событий · время UTC"; }
+    Detail { text: App.log-issues ? "До 100 ошибок и предупреждений · UTC" : "До 100 последних событий · UTC"; }
     Text {
         text: App.reading-log ? "Читаем журнал…" : App.log-text;
         color: Theme.controls-color-primary-text-enabled-variant;
@@ -645,63 +697,92 @@ export component StoragePanel inherits Rectangle {
         height: min(root.height - 70px, 735px);
         y: round((parent.height - self.height) / 2px) * 1px + (1 - root.enter) * 15px;
     }
-    if !App.releases-open: Rectangle {
+    if !App.releases-open: panel := FocusScope {
+        focus-on-click: false;
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return {
+                root.close();
+                return accept;
+            }
+            if e.text == Key.Home { flick.content-y = 0px; return accept; }
+            if e.text == Key.End { flick.content-y = flick.height - flick.content-height; return accept; }
+            if e.text == Key.PageDown {
+                flick.content-y = max(flick.height - flick.content-height, flick.content-y - flick.height * 0.875);
+                return accept;
+            }
+            if e.text == Key.PageUp {
+                flick.content-y = min(0px, flick.content-y + flick.height * 0.875);
+                return accept;
+            }
+            reject
+        }
         width: 550px;
         height: min(root.height - 70px, body.preferred-height + 108px);
         y: (parent.height - self.height) / 2 + (1 - root.enter) * 15px;
-        border-radius: 28px;
-        background: Theme.dark ? #15151a : white;
-        border-width: 1px;
-        border-color: #ffffff10;
-        TouchArea { scroll-event(e) => { accept } }
-        Text {
-            x: 26px;
-            y: 21px;
-            text: App.save-dialog ? "Качество" : App.memory-open ? "Память и кэш"
-                : App.log-open ? "Локальный журнал" : App.timer-open ? "Таймер сна" : "Загрузки";
-            color: Theme.controls-color-primary-text-enabled-variant;
-            font-weight: 800;
-            font-size: 27px;
-            letter-spacing: -0.5px;
-        }
         Rectangle {
-            x: parent.width - 62px;
-            y: 20px;
-            width: 38px;
-            height: self.width;
-            border-radius: self.width / 2;
-            background: exit.has-hover ? Theme.controls-color-secondary-default-hovered : Theme.controls-color-secondary-default-enabled;
-            Icon { source: root.nested ? Icons.arrow-left-small : Icons.close-small; colorize: Theme.controls-color-primary-text-enabled-variant; size: 21px; }
-            exit := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
-        }
-        flick := Flickable {
-            x: 24px;
-            width: parent.width - 48px;
-            y: 77px;
-            height: parent.height - self.y - 24px;
-            mouse-drag-pan-enabled: false;
-            content-width: self.width;
-            content-height: max(self.height, body.preferred-height);
-            property <int> pane: App.save-dialog ? 1 : App.memory-open ? 2 : 0;
-            changed pane => { self.content-y = 0px; }
-            changed content-height => { self.content-y = clamp(self.content-y, self.height - self.content-height, 0px); }
-            body := VerticalLayout {
-                width: flick.width;
-                height: self.preferred-height;
-                alignment: start;
-                if App.save-dialog: Quality { }
-                if App.memory-open: Memory { }
-                if App.log-open: LocalLog { }
-                if App.timer-open: SleepPanel { }
-                if App.downloads-open && !App.memory-open && !App.save-dialog: Downloads { }
+            border-radius: 28px;
+            background: Theme.dark ? #15151a : white;
+            border-width: 1px;
+            border-color: #ffffff10;
+            TouchArea { scroll-event(e) => { accept } }
+            Text {
+                x: 26px;
+                y: 21px;
+                text: App.save-dialog ? "Качество" : App.memory-open ? "Память и кэш"
+                    : App.log-open ? "Локальный журнал" : App.timer-open ? "Таймер сна" : "Загрузки";
+                color: Theme.controls-color-primary-text-enabled-variant;
+                font-weight: 800;
+                font-size: 27px;
+                letter-spacing: -0.5px;
             }
-        }
-        ScrollBar {
-            y: flick.y;
-            height: flick.height;
-            content-y <=> flick.content-y;
-            content-height: flick.content-height;
-            remember: false;
+            Rectangle {
+                x: parent.width - 62px;
+                y: 20px;
+                width: 38px;
+                height: self.width;
+                border-radius: self.width / 2;
+                accessible-role: button;
+                accessible-label: root.nested ? "Назад" : "Закрыть";
+                accessible-action-default => { root.close(); }
+                border-width: panel.has-focus ? 2px : 0px;
+                border-color: Theme.dark ? #ffde24 : #956300;
+                opacity: exit.pressed ? 0.72 : 1;
+                background: exit.has-hover ? Theme.controls-color-secondary-default-hovered : Theme.controls-color-secondary-default-enabled;
+                Icon { source: root.nested ? Icons.arrow-left-small : Icons.close-small; colorize: Theme.controls-color-primary-text-enabled-variant; size: 21px; }
+                exit := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
+            }
+            flick := Flickable {
+                x: 24px;
+                width: parent.width - 48px;
+                y: 77px;
+                height: parent.height - self.y - 24px;
+                mouse-drag-pan-enabled: false;
+                content-width: self.width;
+                content-height: max(self.height, body.preferred-height);
+                property <int> pane: App.save-dialog ? 1 : App.memory-open ? 2 : 0;
+                changed pane => { self.content-y = 0px; panel.focus(); }
+                changed content-height => { self.content-y = clamp(self.content-y, self.height - self.content-height, 0px); }
+                body := VerticalLayout {
+                    width: flick.width;
+                    height: self.preferred-height;
+                    alignment: start;
+                    if App.save-dialog: Quality { }
+                    if App.memory-open: Memory { }
+                    if App.log-open: LocalLog { }
+                    if App.timer-open: SleepPanel { }
+                    if App.downloads-open && !App.memory-open && !App.save-dialog: Downloads { }
+                }
+            }
+            ScrollBar {
+                y: flick.y;
+                height: flick.height;
+                content-y <=> flick.content-y;
+                content-height: flick.content-height;
+                storage: true;
+                reveal-focus: true;
+                remember: false;
+            }
         }
     }
 }

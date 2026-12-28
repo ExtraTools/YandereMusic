@@ -28,6 +28,6 @@
 © Microsoft Corporation. Все права защищены.
 https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files
 
-YandereMusic · ExtraTools · https://github.com/ExtraTools/YandereMusic
+YandexMusicRS · ExtraTools · https://github.com/ExtraTools/YandexMusicRS
 Проект основан на yamusic-rs (SpolzerMod). Код распространяется по GPL-3.0-only.
 Права на товарные знаки, музыку и материалы принадлежат правообладателям.

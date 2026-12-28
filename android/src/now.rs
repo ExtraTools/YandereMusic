@@ -119,6 +119,7 @@ pub fn clear(ui: &App) {
     let now = ui.global::<Now>();
     now.set_has_track(false);
     now.set_track_id("".into());
+    now.set_sleeve(0);
     now.set_lyrics_failed(false);
     now.set_lyrics_mode(false);
     now.set_toast("".into());
@@ -284,11 +285,11 @@ fn load_art(s: &State, ui: &App, t: &Track, part: Art) {
 /// от открытого экрана, в том числе когда трек сменился в самом плеере.
 pub fn track_changed(track: Option<&Track>) {
     with(|s| {
-        let same = s.track.as_ref().zip(track).filter(|(old, t)| old.id == t.id);
+        let same = s.track.as_ref().zip(track).filter(|(old, t)| old.id == t.id && old.from_device() == t.from_device());
         let keep_art = same.is_some_and(|(old, t)| old.cover == t.cover);
         let keep_artist = same.is_some_and(|(old, t)| old.artist_list.first() == t.artist_list.first());
         if (s.track.is_none() && track.is_none()) || same.is_some_and(|(old, t)| {
-            keep_art && keep_artist && old.artist_list == t.artist_list && old.color == t.color && old.artists == t.artists && old.title == t.title
+            keep_art && keep_artist && old.artist_list == t.artist_list && old.album_id == t.album_id && old.color == t.color && old.artists == t.artists && old.title == t.title
                 && old.version == t.version && old.lyrics == t.lyrics && old.explicit == t.explicit
         }) { return; }
         s.details = details::Details::default();
@@ -299,15 +300,19 @@ pub fn track_changed(track: Option<&Track>) {
         s.similar.clear();
         let Some(ui) = s.ui.upgrade() else { return };
         let now = ui.global::<Now>();
+        now.set_device_file(track.is_some_and(Track::from_device));
+        now.set_album_link(track.is_some_and(|t| t.album_id.is_some()));
+        now.set_artist_link(track.is_some_and(|t| !t.artist_list.is_empty()));
         let Some(t) = track else {
             now.set_has_track(false);
             return;
         };
         now.set_local_key(crate::download::local_key(t).into());
         now.set_title(t.title.clone().into());
+        now.set_sleeve(t.sleeve());
         now.set_version(t.version.clone().into());
         now.set_artists(t.artists.clone().into());
-        now.set_artist(t.artist_list.first().map(|a| a.name.clone()).unwrap_or_default().into());
+        now.set_artist(t.artist_list.first().map_or_else(|| t.artists.clone(), |a| a.name.clone()).into());
         now.set_explicit(t.explicit);
         now.set_bg(t.color.map_or(slint::Color::from_rgb_u8(0x1f, 0x1f, 0x1f), |[r, g, b]| slint::Color::from_rgb_u8(r, g, b)));
         now.set_duration_text(time(t.duration_ms as f32 / 1000.0).into());
@@ -345,6 +350,7 @@ pub fn sync_details() {
         if requests.artwork {
             load_art(s, &ui, t, Art::Player);
         }
+        if t.from_device() { return; }
         if requests.lyrics {
             let (api, id, ticket) = (s.api.clone(), t.id.clone(), s.details.ticket());
             crate::Session::spawn(move |session| {

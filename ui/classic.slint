@@ -8,7 +8,7 @@ import { App, T } from "state.slint";
 import { Page } from "models.slint";
 import { Classic, ClassicLabel, CIcons, PlayerButton } from "classic_base.slint";
 
-// Пункт меню NavigationView: высота 48, значок 24 в колонке 48, подпись 15 с отступом 12.
+// Пункт меню NavigationView: высота до 48, значок 24 в колонке 48, подпись 15 с отступом 12.
 component NavItem inherits Rectangle {
     in property <image> icon;
     in property <string> text;
@@ -17,7 +17,11 @@ component NavItem inherits Rectangle {
     // Аватар вместо значка.
     in property <bool> face;
     callback clicked;
-    height: 48px;
+    in property <length> row-height: 48px;
+    height: row-height;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
     background: ta.pressed ? Classic.pane-hover.darker(0.2) : ta.has-hover ? Classic.pane-hover : transparent;
     if selected: Rectangle {
         x: 4px;
@@ -188,6 +192,7 @@ export component ClassicPlayer inherits Rectangle {
             radius: 4px;
             background: self.source.width > 0 ? transparent : Classic.placeholder;
             source: App.cover;
+            sleeve: App.sleeve;
             TouchArea {
                 enabled: !root.big;
                 mouse-cursor: MouseCursor.pointer;
@@ -248,6 +253,7 @@ export component ClassicPlayer inherits Rectangle {
             }
         }
         PlayerButton {
+            visible: !App.file-only;
             x: root.text-x + parent.text-w + 16px;
             y: 0;
             icon: App.liked ? CIcons.liked : CIcons.like;
@@ -257,6 +263,7 @@ export component ClassicPlayer inherits Rectangle {
             clicked => { App.like(); }
         }
         PlayerButton {
+            visible: !App.file-only;
             x: root.text-x + parent.text-w + 16px + root.step;
             y: 0;
             icon: App.disliked ? CIcons.disliked : CIcons.dislike;
@@ -577,6 +584,12 @@ export component ClassicShell inherits Rectangle {
     property <bool> compact: App.nav-collapsed;
     property <bool> back: App.can-back || Classic.page-open;
     property <length> main-h: self.height - Classic.player-h;
+    // Оставляем фиксированное место профилю и настройкам. При смене страницы
+    // меню не должно сдвигаться из-за появления кнопки «Назад».
+    private property <length> nav-space: max(0px, main-h - 96px - 120px);
+    private property <int> nav-count: 5 + (App.hide-nav-trends ? 0 : 1) + (App.hide-nav-nonmusic ? 0 : 1);
+    private property <length> divider-h: clamp(nav-space - nav-count * 48px, 48px, 80px);
+    private property <length> nav-height: max(0px, min(48px, floor((nav-space - divider-h) / 1px / nav-count) * 1px));
 
     function go(page: Page) {
         Classic.close-pages();
@@ -662,6 +675,7 @@ export component ClassicShell inherits Rectangle {
             alignment: start;
             if !App.hide-nav-trends: NavItem {
                 compact: root.compact;
+                row-height: root.nav-height;
                 icon: CIcons.main;
                 text: T.t("Главное");
                 selected: !Classic.profile-open && (App.page == Page.trends || App.page == Page.landing);
@@ -669,6 +683,7 @@ export component ClassicShell inherits Rectangle {
             }
             NavItem {
                 compact: root.compact;
+                row-height: root.nav-height;
                 icon: CIcons.radio;
                 text: T.t("Радио");
                 selected: !Classic.page-open && App.page == Page.wave;
@@ -676,21 +691,22 @@ export component ClassicShell inherits Rectangle {
             }
             if !App.hide-nav-nonmusic: NavItem {
                 compact: root.compact;
+                row-height: root.nav-height;
                 icon: CIcons.books;
                 text: T.t("Подкасты и книги");
                 selected: !Classic.page-open && App.page == Page.nonmusic;
                 clicked => { root.go(Page.nonmusic); }
             }
             Rectangle {
-                height: 80px;
+                height: root.divider-h;
                 if News.items.length > 0: NewsBell {
-                    x: parent.width - 47px; y: root.compact ? 17px : 33px;
+                    x: parent.width - 47px; y: root.compact ? (parent.height - self.height) / 2 : parent.height - self.height - 1px;
                     ink: Classic.dark ? #fafafa : #17171e;
                     hover: Classic.dark ? #ffffff18 : #11111112;
                 }
                 if !compact: Text {
                     x: 10px;
-                    y: 50.4px;
+                    y: parent.height - 29.6px;
                     text: T.t("Моя музыка").to-uppercase();
                     font-family: Classic.font;
                     font-size: 14px;
@@ -700,6 +716,7 @@ export component ClassicShell inherits Rectangle {
             }
             NavItem {
                 compact: root.compact;
+                row-height: root.nav-height;
                 icon: CIcons.tracks;
                 text: T.t("Треки");
                 selected: !Classic.page-open && App.page == Page.list && App.list-kind == "likes" && Classic.tracks-page;
@@ -711,6 +728,7 @@ export component ClassicShell inherits Rectangle {
             }
             NavItem {
                 compact: root.compact;
+                row-height: root.nav-height;
                 icon: CIcons.albums;
                 text: T.t("Альбомы");
                 selected: !Classic.page-open && App.page == Page.collection && Classic.section == "albums";
@@ -721,6 +739,7 @@ export component ClassicShell inherits Rectangle {
             }
             NavItem {
                 compact: root.compact;
+                row-height: root.nav-height;
                 icon: CIcons.artists;
                 text: T.t("Исполнители");
                 selected: !Classic.page-open && App.page == Page.artists;
@@ -728,6 +747,7 @@ export component ClassicShell inherits Rectangle {
             }
             NavItem {
                 compact: root.compact;
+                row-height: root.nav-height;
                 icon: CIcons.playlists;
                 text: T.t("Плейлисты");
                 selected: !Classic.page-open && App.page == Page.collection && Classic.section == "playlists";

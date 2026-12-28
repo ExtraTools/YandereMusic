@@ -1,4 +1,4 @@
-//! YandereMusic для Android: окно, системные вызовы и фон «Моей волны» поверх `yamusic-core`.
+//! YandexMusicRS для Android: окно, системные вызовы и фон «Моей волны» поверх `yamusic-core`.
 
 mod blob;
 mod covers;
@@ -144,6 +144,14 @@ thread_local! {
 fn android_main(app: slint::android::AndroidApp) {
     // NativeActivity может создать новое окно, пока сервис продолжает воспроизведение.
     let Some(()) = sys::init(&app) else { return };
+    static PANIC_HOOK: std::sync::Once = std::sync::Once::new();
+    PANIC_HOOK.call_once(|| {
+        let default = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            diagnostics::panic_report(info);
+            default(info);
+        }));
+    });
     config::init(config::resolve_app_dir(&sys::config_base()), sys::cache_base().join("yamusic-rs"), settings::SECRETS);
     // cpal на Android сам берёт 44,1 кГц. Пока выход не на частоте микшера, sinc не запускается,
     // а систему слышно: она пересчитывает поток быстрым ресемплером.
@@ -175,6 +183,8 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
     if matches!(event, PollEvent::Main(MainEvent::Resume { .. } | MainEvent::ConfigChanged { .. })) {
         if let Some(ui) = ui_weak().and_then(|weak| weak.upgrade()) {
             ui.set_system_motion(sys::animations_enabled());
+            ui.global::<T>().set_font_scale(sys::font_scale());
+            profile::refresh_display(&ui);
             profile::apply_theme(&ui);
             sys::set_light_bars(ui.get_light_status(), ui.get_light_navigation());
             if matches!(event, PollEvent::Main(MainEvent::Resume { .. })) && ui.get_logged_in() {
@@ -205,6 +215,11 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
             }
             if VISIBLE.swap(false, Ordering::AcqRel) {
                 if let Some(ui) = ui_weak().and_then(|weak| weak.upgrade()) {
+                    let pages = ui.global::<Pages>();
+                    yamusic_core::player::DEVICE_PAGE.store(
+                        pages.get_shown() && pages.get_device_mode() && ui.global::<Prof>().get_screen() == 0,
+                        Ordering::Relaxed,
+                    );
                     ui.set_foreground(false);
                 }
                 if let Some(p) = PLAYER.get() { p.send(Cmd::Visible(false)); }
@@ -230,8 +245,10 @@ fn on_lifecycle(event: &slint::android::android_activity::PollEvent<'_>) {
 }
 
 fn run() -> Result<(), slint::PlatformError> {
+    let started = std::time::Instant::now();
     let ui = App::new()?;
     ui.set_system_motion(sys::animations_enabled());
+    ui.global::<T>().set_font_scale(sys::font_scale());
     let session = Session::next();
     *UI.lock().unwrap() = Some(Window { weak: ui.as_weak(), pending: Arc::default(), progress_pending: Arc::default() });
     if let Some(top) = sys::status_bar_height() {
@@ -267,6 +284,8 @@ fn run() -> Result<(), slint::PlatformError> {
         let cfg = settings::load();
         diagnostics::init(cfg.diagnostics);
         diagnostics::event("Запуск", concat!("Музыка ", env!("ANDROID_VERSION_NAME"), " · сборка ", env!("ANDROID_VERSION_CODE")));
+        diagnostics::session(&cfg, started.elapsed());
+        diagnostics::detail("Платформа", "Android", &[("API", sys::api_level() as u64)]);
         // Первый запуск HTTP и TLS не должен блокировать касания в Slint.
         let api = cfg.token.as_deref().map(|token| Arc::new(Api::new(token)));
         let staged = sys::cache_base().join("updates").read_dir()
@@ -275,6 +294,10 @@ fn run() -> Result<(), slint::PlatformError> {
         let synced = yamusic_core::update::restored(env!("ANDROID_VERSION_NAME"), "android");
         session.post(move || {
             let Some(ui) = weak.upgrade() else { return };
+            diagnostics::detail("Окно", "Инициализация профиля", &[
+                ("Время от запуска мс", started.elapsed().as_millis() as u64),
+                ("Восстановление", navigation.is_some() as u64),
+            ]);
             profile::bind(&ui, player);
             navigation::bind(&ui, &cfg.android_tabs);
             updates::bind(&ui, staged, previous, synced);
@@ -390,6 +413,7 @@ fn logged_in(ui: &App, api: Arc<Api>, player: &Player) {
     ui.global::<Now>().on_download(move || {
         let s = p.state();
         if let Some(t) = s.track.clone() {
+            if t.from_device() { toast("Трек уже скачан"); return; }
             download::start(a.clone(), std::path::Path::new(""), yamusic_core::data::save::Naming::Plain, vec![t]);
             warn_no_plus(&s);
         }
@@ -473,12 +497,14 @@ fn bind_player(ui: &App, player: &Player) {
     let p = player.clone();
     now.on_track_wave(move || {
         let Some(t) = p.state().track else { return };
+        if t.file_only() { toast("Для этого файла нет волны"); return; }
         p.send(Cmd::Wave(Source::Seed { station: format!("track:{}", t.id), header: "Моя волна по треку".into(), title: t.title }));
         p.send(Cmd::Resume);
     });
     let p = player.clone();
     now.on_share(move || {
         if let Some(t) = p.state().track {
+            if t.file_only() { toast("Для этого файла нет ссылки"); return; }
             sys::share(&track_link(&t));
         }
     });
@@ -511,6 +537,7 @@ fn bind_player(ui: &App, player: &Player) {
     let p = player.clone();
     now.on_add_to_playlist(move |i| {
         let (Some(t), Some((uid, list)), Some(api)) = (p.state().track, now::playlist(i as usize), now::api()) else { return };
+        if t.file_only() { toast("Этот файл есть только на устройстве"); return; }
         crate::Session::spawn(move |session| {
             let result = api.add_to_playlist(&uid, &list.kind, &[t]);
             session.post(move || match result {
@@ -545,6 +572,7 @@ fn bind_player(ui: &App, player: &Player) {
             ListKind::Playlist => pages::open(&format!("playlist:{id}")),
             ListKind::Artist => pages::open(&format!("artist:{id}")),
             ListKind::Likes => pages::open("likes:"),
+            ListKind::Tracks if id == "device" => pages::open_device(),
             ListKind::Tracks => {}
         }
     });
@@ -664,6 +692,13 @@ fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wa
     now.set_track_id(s.track.as_ref().map(|t| t.id.as_str()).unwrap_or("").into());
     now.set_playing(s.playing || (s.loading && !s.paused));
     now.set_loading(s.loading || s.buffering);
+    if !ui.get_started() && s.resumed && s.track.as_ref().is_some_and(|t| t.from_device()) {
+        ui.set_started(true);
+        if s.restore_device_page && s.paused && ui.get_logged_in() && !ui.global::<Pages>().get_shown()
+            && ui.global::<Prof>().get_screen() == 0 && ui.get_tab() == 0 && !ui.get_details_visible() {
+            pages::restore_device();
+        }
+    }
     if s.playing || (s.loading && !s.paused && s.track.is_some()) {
         ui.set_started(true);
         warn_no_plus(s);

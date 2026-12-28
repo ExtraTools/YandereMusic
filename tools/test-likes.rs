@@ -51,6 +51,10 @@ static RELEASE: AtomicBool = AtomicBool::new(false);
 
 mod diagnostics {
     pub fn event(_: &'static str, _: &'static str) {}
+    pub fn detail(_: &'static str, _: &'static str, _: &[(&'static str, u64)]) {}
+    pub fn error(_: &'static str, _: &'static str, _: &[(&'static str, u64)]) {}
+    pub fn warn(_: &'static str, _: &'static str, _: &[(&'static str, u64)]) {}
+    pub fn reason(_: &str) -> &'static str { "Ошибка" }
 }
 fn toast(_: impl Into<String>) {}
 fn progress_changed(_: bool) {}
@@ -73,8 +77,12 @@ pub mod api {
             Ok(Api)
         }
     }
-    #[derive(Clone, serde::Serialize, serde::Deserialize)]
+    #[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
     pub struct Track {
+        pub kind: String,
+        pub duration_ms: u64,
+        pub explicit: bool,
+        pub cover: Option<String>,
         pub id: String,
         pub artists: String,
         pub title: String,
@@ -183,7 +191,7 @@ fn track(s: &str) -> Track {
         Some('x') => "Ещё одно",
         _ => s,
     };
-    Track { id: s.into(), artists: "Артист".into(), title: title.into(), version: String::new(), position: None }
+    Track { id: s.into(), artists: "Артист".into(), title: title.into(), version: String::new(), position: None, ..Default::default() }
 }
 
 fn enqueue(ids: &[&str]) {
@@ -416,6 +424,11 @@ fn playback_uses_snapshot_during_rescan() {
     let worker = std::thread::spawn(catalog::refresh);
     wait_for(|| SCAN_STARTED.load(Ordering::Acquire));
     assert!(catalog::open(&track("Весна")).next().is_some());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(catalog::device_list().tracks.len()); });
+    let count = rx.recv_timeout(std::time::Duration::from_secs(2));
+    if count.is_err() { RELEASE.store(true, Ordering::Release); }
+    assert!(count.unwrap() > 0);
     std::fs::write(dir.join("Артист — Лето.mp3"), b"song").unwrap();
     catalog::saved(&track("Лето"), "Яндекс Музыка/Артист — Лето.mp3".into());
     // Воспроизведение нового трека не ждёт завершения сканирования.
@@ -438,11 +451,17 @@ fn provider_timeout_keeps_the_last_index_until_success() {
     let (before, complete) = catalog::refresh();
     assert!(complete && before > 0 && catalog::contains(&known));
     STORE.store(5, Ordering::Release);
+    let warm = catalog::device_list();
+    assert!(!warm.incomplete);
     assert_eq!(catalog::refresh(), (before, false));
+    let offline = catalog::device_list();
+    assert!(offline.incomplete);
+    assert!(Arc::ptr_eq(&warm.tracks, &offline.tracks));
     assert!(catalog::contains(&known));
     STORE.store(0, Ordering::Release);
     assert!(catalog::refresh().1);
     assert!(!catalog::contains(&known));
+    assert!(!catalog::device_list().incomplete);
 }
 
 
@@ -952,4 +971,86 @@ fn scan_started_in_previous_folder_cannot_publish_count_or_paths() {
     assert_eq!(scan.join().unwrap(), (0, false));
     assert!(!catalog::contains(&catalog::local_key(&track("Только в медиатеке"))));
     SCAN_STARTED.store(false, Ordering::Release);
+}
+
+#[test]
+fn offline_files_keep_names_and_choose_one_best_copy_without_a_login() {
+    reset();
+    let mut t = track("731290864");
+    t.title = "Огонь / вода".into();
+    t.version = "Live".into();
+    t.duration_ms = 134_567;
+    t.explicit = true;
+    let folder = "YandexMusic/Likes";
+    let mut paths = Vec::new();
+    for (quality, ext) in [("Lossless", "flac"), ("MP3-320", "mp3")] {
+        let q = Path::new(folder).join(quality);
+        let path = Path::new("Music").join(&q).join(&t.id).join(format!("Артист - Огонь вода.{ext}"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, quality).unwrap();
+        catalog::record_details(&sys::config_base().join("download-index").join(q).join("files.tsv"), &t);
+        paths.push(path);
+    }
+    assert!(catalog::refresh().1);
+    let list: catalog::DeviceList = catalog::device_list();
+    assert!(!list.incomplete && list.copies >= 1 && list.bytes >= 15);
+    assert!(list.summary("Треки".into()).contains("Копий"));
+    assert!(Arc::ptr_eq(&list.tracks, &catalog::device_list().tracks));
+    let matches: Vec<_> = list.tracks.iter().filter(|row| row.id == t.id).collect();
+    assert_eq!(matches.len(), 1);
+    let row = matches[0];
+    assert_eq!((&row.title, &row.version, row.duration_ms, row.explicit), (&t.title, &t.version, t.duration_ms, true));
+    assert!(catalog::contains(&catalog::local_key(row)));
+    assert!(catalog::open_art(row.cover.as_ref().unwrap()).is_some());
+    assert_eq!(catalog::open(row).next().unwrap().1, "Локально · FLAC");
+    std::fs::remove_file(&paths[0]).unwrap();
+    assert_eq!(catalog::open(row).next().unwrap().1, "Локально · MP3");
+    std::fs::remove_file(&paths[1]).unwrap();
+    assert!(catalog::open(row).next().is_none());
+    catalog::refresh();
+    assert!(!catalog::device_list().tracks.iter().any(|a| a.id == t.id));
+    assert!(REQUESTS.lock().unwrap().is_empty());
+}
+
+#[test]
+fn offline_legacy_names_do_not_merge_unrelated_tracks_or_expose_paths() {
+    reset();
+    let root = Path::new("Music/YandexMusic/Albums/qa23");
+    for folder in ["A", "B"] {
+        let dir = root.join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("05 - Орбита - На Луне.mp3"), folder).unwrap();
+        std::fs::write(dir.join("RS-partial-Демо.mp3"), "pending").unwrap();
+        std::fs::write(dir.join("Пустышка.flac"), []).unwrap();
+    }
+    catalog::refresh();
+    let list = catalog::device_list();
+    let rows: Vec<_> = list.tracks.iter().filter(|t| t.title == "На Луне").collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].artists, "Орбита");
+    assert_ne!(rows[0].id, rows[1].id);
+    assert!(!list.tracks.iter().any(|t| t.title.contains("Пустышка") || t.title.contains("partial-Демо")));
+    assert!(rows.iter().all(|t| t.id.starts_with("rs-file:") && !t.id.contains("Луне") && catalog::open(t).next().is_some()));
+    assert!(catalog::open_art("../../private").is_none());
+    assert!(queue::change_root(|| {}));
+    assert!(catalog::open(rows[0]).next().is_none());
+}
+
+#[test]
+fn offline_after_500_saves_does_not_repeat_downloads_or_disk_queries() {
+    reset();
+    let ids: Vec<_> = (0..523).map(|i| format!("device-qa23-{i:03}")).collect();
+    let refs: Vec<_> = ids.iter().map(String::as_str).collect();
+    assert_eq!(run(&refs).len(), 523);
+    queue::logout();
+    catalog::refresh();
+    let first = catalog::device_list();
+    let found = |list: &catalog::DeviceList| list.tracks.iter().filter(|t| t.id.starts_with("device-qa23-")).count();
+    assert_eq!(found(&first), 523);
+    let again = catalog::device_list();
+    assert!(Arc::ptr_eq(&again.tracks, &first.tracks));
+    assert!(run(&refs).is_empty());
+    assert_eq!(found(&catalog::device_list()), 523);
+    assert_eq!(catalog::published_entry("4730\tAlbums/01.mp3"), (4730, "Albums/01.mp3"));
+    assert_eq!(catalog::published_entry("01.mp3"), (0, "01.mp3"));
 }

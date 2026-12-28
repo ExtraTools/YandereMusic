@@ -746,10 +746,12 @@ impl SkiaRenderer {
     ) -> Result<DrawOutcome, i_slint_core::platform::PlatformError> {
         let surface = self.surface.borrow();
         let Some(surface) = surface.as_ref() else { return Ok(DrawOutcome::Success) };
-        self.invoke_rendering_notifier_setup(surface.as_ref())?;
-
         let window_adapter = self.window_adapter()?;
         let window = window_adapter.window();
+        if !WindowInner::from_pub(window).begin_frame_if_due(self.rendering_first_time.get()) {
+            return Ok(DrawOutcome::Success);
+        }
+        self.invoke_rendering_notifier_setup(surface.as_ref())?;
 
         surface.render(
             window,

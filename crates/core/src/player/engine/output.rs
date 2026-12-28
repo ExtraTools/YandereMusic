@@ -151,7 +151,7 @@ impl Engine {
             return false;
         }
         let next_ready = match (self.q.queue.front(), &self.prefetch) {
-            (Some(next), Some((key, _))) => key.matches(&next.id),
+            (Some(next), Some((key, _))) => key.accepts(next),
             _ => false,
         };
         let fade = self.crossfade.as_secs_f32();

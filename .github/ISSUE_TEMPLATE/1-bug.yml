@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Перед отправкой проверьте версию и [открытые задачи](https://github.com/ExtraTools/YandereMusic/issues). Об уязвимости сообщите владельцу приватно по [инструкции](https://github.com/ExtraTools/YandereMusic/blob/main/SECURITY.md).
+        Перед отправкой проверьте версию и [открытые задачи](https://github.com/ExtraTools/YandexMusicRS/issues). Об уязвимости сообщите владельцу приватно по [инструкции](https://github.com/ExtraTools/YandexMusicRS/blob/main/SECURITY.md).
 
   - type: dropdown
     id: platform
@@ -22,7 +22,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Версия YandereMusic
+      label: Версия YandexMusicRS
       description: Укажите версию и номер сборки из раздела «О приложении».
       placeholder: "1.2.0"
     validations:

@@ -3,6 +3,7 @@
     <!-- На Android 15+ Slint закрашивает область под обеими системными
          панелями. Контраст значков задаёт SystemBars для каждого экрана. -->
     <style name="App" parent="@android:style/Theme.Black.NoTitleBar">
+        <item name="android:windowBackground">#030105</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:enforceNavigationBarContrast">false</item>
     </style>

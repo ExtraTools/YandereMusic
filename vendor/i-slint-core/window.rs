@@ -37,6 +37,8 @@ use euclid::num::Zero;
 use vtable::{VRc, VRcMapped};
 
 pub mod popup;
+#[cfg(feature = "std")]
+mod pacer;
 
 fn next_focus_item(item: ItemRc) -> ItemRc {
     item.next_focus_item()
@@ -704,6 +706,8 @@ pub struct WindowInner {
     cursor_image_overlay: RefCell<Option<ImageOverlay>>,
     drag_image_overlay: RefCell<Option<ImageOverlay>>,
     has_active_animations: Cell<bool>,
+    #[cfg(feature = "std")]
+    frame_pacer: RefCell<pacer::Pacer>,
 
     /// ItemRC that currently have the focus (possibly an instance of TextInput)
     pub focus_item: RefCell<crate::item_tree::ItemWeak>,
@@ -779,6 +783,8 @@ impl WindowInner {
             cursor_image_overlay: Default::default(),
             drag_image_overlay: Default::default(),
             has_active_animations: Default::default(),
+            #[cfg(feature = "std")]
+            frame_pacer: Default::default(),
             pinned_fields: Box::pin(WindowPinnedFields {
                 redraw_tracker,
                 window_properties_tracker,
@@ -1400,6 +1406,10 @@ impl WindowInner {
             }
         }
         aggregate
+    }
+
+    pub(crate) fn is_touch_tap(&self) -> bool {
+        self.touch_state.borrow().is_tap()
     }
 
     /// Called by the input code's internal timer to send an event that was delayed
@@ -2090,7 +2100,39 @@ impl WindowInner {
         Some(result)
     }
 
+    #[cfg(feature = "std")]
+    pub(crate) fn set_frame_rate_limit(&self, fps: u16) {
+        if self.frame_pacer.borrow_mut().set_limit(fps) {
+            self.window_adapter().request_redraw();
+        }
+    }
+
+    /// Coalesce early redraws without pausing input, timers, or the event loop.
+    #[cfg(feature = "std")]
+    pub fn begin_frame_if_due(&self, new_surface: bool) -> bool {
+        let decision = self.frame_pacer.borrow_mut().frame(new_surface);
+        match decision {
+            pacer::Frame::Draw => true,
+            pacer::Frame::Pending => false,
+            pacer::Frame::WakeIn(delay, token) => {
+                let weak = self.window_adapter_weak.clone();
+                self.context().single_shot(delay, move || {
+                    let Some(adapter) = weak.upgrade() else { return };
+                    let window = WindowInner::from_pub(adapter.window());
+                    if window.frame_pacer.borrow_mut().wake(token) {
+                        adapter.request_redraw();
+                    }
+                });
+                false
+            }
+        }
+    }
+
     pub(crate) fn has_active_animations(&self) -> bool {
+        #[cfg(feature = "std")]
+        if self.frame_pacer.borrow().deferred() {
+            return false;
+        }
         self.has_active_animations.get()
             || crate::animations::CURRENT_ANIMATION_DRIVER
                 .with(|driver| driver.has_active_animations())

@@ -20,7 +20,8 @@ pub(super) struct Slot {
     checked: Option<Instant>,
     metadata: Option<Instant>,
     pending: bool,
-    waiting_for_uid: bool,
+    waiting_for_uid: Option<Instant>,
+    offline_tried: bool,
     dirty: bool,
 }
 
@@ -32,9 +33,19 @@ impl Slot {
     pub(super) fn visible(&self, key: &Key) -> Option<PageData> {
         let mut data = self.data.clone()?;
         if *key == Key::Likes && !self.fresh() {
-            set_action(&mut data, "likes-refresh");
+            set_action(&mut data, if self.pending { "likes-refresh" } else { "likes-retry" });
         }
         Some(data)
+    }
+
+    // Изменение лайков во время запроса требует ровно одной повторной
+    // сверки. Ошибка при ожидании uid не должна зациклить повтор.
+    fn finish(&mut self, success: bool) -> bool {
+        self.pending = false;
+        self.waiting_for_uid = None;
+        let retry = std::mem::take(&mut self.dirty);
+        self.checked = (success && !retry).then(Instant::now);
+        retry
     }
 
     fn invalidate(&mut self) {
@@ -72,6 +83,8 @@ impl Library {
     pub(super) fn trim(&mut self) {
         self.collection.data = None;
         self.likes.data = None;
+        self.likes.offline_tried = false;
+        self.collection.offline_tried = false;
         self.warmed = false;
     }
 
@@ -143,6 +156,14 @@ fn align_collection(page: &mut PageData, liked: &[Track]) -> bool {
     true
 }
 
+// У снимка старого формата или другого входа подтверждён только UID.
+// Перепишем его при полной сверке. Не трогаем время свежего файла при
+// каждом старте, иначе полное обновление метаданных всё время откладывается.
+fn metadata_time(age: Duration, same_scope: bool) -> Option<Instant> {
+    if !same_scope { return None; }
+    Instant::now().checked_sub(age)
+}
+
 fn same_layout(a: &PageData, b: &PageData) -> bool {
     a.head.len() == b.head.len()
         && a.head.iter().zip(&b.head).all(|(l, r)| {
@@ -162,13 +183,14 @@ impl St {
             return;
         }
         Session::spawn(move |session| {
-            let Some((mut page, age)) = snapshot::load(&key, &uid) else { return };
+            let Some((mut page, age, scope)) = snapshot::load(&key, snapshot::Owner::Verified(&uid)) else { return };
             session.post(move || {
                 if now::uid() != uid {
                     return;
                 }
                 with(|s| {
                     let count = s.library.count;
+                    let current_scope = s.api.download_scope();
                     let slot = s.library.get_mut(&key).unwrap();
                     if slot.pending || slot.data.is_some() {
                         return;
@@ -178,7 +200,7 @@ impl St {
                             set_count(&mut page, n);
                         }
                     }
-                    slot.metadata = Instant::now().checked_sub(age);
+                    slot.metadata = metadata_time(age, scope == current_scope);
                     slot.data = Some(page);
                 });
             });
@@ -189,6 +211,8 @@ impl St {
         if !self.library.warmed && !now.uid.is_empty() && now.status == Status::Ready {
             self.library.warmed = true;
             self.warm(Key::Collection, now.uid.clone());
+            // Вкладка могла открыться до восстановления сети.
+            self.refresh_library_top();
         }
         let old_count = self.library.count;
         self.library.count = now.likes_count;
@@ -215,7 +239,7 @@ impl St {
             self.library.invalidate();
         }
         for key in [Key::Likes, Key::Collection] {
-            if !self.library.get(&key).is_some_and(|slot| slot.waiting_for_uid) {
+            if self.library.get(&key).is_none_or(|slot| slot.waiting_for_uid.is_none()) {
                 continue;
             }
             if !now.uid.is_empty() {
@@ -237,11 +261,38 @@ impl St {
             return;
         }
         self.library.likes.checked = None;
-        if let Some(page) = self.stack.last_mut().and_then(|e| e.data.as_mut()) {
-            set_action(page, "likes-refresh");
-            self.rebuild_block(0);
-        }
         self.fetch_library(Key::Likes);
+    }
+
+    /// Даже в авиарежиме не ждём ответа /account/status. Результат с диска
+    /// не подменяет начавшийся сетевой запрос, тот сам проверит uid.
+    fn wait_for_account(key: Key, started: Instant) {
+        let session = Session::current();
+        slint::Timer::single_shot(Duration::from_secs(12), move || {
+            if !session.active() || !now::uid().is_empty() { return; }
+            with(|s| {
+                if s.library.get(&key).is_some_and(|slot| slot.waiting_for_uid == Some(started)) {
+                    s.library_result(key, Err("Нет подключения".into()), true, None);
+                }
+            });
+        });
+    }
+
+    fn offline_library(&self, key: Key) {
+        let Some(scope) = self.api.download_scope() else { return };
+        Session::spawn(move |session| {
+            let Some((page, age, _)) = snapshot::load(&key, snapshot::Owner::Offline(&scope)) else { return };
+            session.post(move || {
+                if !now::uid().is_empty() { return; }
+                with(|s| {
+                    let Some(slot) = s.library.get(&key) else { return };
+                    if slot.pending || slot.data.is_some() || s.api.download_scope().as_ref() != Some(&scope) {
+                        return;
+                    }
+                    s.library_result(key, Ok(page), false, Instant::now().checked_sub(age));
+                });
+            });
+        });
     }
 
     pub(super) fn fetch_library(&mut self, key: Key) {
@@ -257,18 +308,34 @@ impl St {
         if slot.pending || slot.fresh() {
             return;
         }
-        slot.waiting_for_uid = uid.is_empty();
-        if slot.waiting_for_uid {
-            if matches!(self.player.state().status, Status::Failed(_)) {
+        if uid.is_empty() {
+            let failed = matches!(self.player.state().status, Status::Failed(_));
+            if !failed && slot.waiting_for_uid.is_none() {
+                let started = Instant::now();
+                slot.waiting_for_uid = Some(started);
+                Self::wait_for_account(key.clone(), started);
+            }
+            if !slot.offline_tried && slot.data.is_none() {
+                slot.offline_tried = true;
+                self.offline_library(key.clone());
+            }
+            if failed {
                 self.library_result(key, Err("Не удалось получить данные аккаунта".into()), true, None);
             }
             return;
         }
+        slot.waiting_for_uid = None;
         slot.pending = true;
         slot.dirty = false;
         let api = self.api.clone();
         let mut previous = slot.data.clone();
         let mut metadata = slot.metadata;
+        if key == Key::Likes && self.top().is_some_and(|e| e.key == key) {
+            if let Some(page) = self.stack.last_mut().and_then(|e| e.data.as_mut()) {
+                set_action(page, "likes-refresh");
+                self.rebuild_block(0);
+            }
+        }
         let count = self.library.count;
         let ticket = snapshot::reserve(&key);
         Session::spawn(move |session| {
@@ -278,9 +345,10 @@ impl St {
                     with(|s| s.library_result(key, result, complete, metadata));
                 });
             };
+            let scope = api.download_scope();
             if previous.is_none() {
-                if let Some((saved, age)) = snapshot::load(&key, &uid) {
-                    metadata = Instant::now().checked_sub(age);
+                if let Some((saved, age, saved_scope)) = snapshot::load(&key, snapshot::Owner::Verified(&uid)) {
+                    metadata = metadata_time(age, scope == saved_scope);
                     post(Ok(saved.clone()), false, metadata);
                     previous = Some(saved);
                 }
@@ -322,7 +390,7 @@ impl St {
             if let Ok(data) = result {
                 let changed = previous.as_ref().is_none_or(|prev| !same_layout(prev, &data));
                 if refresh_all || changed {
-                    snapshot::save(ticket, session, &key, &uid, &data);
+                    snapshot::save(ticket, session, &key, &uid, scope.as_deref(), &data);
                 }
             }
         });
@@ -339,27 +407,22 @@ impl St {
         let mut result = result;
         if let Ok(page) = &mut result {
             if !is_likes {
-                if let Some(likes) = self.library.likes.data.as_ref().filter(|_| self.library.likes.checked.is_some()) {
+                if let Some(likes) = self.library.likes.data.as_ref().filter(|_| {
+                    self.library.likes.checked.is_some() || !self.library.collection.pending
+                }) {
                     align_collection(page, likes.tracks());
                 } else if let Some(n) = self.library.count {
                     set_count(page, n);
                 }
             } else if !complete {
-                set_action(page, "likes-refresh");
+                set_action(page, if self.library.likes.pending { "likes-refresh" } else { "likes-retry" });
             }
         }
         let slot = self.library.get_mut(&key).unwrap();
         if result.is_ok() {
             slot.metadata = metadata;
         }
-        if complete {
-            slot.pending = false;
-            slot.waiting_for_uid = false;
-            if result.is_ok() {
-                slot.checked = (!slot.dirty).then(Instant::now);
-            }
-        }
-        let retry = complete && slot.dirty;
+        let retry = complete && slot.finish(result.is_ok());
         if let Ok(page) = &result {
             slot.data = Some(page.clone());
         }
@@ -393,7 +456,7 @@ impl St {
                 Err(_) => {}
             }
         }
-        if is_likes && complete {
+        if is_likes && (complete || !slot.pending) {
             if let Ok(data) = &result {
                 if let Some(page) = &mut self.library.collection.data {
                     align_collection(page, data.tracks());
@@ -431,6 +494,34 @@ pub(super) fn confirmed() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refresh_label_lives_only_during_a_request() {
+        let t = yamusic_core::api::parse_track(&serde_json::json!({"id":1, "title":"Трек"})).unwrap();
+        let data = likes_page(vec![t].into());
+        let mut slot = Slot { data: Some(data), ..Default::default() };
+        let label = |s: &Slot| s.visible(&Key::Likes).unwrap().head[0].text.clone();
+        assert_eq!(label(&slot), "likes-retry");
+        slot.pending = true;
+        assert_eq!(label(&slot), "likes-refresh");
+        slot.pending = false;
+        assert_eq!(label(&slot), "likes-retry");
+        slot.checked = Some(Instant::now());
+        assert_eq!(label(&slot), "likes");
+    }
+
+    #[test]
+    fn one_retry_even_after_failure_and_no_refresh_of_old_cache_age() {
+        let mut slot = Slot { pending: true, ..Default::default() };
+        slot.invalidate();
+        slot.invalidate();
+        assert!(slot.finish(false));
+        assert!(!slot.finish(false));
+        assert!(slot.checked.is_none() && slot.waiting_for_uid.is_none() && !slot.pending);
+        assert!(metadata_time(Duration::ZERO, false).is_none());
+        let age = Duration::from_secs(2);
+        assert!(metadata_time(age, true).is_none_or(|t| t.elapsed() >= age));
+    }
+
     #[test]
     fn synced_count_matches_all_playable_likes() {
         let list: Vec<_> = (1..=409)

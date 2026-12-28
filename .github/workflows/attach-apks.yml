@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   attach:
-    if: github.ref == 'refs/heads/main' && github.repository == 'ExtraTools/YandereMusic'
+    if: github.ref == 'refs/heads/main' && github.repository_id == '1511225233'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -73,10 +73,20 @@ jobs:
             fi
             win="windows/$version"
             if [[ -d "$win" ]]; then
-              files+=("$win/YandereMusic-$version-Windows-x64-Setup.exe"
-                      "$win/YandereMusic-$version-Windows-x64-Portable.zip")
-              if [[ -f "$win/yamusic-rs.exe" ]]; then
-                files+=("$win/yamusic-rs.exe")
+              stem="YandexMusicRS-$version-Windows-x64"
+              if [[ $version =~ ^2\.[012](\.|$) ]]; then
+                stem="YandereMusic-$version-Windows-x64"
+              fi
+              files+=("$win/$stem-Setup.exe" "$win/$stem-Portable.zip")
+              # В 2.3 сохраняем имя, видимое старым клиентам. В будущем
+              # архив сможет перейти на Service-Updater.exe без дубля.
+              service="yamusic-rs.exe"
+              if [[ -f "$win/Service-Updater.exe" ]]; then
+                [[ "$version" != 2.3 && ! -e "$win/$service" ]]
+                service="Service-Updater.exe"
+              fi
+              if [[ -f "$win/$service" ]]; then
+                files+=("$win/$service")
               fi
             fi
             (( ${#files[@]} > 0 ))
@@ -87,13 +97,17 @@ jobs:
               name=${file##*/}
               # При повторе пары версий суффикс сборки нужен только в архиве.
               name=${name/-build$build-arm64.ympatch/-arm64.ympatch}
+              label=""
+              if [[ $name == yamusic-rs.exe || $name == Service-Updater.exe ]]; then
+                label="НЕ УСТАНАВЛИВАТЬ — служебный файл обновления"
+              fi
               if ! jq -e --arg n "$name" 'any(.assets[]; .name == $n)' <<< "$draft" >/dev/null; then
                 gh api "$endpoint" | jq -e --arg tag "$tag" '.draft and .tag_name == $tag' >/dev/null
                 curl --fail --silent --show-error --retry 2 -H "Authorization: Bearer $GH_TOKEN" \
                   -H 'Content-Type: application/octet-stream' --data-binary "@$file" \
-                  "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$id/assets?name=$name" >/dev/null
+                  "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$id/assets?name=$name&label=$(jq -rn --arg label "$label" '$label|@uri')" >/dev/null
               fi
-              gh api "$endpoint" | jq -e --arg n "$name" --arg digest "sha256:$sha" \
-                '.draft and any(.assets[]; .name == $n and .digest == $digest)' >/dev/null
+              gh api "$endpoint" | jq -e --arg n "$name" --arg digest "sha256:$sha" --arg label "$label" \
+                '.draft and any(.assets[]; .name == $n and .digest == $digest and ($label == "" or .label == $label))' >/dev/null
             done
           done

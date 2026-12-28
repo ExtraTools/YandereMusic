@@ -74,7 +74,7 @@ impl Home {
         ui.set_wheel(ModelRc::from(model));
         // У оригинала по центру вторая карточка, первая выглядывает слева.
         if self.wheel.len() > 1 {
-            ui.set_wheel_offset(ui.get_wheel_home());
+            ui.invoke_center_wheel();
         }
     }
 }

@@ -3,12 +3,12 @@ diff -ruN a/i-slint-compiler/builtin_elements.rs b/i-slint-compiler/builtin_elem
 +++ i-slint-compiler/builtin_elements.rs
 @@ -896,6 +896,8 @@
          in property <ImageRendering> image-rendering;
- 
+
          @deprecated in property <angle> rotation-angle <=> transform-rotation;
 +        /// A callback that's invoked on a press of the right mouse button.
 +        callback right-clicked();
      } }
- 
+
      item! { ClippedImage: ImageItem {
 @@ -1270,6 +1272,16 @@
          in property <string> default-font-family;
@@ -38,7 +38,7 @@ diff -ruN a/i-slint-compiler/builtin_elements.rs b/i-slint-compiler/builtin_elem
 +        callback clicked();
 +        /// A callback that's invoked on a press of the right mouse button.
 +        callback right-clicked();
- 
+
          /// Selects the text between two UTF-8 byte offsets.
          /// `anchor` is the end of the selection that stays put and `focus` the end the cursor moves to,
 diff -ruN a/i-slint-compiler/expression_tree.rs b/i-slint-compiler/expression_tree.rs
@@ -72,12 +72,28 @@ diff -ruN a/i-slint-compiler/passes/apply_default_properties_from_style.rs b/i-s
                      elem.set_binding_if_not_set("default-color".into(), || Expression::Cast {
                          from: Expression::PropertyReference(NamedReference::new(
                              &palette.root_element,
+diff -ruN a/i-slint-core/api.rs b/i-slint-core/api.rs
+--- i-slint-core/api.rs
++++ i-slint-core/api.rs
+@@ -801,6 +801,12 @@
+         Ok(dispatch_result)
+     }
+
++    /// Limit Skia presentation for this window. Zero restores system timing.
++    #[cfg(feature = "std")]
++    pub fn set_frame_rate_limit(&self, fps: u16) {
++        self.0.set_frame_rate_limit(fps)
++    }
++
+     /// Returns true if an active animation may change what this window renders.
+     pub fn has_active_animations(&self) -> bool {
+         self.0.has_active_animations()
 diff -ruN a/i-slint-core/input.rs b/i-slint-core/input.rs
 --- i-slint-core/input.rs
 +++ i-slint-core/input.rs
 @@ -1500,6 +1500,11 @@
  }
- 
+
  impl MouseInputState {
 +    /// Whether `item` has the mouse grab.
 +    pub(crate) fn has_grab(&self, item: &ItemRc) -> bool {
@@ -87,14 +103,137 @@ diff -ruN a/i-slint-core/input.rs b/i-slint-core/input.rs
      /// Return the item in the top of the stack
      fn top_item(&self) -> Option<ItemRc> {
          self.item_stack.last().and_then(|x| x.0.upgrade())
+@@ -1828,7 +1833,10 @@
+     let accepted_by_other_item = Option::zip(result.item_stack.last(), delaying_item)
+         .is_none_or(|((accepting_item, _), delaying_item)| accepting_item != delaying_item);
+     let delaying_item_still_undecided = is_move && !result.grabbed;
++    // Finger cancellation (including before Flickable's press timeout) is
++    // terminal. Drop the pending press instead of replaying it on the next tap.
+     if mouse_input_state.delayed.is_some()
++        && !matches!(mouse_event, MouseEvent::Exit)
+         && !moved_outside_delaying_item
+         && (!accepted || accepted_by_other_item || delaying_item_still_undecided)
+     {
+@@ -2375,6 +2383,8 @@
+ /// that platform gesture recognition (e.g. macOS trackpad) produces.
+ pub(crate) struct TouchState {
+     active_touches: TouchMap,
++    /// Maximum excursion matters even when a delayed press is replayed at UP.
++    tap_origin: Option<LogicalPoint>,
+     /// The finger forwarded as mouse events during single-touch.
+     primary_touch_id: Option<i32>,
+     gesture_state: GestureRecognitionState,
+@@ -2384,6 +2394,7 @@
+     fn default() -> Self {
+         Self {
+             active_touches: TouchMap::default(),
++            tap_origin: None,
+             primary_touch_id: None,
+             gesture_state: GestureRecognitionState::Idle,
+         }
+@@ -2391,6 +2402,10 @@
+ }
+
+ impl TouchState {
++    pub(crate) fn is_tap(&self) -> bool {
++        self.tap_origin.is_some()
++    }
++
+     /// Minimum movement (in logical pixels) before two fingers are recognized as a pinch.
+     const PINCH_THRESHOLD: f32 = 8.0;
+
+@@ -2455,6 +2470,20 @@
+         event_time: Option<crate::animations::Instant>,
+         history: TouchHistory,
+     ) -> TouchEventBuffer {
++        // Observe the raw path before Flickable or a gesture handler delays the
++        // down event. Dropping click eligibility must not drop the drag's UP.
++        if phase == TouchPhase::Started {
++            self.tap_origin = (self.active_touches.len() == 0).then_some(position);
++        } else if let Some(start) = self.tap_origin {
++            let exceeds_slop = |p: LogicalPoint| {
++                (p.x - start.x).abs() > 8 as Coord || (p.y - start.y).abs() > 8 as Coord
++            };
++            if phase == TouchPhase::Cancelled || exceeds_slop(position)
++                || history.history.iter().any(|(p, _)| exceeds_slop(*p))
++            {
++                self.tap_origin = None;
++            }
++        }
+         let mut events = TouchEventBuffer::new();
+         match phase {
+             TouchPhase::Started => self.process_started(id, position, &mut events),
+@@ -2638,13 +2667,18 @@
+             GestureRecognitionState::Idle => {
+                 if self.primary_touch_id == Some(id) {
+                     self.primary_touch_id = None;
+-                    events.push(MouseEvent::Released {
+-                        position,
+-                        button: PointerEventButton::Left,
+-                        click_count: 0,
+-                        touch_finger_id: id + 1,
+-                        event_time: None,
+-                    });
++                    // Android may take ownership of a bottom or back gesture
++                    // without delivering a single move. Released would click
++                    // the target. Exit alone cancels the grab and the press.
++                    if !is_cancelled {
++                        events.push(MouseEvent::Released {
++                            position,
++                            button: PointerEventButton::Left,
++                            click_count: 0,
++                            touch_finger_id: id + 1,
++                            event_time: None,
++                        });
++                    }
+                     events.push(MouseEvent::Exit);
+                 }
+             }
+@@ -2921,7 +2955,11 @@
+
+         let evs =
+             state.process(1, pt(100.0, 200.0), TouchPhase::Cancelled, None, Default::default());
+-        assert_eq!(classify(&evs), vec![Ev::Released(100.0, 200.0), Ev::Exit]);
++        assert_eq!(classify(&evs), vec![Ev::Exit]);
++        let evs = state.process(1, pt(100., 200.), TouchPhase::Started, None, Default::default());
++        assert_eq!(classify(&evs), vec![Ev::Pressed(100., 200.)]);
++        let evs = state.process(1, pt(100., 200.), TouchPhase::Ended, None, Default::default());
++        assert_eq!(classify(&evs), vec![Ev::Released(100., 200.), Ev::Exit]);
+     }
+
+     #[test]
 diff -ruN a/i-slint-core/items/flickable.rs b/i-slint-core/items/flickable.rs
 --- i-slint-core/items/flickable.rs
 +++ i-slint-core/items/flickable.rs
-@@ -74 +74,2 @@
+@@ -71,7 +71,8 @@
+ const VELOCITY_TRACKER_SAMPLES: usize = 20;
+ /// How long a pause between two tracked move samples is still considered part of the same
+ /// flick
 -const MOMENTUM_RETAIN_TIMEOUT: Duration = Duration::from_millis(100);
 +const MOMENTUM_RETAIN_TIMEOUT: Duration =
 +    Duration::from_millis(if cfg!(target_os = "android") { 250 } else { 100 });
-@@ -1274 +1275,6 @@
+
+ // https://github.com/androidx/androidx/blob/6c35dc9bdc74b5521a03319c5d98dc4dcfc3a4f9/compose/animation/animation-core/src/commonMain/kotlin/androidx/compose/animation/core/VectorizedAnimationSpec.kt#L801
+ // https://github.com/androidx/androidx/blob/6c35dc9bdc74b5521a03319c5d98dc4dcfc3a4f9/compose/animation/animation-core/src/commonMain/kotlin/androidx/compose/animation/core/AnimationSpec.kt#L144-L145
+@@ -363,6 +364,14 @@
+     /// Whether the event may pan this Flickable, given that `interactive` and
+     /// `mouse-drag-pan-enabled` can disable it.
+     fn accepts_pan_event(self: Pin<&Self>, event: &MouseEvent) -> bool {
++        // A child slider can disable panning from its delayed Down handler.
++        // Still finish an already observed press. Otherwise the next hover
++        // or tap scrolls the page as if the finger had never been released.
++        if matches!(event, MouseEvent::Released { .. } | MouseEvent::Exit)
++            && self.data.inner.try_borrow().is_ok_and(|i| i.pressed_mouse_state.is_some())
++        {
++            return true;
++        }
+         match event {
+             MouseEvent::Wheel { .. } => true,
+             MouseEvent::Pressed { .. } | MouseEvent::Moved { .. } | MouseEvent::Released { .. } => {
+@@ -1271,7 +1280,12 @@
+                 let content_y = (Flickable::FIELD_OFFSETS.content_y()).apply_pin(flick);
+                 content_y.remove_binding(); // Stop animation by removing the binding
+
 -                if inner.capture_events.is_some() {
 +                // Палец, остановивший инерцию, остаётся у списка до отпускания.
 +                // Завершённая анимация тоже может храниться в running_animation,
@@ -102,7 +241,13 @@ diff -ruN a/i-slint-core/items/flickable.rs b/i-slint-core/items/flickable.rs
 +                if inner.capture_events.is_some()
 +                    || (event.is_from_touch() && inner.retained_velocity != Velocity::zero())
 +                {
-@@ -1456 +1462,13 @@
+                     InputEventFilterResult::Intercept
+                 } else {
+                     InputEventFilterResult::DelayForwarding(FORWARD_DELAY.as_millis() as _)
+@@ -1453,7 +1467,19 @@
+                 // the mouse in the flickables coordinate system and never the content coordinate
+                 // system.
+                 if let Some((_pressed_time, pressed_position)) = inner.pressed_mouse_state {
 -                    let is_capturing = inner.capture_events.is_some_and(|f| {
 +                    // При остановке захват произошёл ещё до движения пальца.
 +                    // Дрожание в пределах порога не должно снова разгонять список.
@@ -117,17 +262,26 @@ diff -ruN a/i-slint-core/items/flickable.rs b/i-slint-core/items/flickable.rs
 +                        return InputEventResult::GrabMouse;
 +                    }
 +                    let is_capturing = !stopping && inner.capture_events.is_some_and(|f| {
+                         matches!(f, CaptureEvents::MouseStart | CaptureEvents::MouseMove)
+                     });
+                     let tracking_delta =
 diff -ruN a/i-slint-core/items/flickable/animation.rs b/i-slint-core/items/flickable/animation.rs
 --- i-slint-core/items/flickable/animation.rs
 +++ i-slint-core/items/flickable/animation.rs
-@@ -135,5 +135 @@
+@@ -132,16 +132,21 @@
+         carry_momentum: AutoBool,
+     ) -> f32 {
+         let cm = match carry_momentum {
 -            #[cfg(target_os = "ios")]
 -            AutoBool::Auto => true,
 -            // On Android this momentum carry does not exist
 -            #[cfg(not(target_os = "ios"))]
 -            AutoBool::Auto => false,
 +            AutoBool::Auto => cfg!(any(target_os = "ios", target_os = "android")),
-@@ -144 +140,10 @@
+             AutoBool::On => true,
+             AutoBool::Off => false,
+         };
+         let same_direction = new_estimated_velocity.signum() == current_velocity.signum();
 -        if cm && same_direction { current_velocity } else { 0. }
 +        if !cm || !same_direction {
 +            return 0.;
@@ -139,6 +293,9 @@ diff -ruN a/i-slint-core/items/flickable/animation.rs b/i-slint-core/items/flick
 +        } else {
 +            current_velocity
 +        }
+     }
+
+     /// Whether to bounce or not depending on the bounce variable
 diff -ruN a/i-slint-core/items/image.rs b/i-slint-core/items/image.rs
 --- i-slint-core/items/image.rs
 +++ i-slint-core/items/image.rs
@@ -169,7 +326,7 @@ diff -ruN a/i-slint-core/items/image.rs b/i-slint-core/items/image.rs
      animation: OnceBox<ImageAnimationSlot>,
  }
 @@ -83,21 +84,29 @@
- 
+
      fn input_event_filter_before_children(
          self: Pin<&Self>,
 -        _: &MouseEvent,
@@ -185,7 +342,7 @@ diff -ruN a/i-slint-core/items/image.rs b/i-slint-core/items/image.rs
 +            InputEventFilterResult::ForwardAndIgnore
 +        }
      }
- 
+
      fn input_event(
          self: Pin<&Self>,
 -        _: &MouseEvent,
@@ -200,17 +357,17 @@ diff -ruN a/i-slint-core/items/image.rs b/i-slint-core/items/image.rs
 +        }
          InputEventResult::EventIgnored
      }
- 
+
 @@ -214,6 +223,7 @@
      pub horizontal_tiling: Property<ImageTiling>,
      pub vertical_tiling: Property<ImageTiling>,
- 
+
 +    pub right_clicked: Callback<VoidArg>,
      pub cached_rendering_data: CachedRenderingData,
      animation: OnceBox<ImageAnimationSlot>,
  }
 @@ -255,21 +265,29 @@
- 
+
      fn input_event_filter_before_children(
          self: Pin<&Self>,
 -        _: &MouseEvent,
@@ -226,7 +383,7 @@ diff -ruN a/i-slint-core/items/image.rs b/i-slint-core/items/image.rs
 +            InputEventFilterResult::ForwardAndIgnore
 +        }
      }
- 
+
      fn input_event(
          self: Pin<&Self>,
 -        _: &MouseEvent,
@@ -241,7 +398,7 @@ diff -ruN a/i-slint-core/items/image.rs b/i-slint-core/items/image.rs
 +        }
          InputEventResult::EventIgnored
      }
- 
+
 @@ -422,3 +440,7 @@
          _slot.0.borrow_mut().take();
      }
@@ -268,7 +425,15 @@ diff -ruN a/i-slint-core/items/input_items.rs b/i-slint-core/items/input_items.r
          match event {
              MouseEvent::Pressed { position, button, touch_finger_id, .. } => {
                  self.grabbed.set(true);
-@@ -862,6 +870,14 @@
+@@ -161,6 +169,7 @@
+                 let geometry = self_rc.geometry();
+                 if *button == PointerEventButton::Left
+                     && LogicalRect::new(LogicalPoint::default(), geometry.size).contains(*position)
++                    && (*touch_finger_id == 0 || window_adapter.window().0.is_touch_tap())
+                     && self.pressed()
+                 {
+                     Self::FIELD_OFFSETS.clicked().apply_pin(self).call(&());
+@@ -862,6 +871,14 @@
                      .pressed_position()
                      .apply_pin(self)
                      .set(crate::lengths::logical_position_to_api(*position));
@@ -304,8 +469,8 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
      pub link_color: Property<Color>,
      pub selectable: Property<bool>,
      pub selection_background_color: Property<Color>,
-@@ -338,11 +345,18 @@
- 
+@@ -338,16 +345,199 @@
+
      fn input_event_filter_before_children(
          self: Pin<&Self>,
 -        _: &MouseEvent,
@@ -324,77 +489,18 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
 +        }
          InputEventFilterResult::ForwardEvent
      }
- 
-@@ -354,73 +368,22 @@
-         self_rc: &ItemRc,
-         cursor: &mut super::MouseCursorInner,
-     ) -> InputEventResult {
--        #[cfg(feature = "shared-parley")]
--        let renderer = window_adapter.renderer();
--        #[cfg(feature = "shared-parley")]
--        let scale_factor = crate::lengths::ScaleFactor::new(
--            WindowInner::from_pub(window_adapter.window()).scale_factor(),
--        );
--        #[cfg(feature = "shared-parley")]
--        let find_link = |position: &LogicalPoint| {
--            crate::textlayout::sharedparley::link_under_cursor(
--                scale_factor,
--                self,
--                self_rc,
--                LogicalSize::from_lengths(self.width(), self.height()),
--                *position * scale_factor,
--                window_adapter.window(),
--                renderer.text_layout_cache(),
--            )
--        };
--        #[cfg(feature = "shared-parley")]
--        // The offsets come from the parley layout, so a renderer drawing another one (the
--        // software renderer with a bitmap font) gets no mouse selection.
--        if self.selectable() && renderer.text_has_parley_layout(self, self_rc) {
--            let offset_at = |position: &LogicalPoint| {
--                crate::textlayout::sharedparley::byte_offset_under_cursor(
--                    scale_factor,
--                    self,
--                    self_rc,
--                    LogicalSize::from_lengths(self.width(), self.height()),
--                    *position * scale_factor,
--                    window_adapter.window(),
--                    renderer.text_layout_cache(),
--                )
--            };
--            if let Some(result) = self.selection_mouse_event(
--                event,
--                &find_link,
--                &offset_at,
--                cursor,
--                window_adapter,
--                self_rc,
--            ) {
--                return result;
--            }
--        } else {
--            // A selection under way ends when `selectable` goes.
--            self.mouse_selection.take();
+
+     #[cfg_attr(not(feature = "shared-parley"), allow(unused))]
+     fn input_event(
++        self: Pin<&Self>,
++        event: &MouseEvent,
++        window_adapter: &Rc<dyn WindowAdapter>,
++        self_rc: &ItemRc,
++        cursor: &mut super::MouseCursorInner,
++    ) -> InputEventResult {
 +        if CLICK_THROUGH.get() {
 +            return InputEventResult::EventIgnored;
-         }
--        match event {
--            #[cfg(feature = "shared-parley")]
--            MouseEvent::Released { position, button: PointerEventButton::Left, .. } => {
--                if let Some(link) = find_link(position) {
--                    *cursor = super::MouseCursorInner::BuiltIn(super::BuiltInMouseCursor::Pointer);
--                    Self::FIELD_OFFSETS.link_clicked().apply_pin(self).call(&(link.into(),));
--                }
--                InputEventResult::EventAccepted
--            }
--            #[cfg(feature = "shared-parley")]
--            MouseEvent::Moved { position, .. }
--            | MouseEvent::Pressed { position, .. }
--            | MouseEvent::Released { position, .. } => {
--                if find_link(position).is_some() {
--                    *cursor = super::MouseCursorInner::BuiltIn(super::BuiltInMouseCursor::Pointer);
--                }
--                InputEventResult::EventAccepted
++        }
 +        if matches!(event, MouseEvent::Exit) {
 +            Self::FIELD_OFFSETS.has_hover().apply_pin(self).set(false);
 +        } else if event.position().is_some() {
@@ -405,131 +511,176 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
 +            if right_clicked.has_handler() {
 +                right_clicked.call(&());
 +                return InputEventResult::EventAccepted;
-             }
--            _ => InputEventResult::EventIgnored,
-         }
++            }
++        }
 +        self.mouse_event(event, window_adapter, self_rc, cursor)
-     }
- 
-     fn capture_key_event(
-@@ -446,10 +409,8 @@
-                 self.copy_clipboard(window_adapter, Clipboard::DefaultClipboard);
-                 KeyEventResult::EventAccepted
-             }
--            Some(StandardShortcut::SelectAll) => {
--                self.select_all();
--                KeyEventResult::EventAccepted
--            }
++    }
++
++    fn capture_key_event(
++        self: Pin<&Self>,
++        _: &InternalKeyEvent,
++        _window_adapter: &Rc<dyn WindowAdapter>,
++        _self_rc: &ItemRc,
++    ) -> KeyEventResult {
++        KeyEventResult::EventIgnored
++    }
++
++    fn key_event(
++        self: Pin<&Self>,
++        event: &InternalKeyEvent,
++        window_adapter: &Rc<dyn WindowAdapter>,
++        _self_rc: &ItemRc,
++    ) -> KeyEventResult {
++        if !self.selectable() || event.event_type != KeyEventType::KeyPressed {
++            return KeyEventResult::EventIgnored;
++        }
++        match event.shortcut() {
++            Some(StandardShortcut::Copy) => {
++                self.copy_clipboard(window_adapter, Clipboard::DefaultClipboard);
++                KeyEventResult::EventAccepted
++            }
 +            // The window selects all the text in it, as a browser does.
 +            Some(StandardShortcut::SelectAll) => KeyEventResult::EventIgnored,
-             _ => KeyEventResult::EventIgnored,
-         }
-     }
-@@ -473,6 +434,7 @@
-             FocusEvent::FocusOut(reason) => {
-                 if !matches!(reason, FocusReason::WindowActivation | FocusReason::PopupActivation) {
-                     self.clear_selection();
++            _ => KeyEventResult::EventIgnored,
++        }
++    }
++
++    fn focus_event(
++        self: Pin<&Self>,
++        event: &FocusEvent,
++        _window_adapter: &Rc<dyn WindowAdapter>,
++        _self_rc: &ItemRc,
++    ) -> FocusEventResult {
++        match event {
++            // A selecting press takes the focus, as in a `TextInput`, so that at most one item
++            // shows a mouse selection. Tabbing skips the text: there is nothing to type into.
++            FocusEvent::FocusIn(reason) => {
++                if self.selectable() && *reason != FocusReason::TabNavigation {
++                    FocusEventResult::FocusAccepted
++                } else {
++                    FocusEventResult::FocusIgnored
++                }
++            }
++            FocusEvent::FocusOut(reason) => {
++                if !matches!(reason, FocusReason::WindowActivation | FocusReason::PopupActivation) {
++                    self.clear_selection();
 +                    clear_group();
-                 }
-                 FocusEventResult::FocusAccepted
-             }
-@@ -515,9 +477,9 @@
-         crate::items::WindowItem::resolved_font_request(
-             self_rc,
-             self.default_font_family(),
--            Default::default(),
++                }
++                FocusEventResult::FocusAccepted
++            }
++        }
++    }
++
++    fn render(
++        self: Pin<&Self>,
++        backend: &mut &mut dyn ItemRenderer,
++        self_rc: &ItemRc,
++        size: LogicalSize,
++    ) -> RenderingResult {
++        (*backend).draw_text(self, self_rc, size, &self.cached_rendering_data);
++        RenderingResult::ContinueRenderingChildren
++    }
++
++    fn bounding_rect(
++        self: core::pin::Pin<&Self>,
++        _window_adapter: &Rc<dyn WindowAdapter>,
++        _self_rc: &ItemRc,
++        geometry: LogicalRect,
++    ) -> LogicalRect {
++        geometry
++    }
++
++    fn clips_children(self: Pin<&Self>) -> bool {
++        false
++    }
++}
++
++impl ItemConsts for StyledTextItem {
++    const cached_rendering_data_offset: const_field_offset::FieldOffset<
++        StyledTextItem,
++        CachedRenderingData,
++    > = StyledTextItem::FIELD_OFFSETS.cached_rendering_data().as_unpinned_projection();
++}
++
++impl HasFont for StyledTextItem {
++    fn font_request(self: Pin<&Self>, self_rc: &crate::items::ItemRc) -> FontRequest {
++        crate::items::WindowItem::resolved_font_request(
++            self_rc,
++            self.default_font_family(),
 +            self.font_weight(),
-             self.default_font_size(),
--            Default::default(),
++            self.default_font_size(),
 +            self.letter_spacing(),
-             Default::default(),
-         )
-     }
-@@ -553,11 +515,11 @@
-     }
- 
-     fn wrap(self: Pin<&Self>) -> TextWrap {
--        TextWrap::WordWrap
++            Default::default(),
++        )
++    }
++}
++
++impl RenderString for StyledTextItem {
++    fn text(self: Pin<&Self>) -> PlainOrStyledText {
++        PlainOrStyledText::Styled(self.text())
++    }
++
++    fn max_lines(self: Pin<&Self>) -> i32 {
++        Self::FIELD_OFFSETS.max_lines().apply_pin(self).get()
++    }
++
++    fn link_color(self: Pin<&Self>) -> Color {
++        self.link_color()
++    }
++}
++
++impl RenderText for StyledTextItem {
++    fn target_size(self: Pin<&Self>) -> LogicalSize {
++        LogicalSize::from_lengths(self.width(), self.height())
++    }
++
++    fn color(self: Pin<&Self>) -> Brush {
++        self.default_color()
++    }
++
++    fn alignment(
++        self: Pin<&Self>,
++    ) -> (super::TextHorizontalAlignment, super::TextVerticalAlignment) {
++        (self.horizontal_alignment(), self.vertical_alignment())
++    }
++
++    fn wrap(self: Pin<&Self>) -> TextWrap {
 +        self.wrap()
-     }
- 
-     fn overflow(self: Pin<&Self>) -> TextOverflow {
--        TextOverflow::Clip
++    }
++
++    fn overflow(self: Pin<&Self>) -> TextOverflow {
 +        self.overflow()
-     }
- 
-     fn is_markdown(self: Pin<&Self>) -> bool {
-@@ -574,6 +536,94 @@
- }
- 
- impl StyledTextItem {
++    }
++
++    fn is_markdown(self: Pin<&Self>) -> bool {
++        true
++    }
++
++    fn selection(self: Pin<&Self>) -> Option<crate::item_rendering::TextSelection> {
++        Some(crate::item_rendering::TextSelection {
++            range: self.selection_range()?,
++            background: self.selection_background_color(),
++            foreground: self.selection_foreground_color(),
++        })
++    }
++}
++
++impl StyledTextItem {
 +    #[cfg_attr(not(feature = "shared-parley"), allow(unused))]
 +    fn mouse_event(
-+        self: Pin<&Self>,
-+        event: &MouseEvent,
-+        window_adapter: &Rc<dyn WindowAdapter>,
-+        self_rc: &ItemRc,
-+        cursor: &mut super::MouseCursorInner,
-+    ) -> InputEventResult {
-+        #[cfg(feature = "shared-parley")]
-+        let renderer = window_adapter.renderer();
-+        #[cfg(feature = "shared-parley")]
-+        let scale_factor = crate::lengths::ScaleFactor::new(
-+            WindowInner::from_pub(window_adapter.window()).scale_factor(),
-+        );
-+        #[cfg(feature = "shared-parley")]
-+        let find_link = |position: &LogicalPoint| {
-+            crate::textlayout::sharedparley::link_under_cursor(
-+                scale_factor,
-+                self,
-+                self_rc,
-+                LogicalSize::from_lengths(self.width(), self.height()),
-+                *position * scale_factor,
-+                window_adapter.window(),
-+                renderer.text_layout_cache(),
-+            )
-+        };
-+        #[cfg(feature = "shared-parley")]
-+        // The offsets come from the parley layout, so a renderer drawing another one (the
-+        // software renderer with a bitmap font) gets no mouse selection.
-+        if self.selectable() && renderer.text_has_parley_layout(self, self_rc) {
-+            let offset_at = |position: &LogicalPoint| {
-+                crate::textlayout::sharedparley::byte_offset_under_cursor(
-+                    scale_factor,
-+                    self,
-+                    self_rc,
-+                    LogicalSize::from_lengths(self.width(), self.height()),
-+                    *position * scale_factor,
-+                    window_adapter.window(),
-+                    renderer.text_layout_cache(),
-+                )
-+            };
-+            if let Some(result) = self.selection_mouse_event(
-+                event,
-+                &find_link,
-+                &offset_at,
-+                cursor,
-+                window_adapter,
-+                self_rc,
-+            ) {
-+                return result;
-+            }
-+        } else {
-+            // A selection under way ends when `selectable` goes.
-+            self.mouse_selection.take();
-+        }
-+        match event {
-+            #[cfg(feature = "shared-parley")]
-+            MouseEvent::Released { position, button: PointerEventButton::Left, .. } => {
-+                if let Some(link) = find_link(position) {
-+                    *cursor = super::MouseCursorInner::BuiltIn(super::BuiltInMouseCursor::Pointer);
-+                    Self::FIELD_OFFSETS.link_clicked().apply_pin(self).call(&(link.into(),));
+         self: Pin<&Self>,
+         event: &MouseEvent,
+         window_adapter: &Rc<dyn WindowAdapter>,
+@@ -407,14 +597,25 @@
+                 if let Some(link) = find_link(position) {
+                     *cursor = super::MouseCursorInner::BuiltIn(super::BuiltInMouseCursor::Pointer);
+                     Self::FIELD_OFFSETS.link_clicked().apply_pin(self).call(&(link.into(),));
 +                } else if self.is_clickable() || !self.selectable() {
 +                    Self::FIELD_OFFSETS.clicked().apply_pin(self).call(&());
 +                } else {
 +                    click_through(window_adapter, to_window(self_rc, *position));
-+                }
-+                InputEventResult::EventAccepted
+                 }
+                 InputEventResult::EventAccepted
 +            }
 +            // Other buttons go to the items below, a `TouchArea` with a context menu among them.
 +            #[cfg(feature = "shared-parley")]
@@ -537,35 +688,186 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
 +                if *button != PointerEventButton::Left =>
 +            {
 +                InputEventResult::EventIgnored
-+            }
-+            #[cfg(feature = "shared-parley")]
-+            MouseEvent::Moved { position, .. }
-+            | MouseEvent::Pressed { position, .. }
-+            | MouseEvent::Released { position, .. } => {
+             }
+             #[cfg(feature = "shared-parley")]
+             MouseEvent::Moved { position, .. }
+             | MouseEvent::Pressed { position, .. }
+             | MouseEvent::Released { position, .. } => {
+-                if find_link(position).is_some() {
 +                if find_link(position).is_some() || self.is_clickable() {
-+                    *cursor = super::MouseCursorInner::BuiltIn(super::BuiltInMouseCursor::Pointer);
-+                }
-+                InputEventResult::EventAccepted
-+            }
-+            _ => InputEventResult::EventIgnored,
-+        }
-+    }
-+
+                     *cursor = super::MouseCursorInner::BuiltIn(super::BuiltInMouseCursor::Pointer);
+                 }
+                 InputEventResult::EventAccepted
+@@ -423,157 +624,6 @@
+         }
+     }
+
+-    fn capture_key_event(
+-        self: Pin<&Self>,
+-        _: &InternalKeyEvent,
+-        _window_adapter: &Rc<dyn WindowAdapter>,
+-        _self_rc: &ItemRc,
+-    ) -> KeyEventResult {
+-        KeyEventResult::EventIgnored
+-    }
+-
+-    fn key_event(
+-        self: Pin<&Self>,
+-        event: &InternalKeyEvent,
+-        window_adapter: &Rc<dyn WindowAdapter>,
+-        _self_rc: &ItemRc,
+-    ) -> KeyEventResult {
+-        if !self.selectable() || event.event_type != KeyEventType::KeyPressed {
+-            return KeyEventResult::EventIgnored;
+-        }
+-        match event.shortcut() {
+-            Some(StandardShortcut::Copy) => {
+-                self.copy_clipboard(window_adapter, Clipboard::DefaultClipboard);
+-                KeyEventResult::EventAccepted
+-            }
+-            Some(StandardShortcut::SelectAll) => {
+-                self.select_all();
+-                KeyEventResult::EventAccepted
+-            }
+-            _ => KeyEventResult::EventIgnored,
+-        }
+-    }
+-
+-    fn focus_event(
+-        self: Pin<&Self>,
+-        event: &FocusEvent,
+-        _window_adapter: &Rc<dyn WindowAdapter>,
+-        _self_rc: &ItemRc,
+-    ) -> FocusEventResult {
+-        match event {
+-            // A selecting press takes the focus, as in a `TextInput`, so that at most one item
+-            // shows a mouse selection. Tabbing skips the text: there is nothing to type into.
+-            FocusEvent::FocusIn(reason) => {
+-                if self.selectable() && *reason != FocusReason::TabNavigation {
+-                    FocusEventResult::FocusAccepted
+-                } else {
+-                    FocusEventResult::FocusIgnored
+-                }
+-            }
+-            FocusEvent::FocusOut(reason) => {
+-                if !matches!(reason, FocusReason::WindowActivation | FocusReason::PopupActivation) {
+-                    self.clear_selection();
+-                }
+-                FocusEventResult::FocusAccepted
+-            }
+-        }
+-    }
+-
+-    fn render(
+-        self: Pin<&Self>,
+-        backend: &mut &mut dyn ItemRenderer,
+-        self_rc: &ItemRc,
+-        size: LogicalSize,
+-    ) -> RenderingResult {
+-        (*backend).draw_text(self, self_rc, size, &self.cached_rendering_data);
+-        RenderingResult::ContinueRenderingChildren
+-    }
+-
+-    fn bounding_rect(
+-        self: core::pin::Pin<&Self>,
+-        _window_adapter: &Rc<dyn WindowAdapter>,
+-        _self_rc: &ItemRc,
+-        geometry: LogicalRect,
+-    ) -> LogicalRect {
+-        geometry
+-    }
+-
+-    fn clips_children(self: Pin<&Self>) -> bool {
+-        false
+-    }
+-}
+-
+-impl ItemConsts for StyledTextItem {
+-    const cached_rendering_data_offset: const_field_offset::FieldOffset<
+-        StyledTextItem,
+-        CachedRenderingData,
+-    > = StyledTextItem::FIELD_OFFSETS.cached_rendering_data().as_unpinned_projection();
+-}
+-
+-impl HasFont for StyledTextItem {
+-    fn font_request(self: Pin<&Self>, self_rc: &crate::items::ItemRc) -> FontRequest {
+-        crate::items::WindowItem::resolved_font_request(
+-            self_rc,
+-            self.default_font_family(),
+-            Default::default(),
+-            self.default_font_size(),
+-            Default::default(),
+-            Default::default(),
+-        )
+-    }
+-}
+-
+-impl RenderString for StyledTextItem {
+-    fn text(self: Pin<&Self>) -> PlainOrStyledText {
+-        PlainOrStyledText::Styled(self.text())
+-    }
+-
+-    fn max_lines(self: Pin<&Self>) -> i32 {
+-        Self::FIELD_OFFSETS.max_lines().apply_pin(self).get()
+-    }
+-
+-    fn link_color(self: Pin<&Self>) -> Color {
+-        self.link_color()
+-    }
+-}
+-
+-impl RenderText for StyledTextItem {
+-    fn target_size(self: Pin<&Self>) -> LogicalSize {
+-        LogicalSize::from_lengths(self.width(), self.height())
+-    }
+-
+-    fn color(self: Pin<&Self>) -> Brush {
+-        self.default_color()
+-    }
+-
+-    fn alignment(
+-        self: Pin<&Self>,
+-    ) -> (super::TextHorizontalAlignment, super::TextVerticalAlignment) {
+-        (self.horizontal_alignment(), self.vertical_alignment())
+-    }
+-
+-    fn wrap(self: Pin<&Self>) -> TextWrap {
+-        TextWrap::WordWrap
+-    }
+-
+-    fn overflow(self: Pin<&Self>) -> TextOverflow {
+-        TextOverflow::Clip
+-    }
+-
+-    fn is_markdown(self: Pin<&Self>) -> bool {
+-        true
+-    }
+-
+-    fn selection(self: Pin<&Self>) -> Option<crate::item_rendering::TextSelection> {
+-        Some(crate::item_rendering::TextSelection {
+-            range: self.selection_range()?,
+-            background: self.selection_background_color(),
+-            foreground: self.selection_foreground_color(),
+-        })
+-    }
+-}
+-
+-impl StyledTextItem {
      pub fn font_metrics(
          self: Pin<&Self>,
          window_adapter: &Rc<dyn WindowAdapter>,
-@@ -583,6 +633,11 @@
+@@ -581,6 +631,11 @@
+     ) -> FontMetrics {
+         let font_request = self.font_request(self_rc);
          window_adapter.renderer().font_metrics(font_request)
-     }
- 
++    }
++
 +    /// Whether `clicked` has a handler, which makes the whole text show the pointer like a link.
 +    fn is_clickable(self: Pin<&Self>) -> bool {
 +        Self::FIELD_OFFSETS.clicked().apply_pin(self).has_handler()
-+    }
-+
+     }
+
      /// Whether text is selected, for the `has-selection` property.
-     pub fn has_selection(self: Pin<&Self>) -> bool {
-         self.selection_range().is_some()
 @@ -611,15 +666,18 @@
          window_adapter: &Rc<dyn WindowAdapter>,
          clipboard: Clipboard,
@@ -587,7 +889,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
 +        let range = self.selection_range()?;
 +        Some(crate::styled_text::get_raw_text(&self.text())[range].into())
      }
- 
+
      /// Selects the text between two byte offsets, clamped to the raw text.
 @@ -661,14 +719,19 @@
          };
@@ -660,7 +962,7 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
                  // A press released with nothing selected is a click, left to the link handling
                  // in `input_event`. (A Shift-click extends the selection without moving.)
                  let clicked = self.mouse_selection.take().get() == Some(SelectionUnit::Character)
-@@ -719,7 +795,10 @@
+@@ -719,11 +795,293 @@
                  Some(InputEventResult::EventAccepted)
              }
              MouseEvent::Exit => {
@@ -672,10 +974,10 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
                  Some(InputEventResult::EventIgnored)
              }
              _ => None,
-@@ -727,6 +806,285 @@
-     }
- }
- 
+         }
++    }
++}
++
 +crate::thread_local! {
 +    /// The text a left drag selects in, until the button is released.
 +    static DRAG: core::cell::RefCell<Option<crate::item_tree::ItemWeak>> = const { core::cell::RefCell::new(None) };
@@ -952,16 +1254,13 @@ diff -ruN a/i-slint-core/items/text.rs b/i-slint-core/items/text.rs
 +        let texts = texts.iter().map(ItemRc::downgrade).collect();
 +        GROUP.with(|g| *g.borrow_mut() = Some(Group { owner: self_rc.downgrade(), texts, selected }));
 +        true
-+    }
-+}
-+
- /// The pointer over a link, an I-beam over the rest of selectable text.
- #[cfg(feature = "shared-parley")]
- fn selectable_text_cursor(over_link: bool) -> super::MouseCursorInner {
+     }
+ }
+
 diff -ruN a/i-slint-core/textlayout/sharedparley/layout.rs b/i-slint-core/textlayout/sharedparley/layout.rs
 --- i-slint-core/textlayout/sharedparley/layout.rs
 +++ i-slint-core/textlayout/sharedparley/layout.rs
-@@ -591,14 +591,32 @@ impl Layout {
+@@ -591,14 +591,32 @@
          };
          let run = runs().nth(ellipsis_run)?;
 
@@ -995,7 +1294,7 @@ diff -ruN a/i-slint-core/textlayout/sharedparley/layout.rs b/i-slint-core/textla
              ellipsis_run,
              ellipsis: (ellipsis_glyph, info.font_for_ellipsis_glyph.clone(), font_size),
          })
-@@ -608,6 +626,7 @@ impl Layout {
+@@ -608,6 +626,7 @@
  /// How the last line of an elided layout is cut. See [`Layout::line_elision`].
  pub(super) struct LineElision {
      cut: GlyphCut,
@@ -1003,7 +1302,7 @@ diff -ruN a/i-slint-core/textlayout/sharedparley/layout.rs b/i-slint-core/textla
      /// Index of the glyph run, among the line's glyph runs, that draws the ellipsis.
      ellipsis_run: usize,
      ellipsis: (parley::layout::Glyph, parley::FontData, PhysicalLength),
-@@ -641,6 +660,10 @@ impl LineElision {
+@@ -641,6 +660,10 @@
              .positioned_glyphs()
              .skip_while(move |glyph| cut.is_rtl && !cut.keeps(glyph))
              .take_while(move |glyph| cut.is_rtl || cut.keeps(glyph))
@@ -1017,10 +1316,19 @@ diff -ruN a/i-slint-core/textlayout/sharedparley/layout.rs b/i-slint-core/textla
 diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
 --- i-slint-core/window.rs
 +++ i-slint-core/window.rs
-@@ -646,6 +646,11 @@
+@@ -37,6 +37,8 @@
+ use vtable::{VRc, VRcMapped};
+
+ pub mod popup;
++#[cfg(feature = "std")]
++mod pacer;
+
+ fn next_focus_item(item: ItemRc) -> ItemRc {
+     item.next_focus_item()
+@@ -646,6 +648,11 @@
      static DEFAULT_WINDOW_TITLE: core::cell::RefCell<Option<SharedString>> = Default::default();
  }
- 
+
 +crate::thread_local! {
 +    /// The focused selectable text that the last left press was outside of.
 +    static PRESS_OUTSIDE_TEXT: core::cell::Cell<Option<ItemWeak>> = const { core::cell::Cell::new(None) };
@@ -1029,7 +1337,25 @@ diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
  /// Override what [`default_window_title`] returns, for this thread.
  ///
  /// A tool that hosts someone else's component, like the Slint viewer, says here what its windows
-@@ -919,7 +924,49 @@
+@@ -699,6 +706,8 @@
+     cursor_image_overlay: RefCell<Option<ImageOverlay>>,
+     drag_image_overlay: RefCell<Option<ImageOverlay>>,
+     has_active_animations: Cell<bool>,
++    #[cfg(feature = "std")]
++    frame_pacer: RefCell<pacer::Pacer>,
+
+     /// ItemRC that currently have the focus (possibly an instance of TextInput)
+     pub focus_item: RefCell<crate::item_tree::ItemWeak>,
+@@ -774,6 +783,8 @@
+             cursor_image_overlay: Default::default(),
+             drag_image_overlay: Default::default(),
+             has_active_animations: Default::default(),
++            #[cfg(feature = "std")]
++            frame_pacer: Default::default(),
+             pinned_fields: Box::pin(WindowPinnedFields {
+                 redraw_tracker,
+                 window_properties_tracker,
+@@ -919,7 +930,49 @@
      /// `Drop` (if a `DropArea` had previously accepted the matching `DragMove`) or an
      /// `Exit` (if not). The reported `accepted` reflects the rewritten event, so a
      /// `Released` that completes a drop on a non-accepting target reports `accepted = false`.
@@ -1078,53 +1404,267 @@ diff -ruN a/i-slint-core/window.rs b/i-slint-core/window.rs
 +
 +    fn dispatch_mouse_input(&self, mut event: MouseEvent) -> Option<MouseDispatchResult> {
          crate::animations::update_animations(crate::animations::Instant::now(self.context()));
- 
+
          let item_tree = self.try_component()?;
-@@ -941,7 +988,9 @@
+@@ -941,7 +994,9 @@
          }
- 
+
          // handle multiple press release
 -        event = self.click_state.check_repeat(event, self.context());
 +        if !crate::items::is_click_through() {
 +            event = self.click_state.check_repeat(event, self.context());
 +        }
- 
+
          let window_adapter = self.window_adapter();
          let mut mouse_input_state = self.mouse_input_state.take();
-@@ -1471,6 +1520,14 @@
+@@ -1353,6 +1408,10 @@
+         aggregate
+     }
+
++    pub(crate) fn is_touch_tap(&self) -> bool {
++        self.touch_state.borrow().is_tap()
++    }
++
+     /// Called by the input code's internal timer to send an event that was delayed
+     pub(crate) fn process_delayed_event(&self) {
+         self.mouse_input_state.set(crate::input::process_delayed_event(
+@@ -1469,6 +1528,14 @@
+                 return crate::input::KeyEventResult::EventAccepted;
+             }
              item = focus_item.parent_item(ParentItemTraversalMode::StopAtPopups);
-         }
- 
++        }
++
 +        if internal_key_event.event_type == KeyEventType::KeyPressed
 +            && matches!(internal_key_event.shortcut(), Some(crate::input::StandardShortcut::SelectAll))
 +            && let Some(root) = self.try_component()
 +            && crate::items::select_all_text(self, &ItemRc::new_root(root))
 +        {
 +            return crate::input::KeyEventResult::EventAccepted;
-+        }
-+
+         }
+
          // Make Tab/Backtab handle keyboard focus
-         let extra_mod = internal_key_event.key_event.modifiers.control
-             || internal_key_event.key_event.modifiers.meta
+@@ -2033,7 +2100,39 @@
+         Some(result)
+     }
+
++    #[cfg(feature = "std")]
++    pub(crate) fn set_frame_rate_limit(&self, fps: u16) {
++        if self.frame_pacer.borrow_mut().set_limit(fps) {
++            self.window_adapter().request_redraw();
++        }
++    }
++
++    /// Coalesce early redraws without pausing input, timers, or the event loop.
++    #[cfg(feature = "std")]
++    pub fn begin_frame_if_due(&self, new_surface: bool) -> bool {
++        let decision = self.frame_pacer.borrow_mut().frame(new_surface);
++        match decision {
++            pacer::Frame::Draw => true,
++            pacer::Frame::Pending => false,
++            pacer::Frame::WakeIn(delay, token) => {
++                let weak = self.window_adapter_weak.clone();
++                self.context().single_shot(delay, move || {
++                    let Some(adapter) = weak.upgrade() else { return };
++                    let window = WindowInner::from_pub(adapter.window());
++                    if window.frame_pacer.borrow_mut().wake(token) {
++                        adapter.request_redraw();
++                    }
++                });
++                false
++            }
++        }
++    }
++
+     pub(crate) fn has_active_animations(&self) -> bool {
++        #[cfg(feature = "std")]
++        if self.frame_pacer.borrow().deferred() {
++            return false;
++        }
+         self.has_active_animations.get()
+             || crate::animations::CURRENT_ANIMATION_DRIVER
+                 .with(|driver| driver.has_active_animations())
+diff -ruN a/i-slint-core/window/pacer.rs b/i-slint-core/window/pacer.rs
+--- /dev/null
++++ i-slint-core/window/pacer.rs
+@@ -0,0 +1,132 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Optional presentation budget for RS windows. No thread, blocking wait or polling.
++use std::time::{Duration, Instant};
++
++#[derive(Debug, PartialEq)]
++pub(super) enum Frame {
++    Draw,
++    Pending,
++    WakeIn(Duration, u64),
++}
++
++#[derive(Default)]
++pub(super) struct Pacer {
++    interval: Option<Duration>,
++    deadline: Option<Instant>,
++    waiting: bool,
++    serial: u64,
++}
++
++impl Pacer {
++    pub(super) fn set_limit(&mut self, fps: u16) -> bool {
++        let interval = (fps > 0).then(|| Duration::from_nanos(1_000_000_000 / u64::from(fps)));
++        if self.interval == interval {
++            return false;
++        }
++        self.interval = interval;
++        self.reset();
++        true
++    }
++
++    fn reset(&mut self) {
++        self.deadline = None;
++        self.waiting = false;
++        self.serial = self.serial.wrapping_add(1);
++    }
++
++    pub(super) fn deferred(&self) -> bool {
++        self.waiting
++    }
++
++    pub(super) fn wake(&mut self, ticket: u64) -> bool {
++        self.waiting && self.serial == ticket && core::mem::take(&mut self.waiting)
++    }
++
++    pub(super) fn frame(&mut self, new_surface: bool) -> Frame {
++        if self.interval.is_none() {
++            return Frame::Draw;
++        }
++        self.poll(Instant::now(), new_surface)
++    }
++
++    fn poll(&mut self, now: Instant, new_surface: bool) -> Frame {
++        let Some(period) = self.interval else { return Frame::Draw };
++        if new_surface {
++            self.reset();
++        }
++        let due = self.deadline.unwrap_or(now);
++        // Slint timers use milliseconds. A small allowance avoids alternating
++        // skipped refreshes when a vsync arrives a fraction of a ms early.
++        let remaining = due.saturating_duration_since(now);
++        if remaining > Duration::from_micros(450) {
++            if self.waiting {
++                return Frame::Pending;
++            }
++            self.waiting = true;
++            self.serial = self.serial.wrapping_add(1);
++            let delay_ms = remaining.as_micros().div_ceil(1000) as u64;
++            return Frame::WakeIn(Duration::from_millis(delay_ms), self.serial);
++        }
++        self.waiting = false;
++        // Hold the original phase through minor jitter. After a stall, discard
++        // missed frames instead of sending a catch-up burst.
++        let late = now.saturating_duration_since(due);
++        self.deadline = Some(if late >= period { now + period } else { due + period });
++        Frame::Draw
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn disabled_adds_no_wait_or_timer() {
++        let mut p = Pacer::default();
++        for _ in 0..500 { assert_eq!(p.frame(false), Frame::Draw); }
++        assert!(!p.deferred());
++    }
++    #[test]
++    fn one_timer_in_a_burst_and_no_stale_callbacks() {
++        let mut p = Pacer::default();
++        let start = Instant::now();
++        assert!(p.set_limit(15));
++        assert_eq!(p.poll(start, false), Frame::Draw);
++        let Frame::WakeIn(delay, ticket) = p.poll(start, false) else { panic!() };
++        assert_eq!(delay, Duration::from_millis(67));
++        assert!(p.deferred());
++        assert!(!p.set_limit(15));
++        for _ in 0..1000 { assert_eq!(p.poll(start, false), Frame::Pending); }
++        assert!(p.wake(ticket));
++        assert!(!p.wake(ticket));
++        assert_eq!(p.poll(start + delay, false), Frame::Draw);
++        let Frame::WakeIn(_, token) = p.poll(start + delay, false) else { panic!() };
++        assert!(p.set_limit(0));
++        assert!(!p.wake(token));
++        assert_eq!(p.poll(start + delay, false), Frame::Draw);
++    }
++    #[test]
++    fn stationary_time_does_not_accumulate_and_new_surfaces_show_immediately() {
++        let now = Instant::now();
++        let mut p = Pacer::default();
++        p.set_limit(30);
++        assert_eq!(p.poll(now, false), Frame::Draw);
++        let Frame::WakeIn(_, ticket) = p.poll(now, false) else { panic!() };
++        assert_eq!(p.poll(now, true), Frame::Draw);
++        assert!(!p.wake(ticket));
++        let later = now + Duration::from_secs(60);
++        assert_eq!(p.poll(later, false), Frame::Draw);
++        assert!(matches!(p.poll(later, false), Frame::WakeIn(..)));
++    }
++    #[test]
++    fn sustained_invalidations_meet_each_cap_without_drift() {
++        for fps in [15, 30, 45, 60, 75, 90, 120, 144, 165, 240] {
++            let mut p = Pacer::default();
++            p.set_limit(fps);
++            let now = Instant::now();
++            let frames = (0..10000).filter(|ms|
++                p.poll(now + Duration::from_millis(*ms), false) == Frame::Draw
++            ).count();
++            assert!(frames.abs_diff(usize::from(fps)*10) <= 1, "{fps} {frames}");
++        }
++    }
++}
 diff -ruN a/i-slint-renderer-skia/Cargo.toml b/i-slint-renderer-skia/Cargo.toml
 --- i-slint-renderer-skia/Cargo.toml
 +++ i-slint-renderer-skia/Cargo.toml
-@@ -151 +151 @@
+@@ -148,7 +148,7 @@
+ version = "0.1"
+
+ [dependencies.skia-safe]
 -version = "0.157.0"
 +version = "0.159.0"
-@@ -194 +194 @@
+ features = ["gl"]
+
+ [dependencies.spin_on]
+@@ -191,7 +191,7 @@
+ default-features = false
+
+ [target.'cfg(not(any(target_vendor = "apple", target_family = "windows")))'.dependencies.skia-safe]
 -version = "0.157.0"
 +version = "0.159.0"
-@@ -220 +220 @@
+ features = [
+     "gl",
+     "vulkan",
+@@ -217,7 +217,7 @@
+ default-features = false
+
+ [target.'cfg(target_family = "windows")'.dependencies.skia-safe]
 -version = "0.157.0"
 +version = "0.159.0"
-@@ -306 +306 @@
+ features = ["d3d"]
+
+ [target.'cfg(target_family = "windows")'.dependencies.wgpu-29]
+@@ -303,7 +303,7 @@
+ version = "0.41"
+
+ [target.'cfg(target_vendor = "apple")'.dependencies.skia-safe]
 -version = "0.157.0"
 +version = "0.159.0"
+ features = ["metal"]
+
+ [target.'cfg(target_vendor = "apple")'.dependencies.wgpu-29]
 diff -ruN a/i-slint-renderer-skia/font_cache.rs b/i-slint-renderer-skia/font_cache.rs
 --- i-slint-renderer-skia/font_cache.rs
 +++ i-slint-renderer-skia/font_cache.rs
-@@ -24 +24,6 @@
+@@ -21,7 +21,12 @@
+
+ impl Default for FontCache {
+     fn default() -> Self {
 -        Self { font_mgr: skia_safe::FontMgr::new(), fonts: CLruCache::new(FONT_CACHE_CAPACITY) }
 +        // На Android Parley уже выбрал шрифт и передаёт его байты. Не сканируем системные шрифты повторно.
 +        #[cfg(target_os = "android")]
@@ -1132,6 +1672,27 @@ diff -ruN a/i-slint-renderer-skia/font_cache.rs b/i-slint-renderer-skia/font_cac
 +        #[cfg(not(target_os = "android"))]
 +        let font_mgr = skia_safe::FontMgr::new();
 +        Self { font_mgr, fonts: CLruCache::new(FONT_CACHE_CAPACITY) }
+     }
+ }
+
+diff -ruN a/i-slint-renderer-skia/lib.rs b/i-slint-renderer-skia/lib.rs
+--- i-slint-renderer-skia/lib.rs
++++ i-slint-renderer-skia/lib.rs
+@@ -746,10 +746,12 @@
+     ) -> Result<DrawOutcome, i_slint_core::platform::PlatformError> {
+         let surface = self.surface.borrow();
+         let Some(surface) = surface.as_ref() else { return Ok(DrawOutcome::Success) };
+-        self.invoke_rendering_notifier_setup(surface.as_ref())?;
+-
+         let window_adapter = self.window_adapter()?;
+         let window = window_adapter.window();
++        if !WindowInner::from_pub(window).begin_frame_if_due(self.rendering_first_time.get()) {
++            return Ok(DrawOutcome::Success);
++        }
++        self.invoke_rendering_notifier_setup(surface.as_ref())?;
+
+         surface.render(
+             window,
 diff -ruN a/i-slint-renderer-skia/software_surface.rs b/i-slint-renderer-skia/software_surface.rs
 --- i-slint-renderer-skia/software_surface.rs
 +++ i-slint-renderer-skia/software_surface.rs

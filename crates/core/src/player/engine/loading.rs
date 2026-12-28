@@ -7,7 +7,7 @@ use crate::api::{Api, Res, StreamUrl, Track};
 use crate::audio::cache::Scope;
 use crate::audio::decode::Decoded;
 use crate::audio::stream::Buf;
-use crate::config::log;
+use crate::diagnostics as diag;
 use crate::player::{Audio, AudioOrigin, Msg, PrefetchKey};
 
 use super::Engine;
@@ -19,14 +19,34 @@ pub(super) fn local_audio(files: impl Iterator<Item = (std::fs::File, String)>) 
                 return Some((buf, dec, format, AudioOrigin::Download));
             }
         }
-        log(format!("не удалось прочитать локальный файл ({format})"));
+        diag::warn("Файл", "Копия не читается, проверяем следующую", &[]);
     }
     None
 }
 
 pub(super) fn load_track(api: Option<&Api>, t: &Track, quality: u8, cache: Scope) -> Res<Audio> {
+    let started = Instant::now();
+    let result = resolve_track(api, t, quality, cache);
+    let elapsed = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok((_, _, _, origin)) => diag::detail("Источник", match origin {
+            AudioOrigin::Download => "Скачанный файл",
+            AudioOrigin::Cache => "Кэш",
+            AudioOrigin::Network => "Сеть",
+        }, &[("Открытие мс", elapsed), ("Профиль", quality as u64)]),
+        Err(e) => diag::error("Открытие трека", diag::reason(e), &[
+            ("Время мс", elapsed), ("Офлайн", t.from_device() as u64), ("Профиль", quality as u64),
+        ]),
+    }
+    result
+}
+
+fn resolve_track(api: Option<&Api>, t: &Track, quality: u8, cache: Scope) -> Res<Audio> {
     if let Some(audio) = crate::player::LOCAL_AUDIO.get().and_then(|open| local_audio(open(t))) {
         return Ok(audio);
+    }
+    if t.from_device() || t.file_only() {
+        return Err("Файл недоступен. Обнови список скачанных треков".into());
     }
     let api = api.ok_or("Локальная копия недоступна. Войди в аккаунт для прослушивания онлайн")?;
     let link = api.stream_url(&t.id, quality)?;
@@ -34,7 +54,7 @@ pub(super) fn load_track(api: Option<&Api>, t: &Track, quality: u8, cache: Scope
         return open_track(api, t, link, quality, &cache);
     }
     open_track(api, t, link, quality, &cache).or_else(|e| {
-        log(format!("трек {}: FLAC не открылся ({e}), играет mp3", t.id));
+        diag::warn("FLAC недоступен, пробуем MP3", diag::reason(&e), &[]);
         open_track(api, t, api.mp3_url(&t.id, quality)?, quality, &cache)
     })
 }
@@ -52,6 +72,7 @@ fn open_track(api: &Api, t: &Track, link: StreamUrl, quality: u8, cache: &Scope)
                     return Ok((buf, dec, format!("Кэш · {format}"), AudioOrigin::Cache));
                 }
             }
+            diag::warn("Кэш", "Не удалось открыть сохранённую копию", &[]);
             hit.discard();
         }
     }
@@ -108,12 +129,12 @@ impl Engine {
             self.prefetching = None;
             if deferred { return; }
         }
-        if self.prefetch.as_ref().is_some_and(|(key, _)| key.matches(&t.id)) {
+        if self.prefetch.as_ref().is_some_and(|(key, _)| key.accepts(&t)) {
             let (_, b) = self.prefetch.take().unwrap();
             self.play_loaded(b);
             return;
         }
-        if self.prefetching.as_ref().is_some_and(|key| key.matches(&t.id)) {
+        if self.prefetching.as_ref().is_some_and(|key| key.accepts(&t)) {
             return;
         }
         self.prefetching = None;
@@ -153,16 +174,16 @@ impl Engine {
         }
         let Some(next) = self.q.queue.front() else { return };
         // Неудавшееся опережающее чтение повторим уже при переходе к треку.
-        if self.failed_prefetch.as_ref().is_some_and(|key| key.matches(&next.id)) {
+        if self.failed_prefetch.as_ref().is_some_and(|key| key.accepts(next)) {
             return;
         }
-        let have = self.prefetch.as_ref().is_some_and(|(key, _)| key.matches(&next.id));
-        if have || self.prefetching.as_ref().is_some_and(|key| key.matches(&next.id)) {
+        let have = self.prefetch.as_ref().is_some_and(|(key, _)| key.accepts(next));
+        if have || self.prefetching.as_ref().is_some_and(|key| key.accepts(next)) {
             return;
         }
         let api = self.api.clone();
         let next = next.clone();
-        let key = PrefetchKey::current(&next.id);
+        let key = PrefetchKey::for_track(&next);
         self.prefetch_request = self.prefetch_request.wrapping_add(1);
         let request = self.prefetch_request;
         self.prefetching = Some(key.clone());
@@ -176,7 +197,22 @@ impl Engine {
 
     pub(super) fn play_loaded(&mut self, (buf, src, format, origin): Audio) {
         let Some(t) = self.q.current.clone() else { return };
+        // В индексе до 2.3 не хранилась длительность. Берём её из уже открытого файла.
+        if t.from_device() && t.duration_ms == 0 {
+            use rodio::Source;
+            if let Some(duration) = src.total_duration() {
+                let ms = duration.as_millis() as u64;
+                if let Some(current) = &mut self.q.current { current.duration_ms = ms; }
+                let mut s = self.sh();
+                s.duration = duration.as_secs_f32();
+                if let Some(track) = &mut s.track { track.duration_ms = ms; }
+            }
+        }
         let signal = src.signal_info(buf.length());
+        diag::detail("Формат", if signal.codec.is_empty() { "Контейнер" } else { signal.codec }, &[
+            ("Гц", signal.sample_rate.into()), ("Каналов", signal.channels.into()),
+            ("Бит", signal.bits.unwrap_or(0).into()), ("Кбит в секунду", signal.estimated_kbps.unwrap_or(0).into()),
+        ]);
         let format = if let Some(file_type) = format.strip_prefix("Локально · ") {
             format!("Локально · {}", signal.quality(file_type))
         } else if let Some(file_type) = format.strip_prefix("Кэш · ") {
@@ -250,8 +286,10 @@ impl Engine {
             // Устройство иначе продолжало бы выводить тишину во время ожидания сети.
             self.release_output();
             self.sh().loading = true;
+            diag::warn("Плеер", "Повтор после сбоя сети", &[("Попытка", self.errors_in_row as u64)]);
             self.retry_audio = Some(Instant::now() + std::time::Duration::from_secs(1 << (self.errors_in_row - 1)));
-        } else if !network && self.errors_in_row < 5 && !self.paused && self.api.is_some() {
+        } else if !network && self.errors_in_row < 5 && !self.paused
+            && (self.api.is_some() || self.q.current.as_ref().is_some_and(Track::from_device)) {
             self.q.current = None;
             self.stop_audio();
             self.play_from_queue();

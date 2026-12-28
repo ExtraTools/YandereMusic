@@ -1,7 +1,8 @@
 // Меню профиля (в стиле Яндекс ID), страница настроек и экран входа по коду.
 
+import { RateControl } from "../shared/ui/rate_control.slint";
 import { Theme } from "theme.slint";
-import { Icons, Icon, Cover, NavCircle, PillButton, ScrollBar, Label } from "widgets.slint";
+import { FormFocus, Icons, Icon, Cover, NavCircle, PillButton, ScrollBar, Label } from "widgets.slint";
 import { T, App } from "state.slint";
 
 // Меню профиля — окно Яндекс ID оригинала (iframe yandex.ru/user-id): 320 в ширину,
@@ -233,19 +234,39 @@ component SettingItem inherits Rectangle {
     in property <string> desc;
     in property <bool> toggle;
     in property <bool> on;
+    in property <bool> enabled: true;
     callback clicked;
+    public function focus-button() { key.focus(); }
+    opacity: root.enabled ? 1 : 0.6;
     height: toggle ? (desc != "" ? 42px : 24px) : (desc != "" ? 54px : 32px);
     property <length> ty: toggle ? 0px : 4px;
     accessible-role: button;
-    accessible-label: title + (desc == "" ? "" : ". " + desc);
-    accessible-action-default => { root.clicked(); }
+    accessible-label: title + (desc == "" ? "" : ". " + desc)
+        + (!root.toggle ? "" : root.on ? ". Включено" : ". Выключено");
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
     Rectangle {
         x: -12px;
         y: -5px;
         width: parent.width + 24px;
         height: parent.height + 10px;
         border-radius: 14px;
-        background: item-area.has-hover ? Theme.controls-color-secondary-default-enabled : transparent;
+        background: item-area.pressed ? Theme.controls-color-secondary-default-hovered
+            : item-area.has-hover ? Theme.controls-color-secondary-default-enabled : transparent;
+        animate background { duration: App.motion ? 110ms : 0ms; }
+        border-width: key.has-focus ? 1px : 0px;
+        border-color: Theme.dark ? #ffde24 : #956300;
+    }
+    key := FocusScope {
+        enabled: root.enabled && !App.panel-open;
+        changed has-focus => { if self.has-focus { FormFocus.show(root.absolute-position.y, root.height); } }
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
     }
     Label {
         x: 0;
@@ -272,6 +293,7 @@ component SettingItem inherits Rectangle {
     if toggle: Toggle { x: parent.width - 32px; on: on; }
     if !toggle: Icon { x: parent.width - 24px; source: Icons.arrow-right; size: 24px; colorize: Theme.controls-color-primary-text-enabled; }
     item-area := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: MouseCursor.pointer;
         clicked => { root.clicked(); }
     }
@@ -397,7 +419,23 @@ component ProfileShortcut inherits Rectangle {
     callback clicked;
     height: 52px;
     border-radius: 16px;
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-action-default => { root.clicked(); }
+    border-width: key.has-focus ? 2px : 0px;
+    border-color: Theme.dark ? #ffde24 : #956300;
     background: hit.has-hover ? Theme.controls-color-secondary-default-hovered : Theme.controls-color-secondary-default-enabled;
+    opacity: hit.pressed ? 0.75 : 1;
+    key := FocusScope {
+        enabled: !App.panel-open;
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
     Icon { x: 16px; size: 21px; source: root.glyph; colorize: Theme.controls-color-primary-text-enabled-variant; }
     Text {
         x: 50px;
@@ -412,7 +450,99 @@ component ProfileShortcut inherits Rectangle {
     hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+export component OptimizationPage inherits Rectangle {
+    private property <bool> memory-open: App.memory-open;
+    changed memory-open => { if !root.memory-open && !App.panel-open { cache.focus-button(); } }
+    init => {
+        App.storage-action("cover-usage");
+        rate.focus-toggle();
+    }
+    private property <length> form: max(0px, min(600px, root.width - 56px));
+    private property <length> left: (root.width - root.form) / 2;
+    NavCircle {
+        x: root.left; y: 20px;
+        icon: Icons.arrow-left-small;
+        label: "Назад к настройкам";
+        clicked => { App.optimization-open = false; }
+    }
+    Label {
+        x: root.left + 48px; y: 20px;
+        width: root.form - 48px; height: 32px;
+        vertical-alignment: center;
+        font-family: "YS Music Headline";
+        font-size: min(28px, root.form / 10); font-weight: 720;
+        text: T.t("Оптимизация");
+        color: Theme.controls-color-primary-text-enabled-variant;
+    }
+    flick := Flickable {
+        y: 72px;
+        height: max(0px, root.height - self.y);
+        content-width: self.width;
+        content-height: list.preferred-height + 28px;
+        mouse-drag-pan-enabled: false;
+        list := VerticalLayout {
+            y: 0px;
+            x: root.left;
+            width: root.form;
+            spacing: 20px;
+            alignment: start;
+            rate := RateControl {
+                keyboard: !App.panel-open;
+                focus-control => { FormFocus.show(self.absolute-position.y, self.height); }
+                dark: Theme.dark; motion: App.motion;
+                surface: Theme.dark ? (Theme.amoled ? #101014 : #222228) : #f1f1f5;
+                maximum: App.fps-max; target: App.target-fps; active: App.limit-fps;
+                toggle => { App.limit-fps = !App.limit-fps; App.setting("fps"); }
+                picked(value) => { App.target-fps = value; App.setting("fps"); }
+            }
+            SettingItem {
+                title: T.t("Лёгкий режим");
+                desc: "Меньше обложек в памяти, переходы без анимации";
+                toggle: true; on: !App.motion;
+                clicked => { App.setting(App.motion ? "mode:lite" : "mode:smooth"); }
+            }
+            SettingItem {
+                title: T.t("Движение волны");
+                desc: !App.motion ? "Приостановлено в лёгком режиме" :
+                    App.classic ? "Доступно в современном интерфейсе" : "Анимированный фон на главной";
+                enabled: App.motion && !App.classic;
+                toggle: true; on: App.wave-motion && self.enabled;
+                clicked => { App.setting("wave-motion"); }
+            }
+            SettingItem {
+                title: "Предзагрузка треков";
+                desc: App.preload ? "Готовить первый и следующий треки заранее" : "Загружать при воспроизведении";
+                toggle: true; on: App.preload;
+                clicked => { App.setting("preload"); }
+            }
+            cache := SettingItem {
+                title: T.t("Кэш обложек");
+                desc: App.art-limit == 0 ? "Только в оперативной памяти"
+                    : App.cover-usage == "" ? "На диске до " + App.art-limit + " МБ"
+                    : App.cover-usage + " из " + App.art-limit + " МБ на диске";
+                clicked => { App.storage-action("memory"); }
+            }
+            SettingItem {
+                title: "Очистить обложки в памяти";
+                desc: "Файлы на диске и скачанная музыка останутся";
+                clicked => { App.setting("clear"); }
+            }
+        }
+    }
+    ScrollBar {
+        y: flick.y; height: flick.height;
+        content-y <=> flick.content-y;
+        content-height: flick.content-height;
+        reveal-focus: true;
+        remember: false;
+    }
+}
+
 export component SettingsPage inherits Rectangle {
+    private property <bool> optimizing: App.optimization-open;
+    changed optimizing => { if !root.optimizing { opt.focus-button(); } }
+    private property <bool> logs: App.log-open;
+    changed logs => { if !root.logs && !root.optimizing { journal.focus-button(); } }
     property <length> rail: clamp(root.width * 0.34, 236px, 382px);
     property <length> form: min(660px, root.width - rail - 96px);
     property <length> inset: (root.width - form - rail - 48px) / 2;
@@ -463,28 +593,11 @@ export component SettingsPage inherits Rectangle {
                 desc: App.eq-on ? T.t("Включен") : T.t("Выключен");
                 clicked => { App.eq-open = true; }
             }
-            VerticalLayout {
-                spacing: 16px;
-                Label {
-                    height: 24px;
-                    text: T.t("Режим работы");
-                    vertical-alignment: center;
-                    font-size: 16px;
-                    font-weight: 700;
-                    color: Theme.controls-color-primary-text-enabled-variant;
-                }
-                ModeOption {
-                    title: T.t("Плавный");
-                    desc: T.t("Все анимации интерфейса");
-                    selected: App.motion;
-                    clicked => { App.setting("mode:smooth"); }
-                }
-                ModeOption {
-                    title: T.t("Лёгкий");
-                    desc: T.t("Без анимаций, меньше памяти");
-                    selected: !App.motion;
-                    clicked => { App.setting("mode:lite"); }
-                }
+            opt := SettingItem {
+                title: T.t("Оптимизация");
+                desc: (App.limit-fps ? App.effective-fps + " FPS" : "Частота кадров")
+                    + (App.motion ? " · Обложки и анимация" : " · Лёгкий режим");
+                clicked => { App.optimization-open = true; }
             }
             VerticalLayout {
                 spacing: 16px;
@@ -544,13 +657,7 @@ export component SettingsPage inherits Rectangle {
                     clicked => { App.setting("system-frame"); }
                 }
             }
-            SettingItem {
-                title: T.t("Движение волны");
-                desc: T.t("Пятно «Моей волны» откликается на музыку. Нагружает процессор");
-                toggle: true;
-                on: App.wave-motion;
-                clicked => { App.setting("wave-motion"); }
-            }
+
             SettingItem {
                 title: "Таймер сна";
                 desc: App.sleep-left == "" ? "Остановить музыку по времени или в конце трека"
@@ -578,11 +685,7 @@ export component SettingsPage inherits Rectangle {
                     changed(v) => { App.setting("crossfade:" + v); }
                 }
             }
-            SettingItem {
-                title: "Освободить оперативную память";
-                desc: "Сбросить временные изображения в памяти";
-                clicked => { App.setting("clear"); }
-            }
+
             SettingItem {
                 title: "Загрузки";
                 desc: App.download-dir;
@@ -631,7 +734,7 @@ export component SettingsPage inherits Rectangle {
                 on: App.autostart;
                 clicked => { App.setting("autostart"); }
             }
-            SettingItem {
+            journal := SettingItem {
                 title: "Локальный журнал";
                 desc: App.diagnostics ? "Запись включена · хранится только на этом ПК" : "Запись отключена";
                 clicked => { App.setting("read-log"); }
@@ -715,6 +818,7 @@ export component SettingsPage inherits Rectangle {
         }
     }
     ScrollBar {
+        reveal-focus: !App.optimization-open;
         content-y <=> flick.content-y;
         content-height: flick.content-height;
     }

@@ -1,0 +1,197 @@
+// И у сенсорного экрана, и у монитора верхняя граница может не делиться на 15.
+// Выбранное значение запоминаем только при отпускании. Отмена жеста его не меняет.
+export component RateControl inherits Rectangle {
+    in property <bool> active;
+    in property <bool> keyboard: true;
+    in property <int> maximum: 60;
+    in property <int> target: 30;
+    in property <bool> dark: true;
+    in property <bool> motion: true;
+    in property <color> ink: root.dark ? #fafafa : #18181c;
+    in property <color> muted: root.dark ? #b7b7bf : #595964;
+    in property <color> accent: #ffeb00;
+    in property <color> surface: root.dark ? #1a1a1e : #f1f1f4;
+    callback toggle();
+    callback picked(int);
+    callback drag(bool);
+    callback focus-control();
+    public function focus-toggle() { key.focus(); }
+    private property <duration> quick: root.motion ? 140ms : 0ms;
+    private property <int> high: clamp(root.maximum, 15, 1000);
+    private property <int> last: ceil(root.high / 15) - 1;
+    private property <int> saved: root.target >= root.high ? root.last : max(0, floor(root.target / 15) - 1);
+    private property <int> draft: 0;
+    private property <bool> editing;
+    private property <int> index: root.editing ? clamp(root.draft, 0, root.last) : root.saved;
+    private property <color> mark: root.dark ? root.accent : #795300;
+    private property <length> pad: root.width < 310px ? 14px : 20px;
+    private property <length> travel: max(1px, root.width - 2 * root.pad - 20px);
+    private property <length> position: root.travel * root.index / max(1, root.last);
+    private property <bool> labels: root.travel >= 40px * root.last;
+    public pure function rate(i: int) -> int {
+        return min(root.high, (clamp(i, 0, root.last) + 1) * 15);
+    }
+    function commit(i: int) {
+        if root.active && root.rate(i) != root.target { root.picked(root.rate(i)); }
+    }
+    function move-thumb() {
+        root.draft = round(clamp((input.mouse-x - 10px) / root.travel, 0, 1) * root.last);
+    }
+    height: 150px;
+    background: root.surface;
+    border-radius: 20px;
+    title := Rectangle {
+        x: 0; y: 0; height: 74px; width: root.width;
+        accessible-role: checkbox;
+        accessible-label: "Лимит FPS";
+        accessible-checkable: true;
+        accessible-checked: root.active;
+        accessible-action-default => { root.toggle(); }
+        border-radius: 16px;
+        background: toggle-area.pressed ? root.ink.with-alpha(0.06) :
+                    toggle-area.has-hover ? root.ink.with-alpha(0.025) : transparent;
+        animate background { duration: root.quick; }
+        Rectangle {
+            x: root.pad; y: 26px; width: 22px; height: 22px;
+            border-radius: 7px;
+            border-width: 1.5px;
+            border-color: root.active ? root.accent : root.muted;
+            background: root.active ? root.accent : transparent;
+            animate background, border-color { duration: root.quick; easing: ease-out; }
+            if root.active: Path {
+                width: 15px; height: 15px;
+                viewbox-width: 16; viewbox-height: 16;
+                commands: "M2 8L6 12L14 3.5";
+                stroke: #131316;
+                stroke-width: 2.4px;
+                stroke-line-cap: round;
+            }
+        }
+        Text {
+            x: root.pad + 33px; y: 15px;
+            width: parent.width - self.x - root.pad - 76px;
+            text: "Лимит FPS"; font-size: 16px; font-weight: 720; color: root.ink;
+            overflow: elide; height: 24px;
+        }
+        Text {
+            x: root.pad + 33px; y: 40px;
+            text: "Экран до " + root.high + " Гц" + (root.width >= 456px ? "  ·  На качество звука не влияет" : "");
+            font-size: 13px; font-weight: 520; color: root.muted; height: 20px;
+        }
+        Text {
+            x: parent.width - root.pad - self.width; width: 90px;
+            horizontal-alignment: right;
+            text: root.active ? root.rate(root.index) + " FPS" : "Авто";
+            font-size: root.high > 999 ? 17px : 19px;
+            font-weight: 770;
+            color: root.active ? root.mark : root.muted;
+        }
+        key := FocusScope {
+            enabled: root.keyboard;
+            changed has-focus => { if self.has-focus { root.focus-control(); } }
+            key-pressed(e) => {
+                if e.text == " " || e.text == Key.Return {
+                    root.toggle();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        Rectangle {
+            visible: key.has-focus;
+            border-color: root.mark; border-width: 1px; border-radius: 16px;
+        }
+        toggle-area := TouchArea { mouse-cursor: pointer; clicked => { root.toggle(); } }
+    }
+    rail := Rectangle {
+        x: root.pad; y: 71px;
+        width: root.width - 2 * root.pad; height: 67px;
+        accessible-role: slider;
+        accessible-label: "Частота кадров интерфейса";
+        accessible-enabled: root.active;
+        accessible-orientation: horizontal;
+        accessible-value: root.rate(root.index);
+        accessible-value-minimum: 15;
+        accessible-value-maximum: root.high;
+        accessible-value-step: 15;
+        accessible-action-increment => { root.commit(root.index + 1); }
+        accessible-action-decrement => { root.commit(root.index - 1); }
+        accessible-action-set-value(v) => {
+            if v.is-float() { root.commit(v.to-float() >= root.high ? root.last : round(v.to-float() / 15) - 1); }
+        }
+        opacity: root.active ? 1 : 0.6;
+        animate opacity { duration: root.quick; }
+        Rectangle {
+            x: 10px; y: 20px; width: root.travel; height: 6px;
+            border-radius: 3px; background: root.ink.with-alpha(0.15);
+            Rectangle {
+                x: 0; width: root.position; border-radius: 3px;
+                background: root.active ? root.accent : root.muted;
+                animate width { duration: root.editing ? 0ms : root.quick; easing: ease-out; }
+            }
+        }
+        for i in root.last + 1: Rectangle {
+            property <length> tick-x: 10px + root.travel * i / max(1, root.last);
+            x: self.tick-x - self.width / 2; y: 21px; width: 4px; height: 4px;
+            border-radius: 2px;
+            background: root.last > 28 ? transparent : root.active && i <= root.index
+                ? #00000063 : root.muted.with-alpha(0.8);
+            if root.labels || i == 0 || i == root.last ||
+                (i == root.index && root.position >= 36px && root.travel - root.position >= 36px): Text {
+                y: 19px; width: 40px; height: 20px;
+                horizontal-alignment: center;
+                font-size: 12px;
+                text: root.rate(i);
+                color: root.active && i == root.index ? root.mark : root.muted;
+                font-weight: i == root.index ? 740 : 540;
+            }
+        }
+        thumb := Rectangle {
+            x: 10px + root.position - self.width / 2; y: 23px - self.height / 2;
+            height: self.width; width: root.editing ? 24px : 20px;
+            border-radius: self.width / 2;
+            background: root.active ? root.accent : root.muted;
+            border-width: root.dark ? 0px : 1px;
+            border-color: root.ink.with-alpha(0.16);
+            animate x { duration: root.editing ? 0ms : root.quick; easing: ease-out; }
+            animate width { duration: root.quick; easing: ease-out; }
+            Rectangle {
+                height: 7px; width: 7px; border-radius: 4px; background: root.active ? #121214 : root.surface;
+            }
+        }
+        slider-key := FocusScope {
+            enabled: root.active && root.keyboard;
+            changed has-focus => { if self.has-focus { root.focus-control(); } }
+            key-pressed(e) => {
+                if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.commit(root.index - 1); return accept; }
+                if e.text == Key.RightArrow || e.text == Key.UpArrow { root.commit(root.index + 1); return accept; }
+                if e.text == Key.Home { root.commit(0); return accept; }
+                if e.text == Key.End { root.commit(root.last); return accept; }
+                return reject;
+            }
+        }
+        Rectangle {
+            visible: slider-key.has-focus;
+            border-radius: 14px; border-color: root.mark; border-width: 1px;
+        }
+        input := TouchArea {
+            enabled: root.active;
+            mouse-cursor: pointer;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    root.move-thumb();
+                    root.editing = true;
+                    root.drag(true);
+                } else if root.editing && (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                    if e.kind == PointerEventKind.up {
+                        root.move-thumb();
+                        root.commit(root.draft);
+                    }
+                    root.editing = false;
+                    root.drag(false);
+                }
+            }
+            moved => { if self.pressed && root.editing { root.move-thumb(); } }
+        }
+    }
+}

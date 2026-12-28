@@ -45,15 +45,17 @@ final class ReleaseInfo {
         if (build < 1 || build > 2_100_000_000) return null;
 
         String name = "Music-" + version + "-build" + code + "-arm64.apk";
-        String link = "https://github.com/ExtraTools/YandereMusic/releases/download/" + tag + "/" + name;
+        String path = tag + "/" + name;
         JSONArray assets = data.optJSONArray("assets");
         for (int i = 0; assets != null && i < assets.length(); i++) {
             JSONObject asset = assets.optJSONObject(i);
             if (asset == null || !name.equals(asset.opt("name"))) continue;
+            Object link = asset.opt("browser_download_url");
+            if (!(UpdateDownload.RELEASES + path).equals(link) && !(UpdateDownload.PREVIOUS + path).equals(link)) return null;
             Object size = asset.opt("size");
             if (!(size instanceof Integer || size instanceof Long)
                     || ((Number) size).longValue() < 1 || ((Number) size).longValue() > UpdatePatch.MAX_APK
-                    || !"uploaded".equals(asset.opt("state")) || !link.equals(asset.opt("browser_download_url"))
+                    || !"uploaded".equals(asset.opt("state"))
                     || !asset.optString("digest", "").matches("sha256:[0-9a-fA-F]{64}")) return null;
 
             // Совместимость с выпусками 1.7.1 и 1.8.1 с коротким тегом.

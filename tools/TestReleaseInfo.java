@@ -9,7 +9,7 @@ public final class TestReleaseInfo {
     private static JSONObject fixture(String version, String build) throws JSONException {
         String tag = "v" + version + "-build" + build;
         String apk = "Music-" + version + "-build" + build + "-arm64.apk";
-        String link = "https://github.com/ExtraTools/YandereMusic/releases/download/" + tag + "/" + apk;
+        String link = "https://github.com/ExtraTools/YandexMusicRS/releases/download/" + tag + "/" + apk;
         JSONObject asset = new JSONObject().put("name", apk).put("size", 128)
                 .put("state", "uploaded").put("browser_download_url", link)
                 .put("digest", "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
@@ -22,6 +22,8 @@ public final class TestReleaseInfo {
     }
 
     public static void main(String[] args) throws JSONException {
+        String older = fixture("2.3", "30").toString().replace("YandexMusicRS", "YandereMusic");
+        if (ReleaseInfo.parse(older) == null) throw new AssertionError("Совместимость адресов");
         ReleaseInfo release = ReleaseInfo.parse(fixture("1.9.3", "17").toString());
         if (!release.version.equals("1.9.3") || release.build != 17 || !release.newer(16, 15)
                 || release.newer(17, 0) || release.newer(18, 0) || release.newer(16, 17)

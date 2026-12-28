@@ -6,6 +6,25 @@ pub use channel::{restored, Change, Check};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+// При переименовании репозитория список релизов остаётся привязан к прежнему ID.
+// Для файлов принимаем только точный URL из этого проекта, без сторонних зеркал.
+pub const PROJECT_API: &str = "https://api.github.com/repositories/1511225233";
+const PROJECT: &str = "https://github.com/ExtraTools/YandexMusicRS";
+const PREVIOUS: &str = "https://github.com/ExtraTools/YandereMusic";
+const WINDOWS_UPDATE: &str = "Service-Updater.exe";
+const LEGACY_WINDOWS_UPDATE: &str = "yamusic-rs.exe";
+
+fn release_origin<'a>(app: AppInfo<'a>, record: &serde_json::Value, tag: &str) -> &'a str {
+    if matches!(app.repository, PROJECT | PREVIOUS) {
+        for origin in [PROJECT, PREVIOUS] {
+            if record["html_url"] == format!("{origin}/releases/tag/{tag}") {
+                return origin;
+            }
+        }
+    }
+    app.repository
+}
+
 /// Как часто спрашивать GitHub. У оригинала UPDATE_POLL_INTERVAL_MS — те же 30 минут.
 pub const POLL: Duration = Duration::from_secs(30 * 60);
 
@@ -134,7 +153,11 @@ impl CheckProblem {
 fn releases(app: AppInfo<'_>, query: &str) -> Result<serde_json::Value, CheckProblem> {
     let at = RETRY_AT.load(Ordering::Relaxed);
     if at > unix_now() { return Err(CheckProblem::Limited(at)); }
-    let api = app.repository.replace("https://github.com/", "https://api.github.com/repos/");
+    let api = if app.repository == PROJECT || app.repository == PREVIOUS {
+        PROJECT_API.to_owned()
+    } else {
+        app.repository.replace("https://github.com/", "https://api.github.com/repos/")
+    };
     let resp = http_client(app).map_err(|_| CheckProblem::Connect)?
         .get(format!("{api}/releases{query}")).send().map_err(CheckProblem::request)?;
     if !resp.status().is_success() {
@@ -250,13 +273,14 @@ fn android_release(app: AppInfo<'_>, installed: u32, data: &serde_json::Value) -
     if build <= installed { return Ok(None); }
     let assets = data["assets"].as_array().ok_or("Нет списка файлов")?;
     // Строим ссылки только на файлы этого репозитория с известными именами.
+    let repository = release_origin(app, data, tag);
     let url = |name: String| {
         let asset = assets.iter().find(|a| a["name"] == name)?;
         let bytes = asset["size"].as_u64().filter(|n| (1..=128 << 20).contains(n))?;
         let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?;
         if sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_hexdigit()) { return None; }
         Some(AndroidAsset {
-            url: format!("{}/releases/download/{tag}/{name}", app.repository),
+            url: format!("{repository}/releases/download/{tag}/{name}"),
             bytes,
             sha256: sha256.to_ascii_lowercase(),
         })
@@ -312,18 +336,27 @@ fn desktop_release(app: AppInfo<'_>, records: &[serde_json::Value]) -> Result<Op
 }
 
 fn desktop_files(app: AppInfo<'_>, record: &serde_json::Value, tag: &str, version: &str) -> Release {
-    let name = format!("{}.exe", app.name);
-    let url = format!("{}/releases/download/{tag}/{name}", app.repository);
+    let repository = release_origin(app, record, tag);
     // Установщик нельзя подменять вместо исполняемого файла. Без размера,
     // источника и дайджеста предлагаем пользователю открыть страницу релиза.
     let exe = record["assets"].as_array().and_then(|all| {
-        let a = all.iter().find(|a| a["name"] == name && a["browser_download_url"] == url)?;
+        // Если в переходном выпуске есть оба имени, выбираем новое.
+        // Ошибка проверки не должна незаметно переключать на другой файл.
+        let name = if all.iter().any(|a| a["name"] == WINDOWS_UPDATE) {
+            WINDOWS_UPDATE
+        } else {
+            LEGACY_WINDOWS_UPDATE
+        };
+        let url = format!("{repository}/releases/download/{tag}/{name}");
+        let mut matches = all.iter().filter(|a| a["name"] == name);
+        let a = matches.next()?;
+        if matches.next().is_some() || a["browser_download_url"] != url { return None; }
         let size = a["size"].as_u64().filter(|n| (1..=192 << 20).contains(n))?;
         let sha = a["digest"].as_str()?.strip_prefix("sha256:")?;
         if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
         Some((url, size, sha.to_ascii_lowercase()))
     });
-    Release { version: version.into(), page: format!("{}/releases/tag/{tag}", app.repository), exe }
+    Release { version: version.into(), page: format!("{repository}/releases/tag/{tag}"), exe }
 }
 
 #[cfg(test)]
@@ -332,7 +365,7 @@ mod tests {
 
     #[test]
     fn android_patch_requires_the_previous_build_and_matching_file() {
-        let mut app = AppInfo { name: "Music", version: "1.3", repository: "https://github.com/ExtraTools/YandereMusic" };
+        let mut app = AppInfo { name: "Music", version: "1.3", repository: "https://github.com/ExtraTools/YandexMusicRS" };
         let mut data = serde_json::json!({
             "tag_name": "v1.4-build5",
             "assets": [
@@ -367,7 +400,7 @@ mod tests {
 
     #[test]
     fn android_accepts_patch_versions_and_uses_the_installed_version_verbatim() {
-        let app = AppInfo { name: "Music", version: "1.7.1", repository: "https://github.com/ExtraTools/YandereMusic" };
+        let app = AppInfo { name: "Music", version: "1.7.1", repository: "https://github.com/ExtraTools/YandexMusicRS" };
         let mut data = serde_json::json!({
             "tag_name": "v1.7.2-build10",
             "assets": [
@@ -391,7 +424,7 @@ mod tests {
 
     #[test]
     fn legacy_short_tags_only_refine_the_display_version() {
-        let app = AppInfo { name: "Music", version: "1.8", repository: "https://github.com/ExtraTools/YandereMusic" };
+        let app = AppInfo { name: "Music", version: "1.8", repository: "https://github.com/ExtraTools/YandexMusicRS" };
         let mut data = serde_json::json!({
             "name": "Музыка 1.8.1", "tag_name": "v1.8-build11", "assets": [
                 {"name":"Music-1.8-build11-arm64.apk", "size":999, "digest":format!("sha256:{}", "a".repeat(64))},
@@ -414,7 +447,7 @@ mod tests {
 
     #[test]
     fn android_rejects_malformed_patch_versions_even_for_old_builds() {
-        let app = AppInfo { name: "Music", version: "1.7.1", repository: "https://github.com/ExtraTools/YandereMusic" };
+        let app = AppInfo { name: "Music", version: "1.7.1", repository: "https://github.com/ExtraTools/YandexMusicRS" };
         for version in ["1", "1.7.", "1..2", "1.7.01", "1.7.+1", "1.7.1.1", "1.7.1-beta", "1.7.1/other", "1.7.4294967296"] {
             let data = serde_json::json!({"tag_name": format!("v{version}-build9")});
             assert!(android_release(app, 9, &data).is_err(), "{version}");
@@ -439,7 +472,7 @@ mod tests {
 
     #[test]
     fn desktop_only_uses_its_own_stable_channel() {
-        let app = AppInfo { name: "yamusic-rs", version: "1.0.0", repository: "https://github.com/ExtraTools/YandereMusic" };
+        let app = AppInfo { name: "yamusic-rs", version: "1.0.0", repository: "https://github.com/ExtraTools/YandexMusicRS" };
         let build = |tag: &str| serde_json::json!({
             "draft": false, "prerelease": false, "tag_name": tag,
             "assets":[{"name":"yamusic-rs.exe","size":12,"digest": format!("sha256:{}", "a".repeat(64)),
@@ -461,7 +494,7 @@ mod tests {
 
     #[test]
     fn unified_desktop_release_checks_exact_binary_url() {
-        let app = AppInfo {name:"yamusic-rs",version:"2.0.0",repository:"https://github.com/ExtraTools/YandereMusic"};
+        let app = AppInfo {name:"yamusic-rs",version:"2.0.0",repository:"https://github.com/ExtraTools/YandexMusicRS"};
         let tag = "v2.1-build25";
         let url = format!("{}/releases/download/{tag}/yamusic-rs.exe",app.repository);
         let mut record = serde_json::json!({"assets":[{"name":"yamusic-rs.exe","browser_download_url":url,
@@ -471,6 +504,45 @@ mod tests {
         assert!(r.page.ends_with("/tag/v2.1-build25"));
         record["assets"][0]["browser_download_url"] = "https://example.org/yamusic-rs.exe".into();
         assert!(desktop_files(app,&record,tag,"2.1").exe.is_none());
+    }
+
+    #[test]
+    fn update_uses_the_dedicated_payload_and_exact_repository_after_rename() {
+        let app = AppInfo {name:"yamusic-rs", version:"2.3.0", repository:PROJECT};
+        let tag = "v2.3.1-build31";
+        for root in [PROJECT, PREVIOUS] {
+            let url = format!("{root}/releases/download/{tag}/{WINDOWS_UPDATE}");
+            let record = serde_json::json!({"html_url": format!("{root}/releases/tag/{tag}"),
+                "assets":[{"name":WINDOWS_UPDATE,"browser_download_url":url,
+                    "size":1000,"digest":format!("sha256:{}","a".repeat(64))}]});
+            let before = AppInfo { repository: PREVIOUS, ..app };
+            assert_eq!(desktop_files(before, &record, tag, "2.3.1").exe.as_ref().unwrap().0, url);
+            let checked = desktop_files(app, &record, tag, "2.3.1");
+            assert_eq!(checked.exe.unwrap().0, url);
+            assert_eq!(checked.page, record["html_url"]);
+            let mut legacy = record.clone();
+            let legacy_url = format!("{root}/releases/download/{tag}/{LEGACY_WINDOWS_UPDATE}");
+            legacy["assets"][0]["name"] = LEGACY_WINDOWS_UPDATE.into();
+            legacy["assets"][0]["browser_download_url"] = legacy_url.clone().into();
+            assert_eq!(desktop_files(app, &legacy, tag, "2.3.1").exe.unwrap().0, legacy_url);
+            let mut both = legacy;
+            both["assets"].as_array_mut().unwrap().push(record["assets"][0].clone());
+            assert_eq!(desktop_files(app, &both, tag, "2.3.1").exe.unwrap().0, url);
+            both["assets"][1]["digest"] = "broken".into();
+            assert!(desktop_files(app, &both, tag, "2.3.1").exe.is_none());
+            both["assets"].as_array_mut().unwrap().push(record["assets"][0].clone());
+            assert!(desktop_files(app, &both, tag, "2.3.1").exe.is_none());
+
+            for name in ["YandexMusicRS-2.3.1-Windows-x64-Setup.exe", "update.exe", "Service-Updater.exe.exe"] {
+                let mut bad = record.clone();
+                bad["assets"][0]["name"] = name.into();
+                bad["assets"][0]["browser_download_url"] = format!("{root}/releases/download/{tag}/{name}").into();
+                assert!(desktop_files(app, &bad, tag, "2.3.1").exe.is_none());
+            }
+            let mut other = record;
+            other["assets"][0]["browser_download_url"] = url.replace("/ExtraTools/", "/Other/").into();
+            assert!(desktop_files(app, &other, tag, "2.3.1").exe.is_none());
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { RateControl } from "../../shared/ui/rate_control.slint";
 import { News, NewsRow } from "../../shared/ui/news.slint";
 import { Nav } from "navigation.slint";
 import { UpdateChoice, UpdateIcon } from "update-art.slint";
@@ -10,10 +11,11 @@ import { Icons, Now, Sheet, Toggle, QualityOption, AudioQualityList, WaveGlow, T
 export { ReleaseLine, ReleaseNote, VersionGlyph }
 
 export global Prof {
-    // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления, 6 память, 7 панель, 8 журнал, 9 настройки обновлений, 10 расширенные.
+    // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления, 6 память, 7 панель, 8 журнал, 9 настройки обновлений, 10 оптимизация.
     in-out property <int> screen;
     // После перехода по ярлыку возвращаемся сразу в профиль.
     in-out property <bool> shortcut;
+    in-out property <bool> cache-from-optimization;
     in-out property <bool> about-open;
     in-out property <bool> logout-open;
     in property <string> name;
@@ -25,6 +27,11 @@ export global Prof {
     in-out property <bool> less-ai;
     in-out property <bool> to-end;
     in-out property <bool> wave-motion;
+    in property <int> fps-max: 60;
+    in-out property <bool> limit-fps;
+    in-out property <int> target-fps: 30;
+    out property <int> effective-fps: !root.limit-fps ? 0 : root.target-fps >= root.fps-max
+        ? root.fps-max : max(15, floor(root.target-fps / 15) * 15);
     in-out property <bool> transitions: true;
     in-out property <bool> crossfade;
     in-out property <bool> auto-save;
@@ -63,12 +70,18 @@ export global Prof {
     callback clear-covers();
     in-out property <bool> diagnostics;
     in property <string> log-text;
+    in property <string> log-size;
+    in property <float> log-used;
+    in-out property <bool> log-issues;
     in property <bool> log-busy;
     callback set-diagnostics(bool);
     callback read-log(bool);
     callback export-log();
     callback screen-changed(int);
-    changed screen => { root.screen-changed(root.screen); }
+    changed screen => {
+        if root.screen != 6 && root.screen != 10 { root.cache-from-optimization = false; }
+        root.screen-changed(root.screen);
+    }
     callback pick-update(bool);
     callback check-update();
     in property <bool> checking-update;
@@ -104,6 +117,7 @@ export global Prof {
     callback pause-download(bool);
     in-out property <bool> saving;
     in-out property <bool> allow-art;
+    in-out property <bool> preload: true;
     in-out property <bool> allow-preload;
     in-out property <bool> allow-motion;
     in property <int> save-quality;
@@ -129,7 +143,10 @@ export global Prof {
         root.screen = 2;
     }
     public function back() {
-        if root.screen == 9 {
+        if root.screen == 6 && root.cache-from-optimization {
+            root.cache-from-optimization = false;
+            root.screen = 10;
+        } else if root.screen == 9 {
             root.screen = 5;
         } else if root.screen >= 3 {
             root.screen = root.shortcut ? 1 : 2;
@@ -140,7 +157,7 @@ export global Prof {
     }
 }
 
-component BackArrow inherits Rectangle {
+export component BackArrow inherits Rectangle {
     in property <color> ink: T.fg;
     callback clicked();
     width: 48px;
@@ -676,8 +693,16 @@ component SettingsPage inherits Screen {
                 JumpLink { title: "Оформление"; jump => { root.jump(appearance.y); } }
                 JumpLink { title: "Загрузки"; jump => { root.jump(storage.y); } }
                 JumpLink { title: "Обновления"; jump => { root.jump(app-info.y); } }
-                JumpLink { title: "Расширенные"; jump => { Prof.screen = 10; } }
                 JumpLink { title: "Рекомендации"; jump => { root.jump(collection.y); } }
+            }
+        }
+        Group {
+            SetRow {
+                icons: root.icons;
+                title: "Оптимизация";
+                text: (Prof.limit-fps ? Prof.effective-fps + " FPS" : "Частота кадров")
+                    + (Prof.saving ? " · Экономия включена" : " · Обложки и анимация");
+                clicked => { Prof.screen = 10; }
             }
         }
         Section { text: "Звук и воспроизведение"; }
@@ -720,7 +745,7 @@ component SettingsPage inherits Screen {
             SetRow {
                 title: "Память и кэш";
                 text: (Prof.cache-music ? "Музыка до " + Prof.music-mb + " МБ" : "Кэш музыки выключен")
-                    + (Prof.cache-mb == 0 ? " · Обложки в памяти" : " · Обложки до " + Prof.cache-mb + " МБ");
+                    + " · Очистка кэша";
                 clicked => { Prof.screen = 6; }
             }
             SetRow {
@@ -789,15 +814,6 @@ component SettingsPage inherits Screen {
                     if root.confirm-queue { Prof.forget-saved(); }
                     root.confirm-queue = !root.confirm-queue;
                 }
-            }
-        }
-        Section { text: "Расширенные"; }
-        Group {
-            SetRow {
-                icons: root.icons;
-                title: "Батарея и анимация";
-                text: Prof.saving ? "Включён режим экономии" : "Экономия заряда и переходы между экранами";
-                clicked => { Prof.screen = 10; }
             }
         }
         collection := Section { text: "Коллекция и рекомендации"; }
@@ -948,9 +964,10 @@ component StorageMeter inherits Rectangle {
     }
 }
 
-component AdvancedPage inherits Screen {
+component OptimizationPage inherits Screen {
     in property <Icons> icons;
-    title: "Расширенные";
+    title: "Оптимизация";
+    init => { Prof.cache-usage(); }
     back => { Prof.back(); }
     content-height: col.preferred-height;
     col := VerticalLayout {
@@ -958,7 +975,23 @@ component AdvancedPage inherits Screen {
         padding-left: T.gutter;
         padding-right: T.gutter;
         padding-bottom: T.gutter;
-        Section { text: "Движение"; }
+        Rectangle { height: 12px; }
+        RateControl {
+            dark: T.dark; motion: T.motion; ink: T.fg; muted: T.secondary;
+            accent: T.accent; surface: T.card;
+            maximum: Prof.fps-max; target: Prof.target-fps; active: Prof.limit-fps;
+            toggle => { Prof.limit-fps = !Prof.limit-fps; Prof.changed(); }
+            picked(value) => { Prof.target-fps = value; Prof.changed(); }
+            drag(on) => { root.lock-scroll = on; }
+        }
+        Text {
+            text: Prof.limit-fps ? "Чем ниже лимит, тем реже обновляется экран."
+                : "Частоту кадров выбирает система.";
+            font-size: 13px * T.text-scale; font-weight: 500;
+            wrap: word-wrap; color: T.secondary; vertical-alignment: center;
+            height: self.preferred-height + 16px;
+        }
+        Section { text: "Анимация"; }
         Group {
             SetRow {
                 icons: root.icons;
@@ -987,11 +1020,27 @@ component AdvancedPage inherits Screen {
         Group {
             SetRow {
                 icons: root.icons;
+                title: "Кэш обложек";
+                text: Prof.cache-mb == 0 ? "Только в оперативной памяти"
+                    : Prof.covers-usage == "" ? "На устройстве до " + Prof.cache-mb + " МБ"
+                    : Prof.covers-usage + " из " + Prof.cache-mb + " МБ";
+                clicked => { Prof.cache-from-optimization = true; Prof.screen = 6; }
+            }
+            SetRow {
+                icons: root.icons;
                 title: "Режим экономии";
                 text: "Ограничивает обложки, предзагрузку и анимацию";
                 kind: 1;
                 on: Prof.saving;
                 clicked => { Prof.saving = !Prof.saving; Prof.changed(); }
+            }
+            if !Prof.saving: SetRow {
+                icons: root.icons;
+                title: "Предзагрузка треков";
+                text: Prof.preload ? "Готовить первый и следующий треки заранее" : "Загружать при воспроизведении";
+                kind: 1;
+                on: Prof.preload;
+                clicked => { Prof.preload = !Prof.preload; Prof.changed(); }
             }
             if Prof.saving: SetRow {
                 icons: root.icons;
@@ -1125,9 +1174,14 @@ component LogPage inherits Screen {
                     Prof.set-diagnostics(Prof.diagnostics);
                 }
             }
+            StorageMeter {
+                usage: Prof.log-size == "" ? "Лимит 100 МБ" : Prof.log-size + " из 100 МБ";
+                used: Prof.log-used;
+                limit: 100;
+            }
         }
         Text {
-            text: "До 256 КиБ на устройстве. Старые записи заменяются новыми. Без токенов, запросов поиска и названий треков. Ничего не отправляется автоматически.";
+            text: "Старые записи заменяются новыми. Журнал хранится на устройстве. Токены, названия треков и поисковые запросы не записываются.";
             wrap: word-wrap;
             color: T.secondary;
             font-size: 14px;
@@ -1166,8 +1220,25 @@ component LogPage inherits Screen {
         VerticalLayout {
             Section { text: "Последние события"; }
             Text {
-                text: "До 100 записей · время UTC · сначала новые";
-                color: T.secondary; font-size: 14px; wrap: word-wrap;
+                text: "До 100 записей · время UTC";
+                color: T.secondary; font-size: T.caption; wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            UpdateButton {
+                title: "Все события";
+                primary: !Prof.log-issues;
+                clicked => {
+                    if !Prof.log-busy { Prof.log-issues = false; Prof.read-log(false); }
+                }
+            }
+            UpdateButton {
+                title: "Проблемы";
+                primary: Prof.log-issues;
+                clicked => {
+                    if !Prof.log-busy { Prof.log-issues = true; Prof.read-log(false); }
+                }
             }
         }
         UpdateButton {
@@ -1175,9 +1246,11 @@ component LogPage inherits Screen {
             clicked => { Prof.read-log(false); }
         }
         Text {
-            text: Prof.log-text == "" ? (Prof.log-busy ? "" : "Пока нет записей") : Prof.log-text;
+            text: Prof.log-busy ? "" : Prof.log-text != "" ? Prof.log-text
+                : Prof.log-issues ? "Ошибок и предупреждений нет" : "Пока нет записей";
             color: T.strong;
-            font-size: 13px;
+            font-weight: 500;
+            font-size: T.caption;
             wrap: word-wrap;
         }
     }
@@ -1706,7 +1779,8 @@ export component ProfileScreens inherits Rectangle {
         icons: root.icons;
         bottom: root.bottom;
     }
-    if Prof.screen == 10: AdvancedPage {
+    if Prof.screen == 10 || (Prof.screen == 6 && Prof.cache-from-optimization): OptimizationPage {
+        visible: Prof.screen == 10;
         icons: root.icons;
         bottom: root.bottom;
     }
@@ -1793,7 +1867,7 @@ export component AboutPage inherits Screen {
             AboutLink { title: "Выпуски на GitHub"; link: "update"; }
             SetRow {
                 title: "Компоненты и лицензия";
-                text: "YandereMusic · GPL-3.0-only";
+                text: "YandexMusicRS · GPL-3.0-only";
                 divider: true;
                 clicked => { root.credits = !root.credits; }
             }

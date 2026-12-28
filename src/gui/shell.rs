@@ -21,6 +21,24 @@ use super::modals::SUPPORT_CHAT;
 #[cfg(windows)]
 use super::Theme;
 
+pub(super) fn apply_fps(ui: &AppWindow) {
+    let app = ui.global::<App>();
+    let limit = yamusic_core::config::display::limit(
+        app.get_limit_fps(), app.get_target_fps() as u16, app.get_fps_max() as u16,
+    );
+    ui.window().set_frame_rate_limit(limit);
+    crate::vibe::limit_fps(limit);
+}
+
+fn refresh_display(ui: &AppWindow) {
+    let monitor = ui.window().with_winit_window(|w| {
+        w.current_monitor().and_then(|m| m.refresh_rate_millihertz())
+    }).flatten().unwrap_or_default();
+    let hz = yamusic_core::config::display::ceiling(monitor.saturating_add(500) / 1000);
+    ui.global::<App>().set_fps_max(hz.into());
+    apply_fps(ui);
+}
+
 /// Масштаб как у оригинала: начиная с 1920 CSS-пикселей ширины корневой шрифт
 /// `0.75rem + 0.3vw`, и всё, что задано в rem, растёт вместе с ним.
 fn apply_ui_scale(ui: &AppWindow) {
@@ -31,6 +49,7 @@ fn apply_ui_scale(ui: &AppWindow) {
 /// Slint заново, даже если масштаб совпал, и окно перерисовывается целиком. Иначе после
 /// переноса могла остаться недорисованная часть окна (#16).
 pub(super) fn rescale(ui: &AppWindow, force: bool) {
+    refresh_display(ui);
     let w = ui.window();
     #[cfg(windows)]
     let phys = w.with_winit_window(|ww| {
@@ -168,7 +187,7 @@ fn schedule_repaint() {
     REPAINT.with(|t| {
         t.start(TimerMode::SingleShot, Duration::from_millis(150), || with_ctx(|c| {
             let ui = c.ui();
-            if window_shown(ui.window()) { full_repaint(&ui); }
+            if window_shown(ui.window()) { refresh_display(&ui); full_repaint(&ui); }
         }));
     });
 }
@@ -392,8 +411,14 @@ fn check_updates(ui: &AppWindow, manual: bool) {
     app.set_update_checking(true);
     let weak = ui.as_weak();
     std::thread::spawn(move || {
+        let started = std::time::Instant::now();
         let res = yamusic_core::update::check(crate::platform::update::APP);
-        if let Err(e) = &res { log(format!("обновления: {e}")); }
+        let metrics = &[("Время мс", started.elapsed().as_millis() as u64), ("Вручную", manual as u64)];
+        match &res {
+            Err(e) => yamusic_core::diagnostics::error("Обновления", yamusic_core::diagnostics::reason(e), metrics),
+            Ok(report) => yamusic_core::diagnostics::detail("Обновления",
+                if report.update.is_some() { "Есть новая версия" } else { "Последняя версия" }, metrics),
+        }
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let app = ui.global::<App>();
             app.set_update_checking(false);
@@ -473,7 +498,9 @@ pub(super) fn start_updates(ui: &AppWindow) {
         if already_installing { return; }
         with_ctx(|c| c.ui().global::<App>().set_update_busy(true));
         std::thread::spawn(move || {
+            yamusic_core::diagnostics::event("Обновления", "Начата установка");
             let res = crate::platform::update::install(&r);
+            if res.is_err() { yamusic_core::diagnostics::error("Обновления", "Сбой установки", &[]); }
             let _ = slint::invoke_from_event_loop(move || match res {
                 // Новая версия ждёт, пока мы закроемся.
                 Ok(()) => quit(),
@@ -789,11 +816,22 @@ pub(super) fn bind_window(ui: &AppWindow, places: &Rc<Places>, player: &Player) 
     });
     let weak = ui.as_weak();
     let pl = places.clone();
+    app.on_toggle_mini_pin(|| with_ctx(|c| {
+        let ui = c.ui();
+        let app = ui.global::<App>();
+        let pinned = !app.get_mini_pinned();
+        app.set_mini_pinned(pinned);
+        yamusic_core::diagnostics::event("Мини-плеер", if pinned { "Закреплён" } else { "Откреплён" });
+        let mut st = c.st.borrow_mut();
+        st.cfg.mini_pinned = pinned;
+        st.cfg.save();
+    }));
     app.on_toggle_mini(move || {
         use winit::dpi::LogicalSize;
         let Some(ui) = weak.upgrade() else { return };
         let app = ui.global::<App>();
         let w = ui.window();
+        yamusic_core::diagnostics::event("Мини-плеер", if app.get_mini() { "Закрытие" } else { "Открытие" });
         if !app.get_mini() {
             let was_max = window_maximized(w);
             pl.normal.set(Some((window_pos(w), w.size(), was_max)));
@@ -1145,6 +1183,7 @@ struct PlayerView {
     lyrics: bool,
     motion: bool,
     wave_motion: bool,
+    overlay: bool,
     #[cfg(target_os = "linux")]
     language: slint::SharedString,
 }
@@ -1167,6 +1206,7 @@ impl PlayerView {
             lyrics: app.get_fs_mode() == 2,
             motion: app.get_motion(),
             wave_motion: app.get_wave_motion(),
+            overlay: app.get_panel_open() || ui.global::<super::News>().get_open(),
             #[cfg(target_os = "linux")]
             language: app.get_lang(),
         }
@@ -1250,6 +1290,7 @@ mod tests {
             lyrics: false,
             motion: true,
             wave_motion: false,
+            overlay: false,
             #[cfg(target_os = "linux")]
             language: "ru".into(),
         };

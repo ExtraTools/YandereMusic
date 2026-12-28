@@ -6,6 +6,8 @@ use crate::pages::tracks_word;
 #[path = "../../shared/download/catalog.rs"]
 mod catalog;
 pub use catalog::local_key;
+pub(crate) fn device_list() -> DeviceList { catalog::device_list() }
+pub(crate) type DeviceList = catalog::DeviceList;
 #[path = "../../shared/download/journal.rs"]
 mod journal;
 #[path = "../../shared/download/queue.rs"]
@@ -83,7 +85,7 @@ pub fn refresh_on_return(ui: &App) {
     scan(false);
 }
 
-fn refresh_catalog() {
+pub(crate) fn refresh_catalog() {
     scan(true);
 }
 
@@ -101,7 +103,6 @@ fn scan(force: bool) {
     }
     let worker = std::thread::Builder::new().name("music-index".into()).spawn(|| loop {
         let (count, complete) = catalog::refresh();
-        yamusic_core::diagnostics::event("Индекс", if complete { "Обновлён" } else { "Обновлён частично" });
         let mut state = SCAN.lock().unwrap();
         if std::mem::take(&mut state.repeat) { continue; }
         state.running = false;
@@ -115,6 +116,8 @@ fn scan(force: bool) {
                     "Медиатека временно недоступна. Повтори поиск".to_string()
                 };
                 ui.global::<Prof>().set_local_status(label.into());
+                ui.global::<Pages>().set_device_scanning(false);
+                crate::pages::device_changed();
                 update_checks(&ui);
             });
         }
@@ -122,6 +125,9 @@ fn scan(force: bool) {
     });
     if worker.is_err() {
         SCAN.lock().unwrap().running = false;
+        if let Some(weak) = ui_weak() {
+            let _ = weak.upgrade_in_event_loop(|ui| ui.global::<Pages>().set_device_scanning(false));
+        }
         toast("Не удалось запустить поиск музыки");
     }
 }
@@ -171,6 +177,8 @@ fn persist(ui: &App) {
 
 pub fn bind(ui: &App) {
     let _ = yamusic_core::player::LOCAL_AUDIO.set(catalog::open);
+    let _ = yamusic_core::player::DEVICE_LIBRARY.set(|| catalog::device_list().tracks);
+    let _ = yamusic_core::data::images::LOCAL_ART.set(catalog::open_art);
     ui.global::<crate::Now>().on_saved(|key, _| catalog::contains(key.as_str()));
     refresh_catalog();
     let (quality, auto, wifi) = crate::settings::downloads();

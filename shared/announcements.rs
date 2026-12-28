@@ -244,7 +244,7 @@ pub(super) fn bind(ui: &Window, enabled: bool, open_url: fn(&str)) {
     let news = ui.global::<News>();
     news.set_enabled(enabled);
     // В ленте разрешено только имя действия. Адрес задаётся при сборке.
-    news.on_windows(move || open_url("https://github.com/ExtraTools/YandereMusic/releases"));
+    news.on_windows(move || open_url("https://github.com/ExtraTools/YandexMusicRS/releases"));
     let weak = ui.as_weak();
     news.on_refresh(move |manual| {
         if let Some(ui) = weak.upgrade() {

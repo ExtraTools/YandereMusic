@@ -1,3 +1,4 @@
+import { FileSleeve } from "../shared/ui/file_sleeve.slint";
 // Общие элементы: иконки из sprite.svg, кнопки, обложки, поле ввода, заглушки загрузки.
 
 import { Theme } from "theme.slint";
@@ -453,6 +454,7 @@ export component Pic inherits Image {
 }
 
 export component Cover inherits Rectangle {
+    in property <int> sleeve;
     in property <image> source;
     in property <length> radius: Theme.radius-size-m;
     in property <bool> round;
@@ -462,6 +464,7 @@ export component Cover inherits Rectangle {
     clip: true;
     // Заглушка только до загрузки: под картинкой полупрозрачная заливка — лишний проход по пикселям.
     background: root.source.width > 0 ? transparent : Theme.controls-color-secondary-default-enabled;
+    if root.source.width == 0 && root.sleeve > 0: FileSleeve { tone: root.sleeve; }
     Pic {
         width: parent.width;
         height: parent.height;
@@ -610,6 +613,25 @@ export component ExplicitMark inherits Rectangle {
 
 export component NavCircle inherits Rectangle {
     in property <image> icon;
+    in property <string> label: "Назад";
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    opacity: ta.pressed ? 0.74 : 1;
+    animate opacity { duration: App.motion ? 90ms : 0ms; }
+    border-width: key.has-focus ? 1px : 0px;
+    border-color: Theme.dark ? #ffde24 : #956300;
+    key := FocusScope {
+        enabled: root.enabled && root.label != "" && !App.panel-open;
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
     in property <bool> enabled: true;
     callback clicked;
     width: 32px;
@@ -628,8 +650,8 @@ export component NavCircle inherits Rectangle {
 // Назад и вперёд по истории, как в браузере.
 export component NavArrows inherits HorizontalLayout {
     spacing: 8px;
-    NavCircle { icon: Icons.arrow-left-small; enabled: App.can-back; clicked => { App.go-back(); } }
-    NavCircle { icon: Icons.arrow-right-small; enabled: App.can-forward; clicked => { App.go-forward(); } }
+    NavCircle { icon: Icons.arrow-left-small; label: "Назад"; enabled: App.can-back; clicked => { App.go-back(); } }
+    NavCircle { icon: Icons.arrow-right-small; label: "Вперёд"; enabled: App.can-forward; clicked => { App.go-forward(); } }
 }
 
 // Плавное появление содержимого: страницы, меню, окна. Работает при создании элемента.
@@ -686,7 +708,32 @@ export component CarouselMemory {
 //
 // PgUp/PgDn и Home/End листают страницу. Клавиши Slint отдаёт только элементу с фокусом,
 // поэтому фокус держит полоса; поле ввода с фокусом (`field-focused`) оставляет их себе.
+// К вложенным пунктам настроек можно перейти клавишей Tab, даже когда
+// они за пределами видимой области. Координаты отсчитываются от окна.
+export global FormFocus {
+    out property <int> serial;
+    out property <length> top;
+    out property <length> bottom;
+    public function show(y: length, h: length) {
+        self.top = y - 8px;
+        self.bottom = y + h + 8px;
+        self.serial += 1;
+    }
+}
+
 export component ScrollBar inherits Rectangle {
+    in property <bool> reveal-focus;
+    in property <bool> storage;
+    private property <int> focus-change: FormFocus.serial;
+    changed focus-change => {
+        if root.reveal-focus && root.storage == App.panel-open {
+            if FormFocus.top < root.absolute-position.y {
+                root.content-y = min(0px, root.content-y + root.absolute-position.y - FormFocus.top);
+            } else if FormFocus.bottom > root.absolute-position.y + root.height {
+                root.content-y = max(-root.range, root.content-y - (FormFocus.bottom - root.absolute-position.y - root.height));
+            }
+        }
+    }
     in-out property <length> content-y;
     in property <length> content-height;
     in property <bool> field-focused;
@@ -817,11 +864,13 @@ export component ScrollBar inherits Rectangle {
     }
 
     keys := FocusScope {
+        enabled: !App.panel-open || (App.releases-open && root.storage);
+        focus-on-tab-navigation: false;
         // Иначе первый щелчок по странице ушёл бы на то, чтобы забрать фокус.
         focus-on-click: false;
         // Плеер на весь экран держит фокус ради Esc, его не отбираем.
         init => {
-            if !App.fullscreen {
+            if !App.fullscreen && self.enabled {
                 self.focus();
             }
         }

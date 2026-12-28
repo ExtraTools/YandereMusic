@@ -80,7 +80,8 @@ def nsis() -> str:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, help="Уже собранный EXE для упаковывания без Cargo")
+    parser.add_argument("--binary", type=Path, help="Уже собранный EXE проигрывателя")
+    parser.add_argument("--setup-plugin", type=Path, help="Уже собранная библиотека rssetup.dll")
     parser.add_argument("--output", type=Path, default=ROOT / "target" / "windows")
     parser.add_argument("--skia-license", type=Path, help="LICENSE_SKIA из той же сборки Skia")
     parser.add_argument("--redist-dir", type=Path, help="Каталог x64/Microsoft.VC143.CRT из Visual Studio")
@@ -104,6 +105,21 @@ def main():
     if not skia or not skia.is_file():
         raise SystemExit("Укажи --skia-license с LICENSE_SKIA используемой сборки Skia")
 
+    ui = ROOT / "packaging/windows/setup-ui"
+    if args.setup_plugin:
+        plugin = args.setup_plugin.resolve(strict=True)
+    else:
+        # On a fresh Windows install the private VC runtime has not been
+        # extracted yet. The UI must have no VC runtime dependency itself.
+        subprocess.run(["cargo", "rustc", "--release", "--locked", "--target", TARGET,
+                        "--manifest-path", str(ui / "Cargo.toml"), "--target-dir", str(target),
+                        "--", "-C", "target-feature=+crt-static"],
+                       cwd=ROOT, check=True)
+        plugin = release / "rssetup.dll"
+    ensure_win64(plugin, dll=True)
+    data = plugin.read_bytes().lower()
+    if any(item.encode("ascii") + b"\0" in data for item in RUNTIME):
+        raise SystemExit("Для модуля установки требуется статическая сборка среды выполнения")
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="rs-", dir=args.output) as work:
         stage = Path(work)
@@ -119,7 +135,11 @@ def main():
         readme = (ROOT / "packaging/windows/README.txt").read_text(encoding="utf-8")
         (stage / "README.txt").write_text(readme, encoding="utf-8-sig", newline="\r\n")
         shutil.copyfile(ROOT / "icons/app.ico", stage / "app.ico")
-        stem = f"YandereMusic-{DISPLAY_VERSION}-Windows-x64"
+        # NSIS-only resources stay out of Portable.zip and the installation folder.
+        (stage / "plugins").mkdir()
+        shutil.copyfile(plugin, stage / "plugins/rssetup.dll")
+        shutil.copyfile(ui / "assets/wave.jpg", stage / "wave.jpg")
+        stem = f"YandexMusicRS-{DISPLAY_VERSION}-Windows-x64"
         setup = stage / f"{stem}-Setup.exe"
         portable = stage / f"{stem}-Portable.zip"
         switch = "/" if os.name == "nt" else "-"
@@ -133,7 +153,7 @@ def main():
         size = sum((stage / name).stat().st_size for name in entries)
         defines = {
             "VER": VERSION, "DISPLAY_VER": DISPLAY_VERSION, "NUMERIC_VER": NUMERIC_VERSION,
-            "STAGE": stage, "PACKAGE": setup, "SIZE_KB": (size >> 10) + 192,
+            "STAGE": stage, "PACKAGE": setup, "SIZE_BYTES": size, "SIZE_KB": (size >> 10) + 192,
         }
         subprocess.run([compiler, switch + "V2", switch + "INPUTCHARSET", "UTF8",
                         *[f"{switch}D{k}={v}" for k, v in defines.items()],
@@ -141,12 +161,12 @@ def main():
         ensure_win64(setup)
         with zipfile.ZipFile(portable, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=8) as z:
             for name in entries:
-                z.write(stage / name, f"YandereMusic/{name}")
-            z.writestr("YandereMusic/portable.flag", "YandereMusic\n")
+                z.write(stage / name, f"YandexMusicRS/{name}")
+            z.writestr("YandexMusicRS/portable.flag", "YandexMusicRS\n")
         with zipfile.ZipFile(portable) as z:
             if z.testzip() is not None:
                 raise RuntimeError("Повреждён ZIP")
-            with z.open(f"YandereMusic/{EXE}") as member:
+            with z.open(f"YandexMusicRS/{EXE}") as member:
                 if hashlib.file_digest(member, "sha256").hexdigest() != sha256(binary):
                     raise RuntimeError("Содержимое EXE в ZIP отличается от исходного")
 

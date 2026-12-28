@@ -95,6 +95,10 @@ fn refresh() {
             let app = ui.global::<App>();
             let label = if complete { "На диске" } else { "Часть папок недоступна" };
             app.set_local_status(format!("{label} · {}", tracks_word(n as u64)).into());
+            app.set_device_scanning(false);
+            if c.st.borrow().list.key.as_deref() == Some("device") && app.get_page() == super::Page::List {
+                c.request_device_list(true);
+            }
             app.set_local_revision(app.get_local_revision().wrapping_add(1));
         }));
     });
@@ -120,11 +124,15 @@ fn configure(cfg: &Config) {
 
 fn limits(cfg: &Config) {
     let music = if cfg.cache_audio { cfg.audio_cache_mb.clamp(128, 2048) } else { 0 };
-    let art = cfg.cover_cache_mb.min(1024);
+    let art = cfg.cover_cache_mb.min(512);
     post(&LIBRARY, move || {
         cache::set_limit(music);
         images::set_cache_limit(art);
     });
+}
+
+fn cover_volume(bytes: u64) -> String {
+    if (1..(1 << 20)).contains(&bytes) { "< 1 МБ".to_owned() } else { format!("{} МБ", bytes >> 20) }
 }
 
 fn storage_stats() {
@@ -135,7 +143,7 @@ fn storage_stats() {
             let ui = c.ui();
             let app = ui.global::<App>();
             app.set_audio_usage(format!("{} МБ · {}", bytes >> 20, tracks_word(tracks as u64)).into());
-            app.set_cover_usage(format!("{} МБ", covers >> 20).into());
+            app.set_cover_usage(cover_volume(covers).into());
         }));
     });
 }
@@ -143,6 +151,8 @@ fn storage_stats() {
 pub(super) fn init(cfg: &Config) {
     storage::set_root(music_dir(cfg));
     let _ = LOCAL_AUDIO.set(catalog::open);
+    let _ = yamusic_core::player::DEVICE_LIBRARY.set(|| catalog::device_list().tracks);
+    let _ = yamusic_core::data::images::LOCAL_ART.set(catalog::open_art);
     configure(cfg);
     limits(cfg);
     refresh();
@@ -190,6 +200,42 @@ impl Ctx {
         app.set_auto_save(false);
         self.st.borrow_mut().cfg.auto_save_likes = false;
         self.sync_list_download();
+    }
+
+    /// Сканер и построение списка делят один рабочий поток. Окно не ждёт
+    /// медленный диск и не держит RefCell во время чтения файлов.
+    pub(super) fn request_device_list(self: &Rc<Self>, force: bool) {
+        let request = {
+            let mut st = self.st.borrow_mut();
+            if !force && (st.list.device_pending || st.list.shown.is_some()) { return; }
+            st.list.device_pending = true;
+            st.list.device_request = st.list.device_request.wrapping_add(1);
+            st.list.device_request
+        };
+        let root = catalog::root_revision();
+        post(&LIBRARY, move || {
+            let files: catalog::DeviceList = catalog::device_list();
+            let caption = if files.incomplete {
+                "Часть папок недоступна".to_owned()
+            } else {
+                files.summary(tracks_word(files.tracks.len() as u64))
+            };
+            let list = ListData {
+                kind: ListKind::Tracks, title: "Скачанные".into(),
+                covers: files.tracks.iter().take(1).filter_map(|t| t.cover.clone()).collect(),
+                tracks: (*files.tracks).clone(), playlist: None, artist: None, album: None,
+            };
+            let _ = slint::invoke_from_event_loop(move || with_ctx(|c| {
+                {
+                    let mut st = c.st.borrow_mut();
+                    if request != st.list.device_request { return; }
+                    st.list.device_pending = false;
+                    if st.list.key.as_deref() != Some("device") || catalog::root_revision() != root
+                        || c.ui().global::<App>().get_page() != super::Page::List { return; }
+                }
+                c.show_device_list(list, caption);
+            }));
+        });
     }
 
     pub(super) fn change_music_dir(self: &Rc<Self>, dir: &str) -> bool {
@@ -322,8 +368,18 @@ impl Ctx {
                 let (_, errors) = queue::saved_likes();
                 queue::continue_saved(errors, true);
             }
-            "rescan" => { app.set_local_status("Ищем файлы…".into()); refresh(); }
+            "rescan" => {
+                app.set_local_status("Ищем файлы…".into());
+                app.set_device_scanning(true);
+                refresh();
+            }
             "memory" => { app.set_memory_open(true); storage_stats(); }
+            "cover-usage" => post(&LIBRARY, || {
+                let bytes = images::usage();
+                let _ = slint::invoke_from_event_loop(move || with_ctx(|c| {
+                    c.ui().global::<App>().set_cover_usage(cover_volume(bytes).into());
+                }));
+            }),
             "quality" => {
                 PENDING.with(|p| p.take());
                 app.set_save_title("Качество загрузок".into());
@@ -368,7 +424,7 @@ pub(super) fn bind(app: &App) {
         app.set_wifi_only(cfg!(windows) && st.cfg.downloads_wifi_only);
         app.set_cache_audio(st.cfg.cache_audio);
         app.set_music_limit(st.cfg.audio_cache_mb as i32);
-        app.set_art_limit(st.cfg.cover_cache_mb as i32);
+        app.set_art_limit(st.cfg.cover_cache_mb.min(512) as i32);
         #[cfg(windows)]
         app.set_portable(crate::platform::portable_dir().is_some());
     });
@@ -400,7 +456,14 @@ pub(super) fn bind(app: &App) {
         limits(&st.cfg);
         storage_stats();
     }));
+    app.on_select_device(|local| with_ctx(|c| {
+        let key = if local { "device" } else { "likes" };
+        if c.st.borrow().list.key.as_deref() != Some(key) || c.ui().global::<App>().get_page() != super::Page::List {
+            c.navigate(super::Page::List, Some(key.into()), true);
+        }
+    }));
     app.on_list_download(|| with_ctx(|c| {
+        if c.st.borrow().list.key.as_deref() == Some("device") { return; }
         let Some(data) = c.list() else { return };
         let Data::List(list) = &*data else { return };
         let (path, naming) = c.destination(list);

@@ -251,7 +251,7 @@ public class MediaService extends Service {
 
     private static void show(Context ctx, State current, State previous) {
         if (session == null) {
-            session = new MediaSession(ctx, "YandereMusic");
+            session = new MediaSession(ctx, "YandexMusicRS");
             publisher = new SessionPublisher(session);
             session.setCallback(new MediaSession.Callback() {
                 public void onPlay() { command(PLAY); }

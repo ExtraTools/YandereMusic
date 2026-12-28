@@ -12,8 +12,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-const URL: &str =
-    "https://raw.githubusercontent.com/ExtraTools/YandereMusic/main/announcement-v2.json";
 
 fn cache_path() -> PathBuf {
     config::cache_dir().join("announcement-v2.json")
@@ -79,7 +77,10 @@ pub fn fetch(previous: Option<Cache>) -> Option<Cache> {
         .timeout(Duration::from_secs(8))
         .build()
         .ok()?;
-    let mut request = client.get(URL);
+    let mut request = client
+        .get(format!("{}/contents/announcement-v2.json?ref=main", crate::update::PROJECT_API))
+        .header(reqwest::header::USER_AGENT, "YandexMusicRS")
+        .header(reqwest::header::ACCEPT, "application/vnd.github.raw+json");
     if let Some(tag) = previous.as_ref().and_then(|c| c.etag.as_deref()) {
         request = request.header(reqwest::header::IF_NONE_MATCH, tag);
     }

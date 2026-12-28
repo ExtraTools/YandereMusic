@@ -1,0 +1,38 @@
+// Локальная обложка, когда в файле нет рисунка. Одно и то же оформление
+// в списке, мини-плеере и плеере. Без таймера, декодирования и запросов.
+export component FileSleeve inherits Rectangle {
+    in property <int> tone;
+    private property <color> sky: tone == 1 ? #562840 : tone == 2 ? #183971 : tone == 3 ? #07514d
+        : tone == 4 ? #56328a : tone == 5 ? #71352b : #2d305d;
+    private property <color> glow: tone == 1 ? #ff757c : tone == 2 ? #57cdff : tone == 3 ? #38eac1
+        : tone == 4 ? #ed99ff : tone == 5 ? #ffc359 : #a4a8ff;
+    private property <color> edge: tone == 1 ? #ffbf78 : tone == 2 ? #84ffec : tone == 3 ? #eff97a
+        : tone == 4 ? #ffb79b : tone == 5 ? #ffecab : #ffbbed;
+    background: @linear-gradient(155deg, root.sky 2%, root.glow 80%);
+    Rectangle {
+        x: parent.width * (root.tone == 2 || root.tone == 4 || root.tone == 5 ? 0.47 : 0.17);
+        y: parent.height * 0.18;
+        width: parent.width * 0.35;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: @linear-gradient(185deg, root.edge 0%, root.glow 92%);
+    }
+    Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 100; viewbox-height: 100;
+        fill: root.sky.with-alpha(0.56);
+        commands: "M0 39 C30 24 48 73 100 40 V100 H0 Z";
+    }
+    Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 100; viewbox-height: 100;
+        fill: @linear-gradient(185deg, root.sky, #10101b);
+        commands: "M0 62 C37 65 64 22 100 59 V100 H0 Z";
+    }
+    Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 100; viewbox-height: 100;
+        fill: @linear-gradient(185deg, root.glow.with-alpha(0.52), root.sky.with-alpha(0.13));
+        commands: "M0 65 C42 52 54 89 100 65 V100 H0 Z";
+    }
+}

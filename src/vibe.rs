@@ -29,6 +29,11 @@ pub const RES: usize = SIZE / 2;
 const SCALE: f32 = 0.35;
 /// Частота тикера воркера.
 const FPS: u64 = 25;
+static DISPLAY_LIMIT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+pub fn limit_fps(fps: u16) {
+    DISPLAY_LIMIT.store(fps, std::sync::atomic::Ordering::Relaxed);
+}
 /// `.VibeWidgetAnimation_root_visible { opacity: .8 }`.
 const OPACITY: f32 = 0.8;
 /// `transition: opacity 1s ease-in-out`.
@@ -900,6 +905,44 @@ impl Vibe {
     }
 }
 
+// Подстраиваем частоту только фоновой анимации. Две секунды запаса
+// перед повышением частоты не дают ей скакать около порога.
+#[derive(Default)]
+struct Cadence {
+    level: usize,
+    ticks: u32,
+    missed: u32,
+    elapsed: Duration,
+    healthy: bool,
+}
+
+impl Cadence {
+    fn interval(&self) -> Duration {
+        Duration::from_millis([1000 / FPS, 50, 64, 80][self.level])
+    }
+
+    fn observe(&mut self, rendered: Option<Duration>) {
+        self.ticks += 1;
+        if let Some(duration) = rendered {
+            self.elapsed += duration;
+        } else {
+            self.missed += 1;
+        }
+        let budget = self.interval();
+        if budget * self.ticks < Duration::from_secs(1) { return; }
+        let drawn = self.ticks - self.missed;
+        let mean = self.elapsed / drawn.max(1);
+        let busy = self.missed * 5 >= self.ticks || mean * 5 > budget * 4;
+        let healthy = self.missed == 0 && mean * 2 < budget;
+        if busy {
+            self.level = (self.level + 1).min(3);
+        } else if healthy && self.healthy {
+            self.level = self.level.saturating_sub(1);
+        }
+        *self = Self { level: self.level, healthy: healthy && !self.healthy, ..Self::default() };
+    }
+}
+
 fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
     let mut rng = Rng::new();
     let mut state = State::new(&mut rng);
@@ -911,7 +954,7 @@ fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
     let mut fallback = false;
     // Пятно на паузе пришло к покою и последний кадр уже отдан: новых не нужно.
     let mut rested = false;
-    let frame = Duration::from_millis(1000 / FPS);
+    let mut cadence = Cadence::default();
     // Часы воркера в миллисекундах: по ним идут отложенные шаги лайка.
     let clock = Instant::now();
     let ms = |t: Instant| t.duration_since(clock).as_secs_f64() * 1000.0;
@@ -989,21 +1032,29 @@ fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
         }
 
         let now = Instant::now();
-        let dt = now.duration_since(last).as_secs_f64() * 1000.0;
-        last = now;
+        let limit = DISPLAY_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+        let mut frame = cadence.interval();
+        if limit > 0 {
+            frame = frame.max(Duration::from_secs_f64(1. / f64::from(limit)));
+        }
         next += frame;
         if next < now {
             next = now + frame;
         }
+        // Если предыдущая картинка ещё не показана, не тратим время
+        // на анализ частот и генерацию кадра, который придётся выбросить.
+        if busy.swap(true, Ordering::AcqRel) {
+            cadence.observe(None);
+            continue;
+        }
+        let dt = now.duration_since(last).as_secs_f64() * 1000.0;
+        last = now;
         // Страница оригинала шлёт воркеру уровни звука, только пока трек играет.
         if playing {
             state.freq = Some(listener.bands(now));
         }
         state.fire_timers(ms(now));
         state.update(dt);
-        if busy.swap(true, Ordering::AcqRel) {
-            continue;
-        }
         let fade = (now.duration_since(shown_at).as_secs_f32() * 1000.0 / FADE_MS).min(1.0);
         let opacity = OPACITY * cubic_bezier(0.42, 0.0, 0.58, 1.0, fade);
         let frame = renderer.get_or_insert_with(|| Renderer::new(RES)).frame(&state.uniforms(), circles, opacity, crop);
@@ -1012,7 +1063,9 @@ fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
         // плывёт, но ради этого окно пришлось бы перерисовывать без конца.
         rested = !playing && fade >= 1.0 && state.resting();
 
-        spent += now.elapsed();
+        let cost = now.elapsed();
+        cadence.observe(Some(cost));
+        spent += cost;
         frames += 1;
         if frames >= 250 {
             let per_frame = spent / frames;
@@ -1040,6 +1093,21 @@ fn run(rx: Receiver<Msg>, busy: Arc<AtomicBool>, emit: impl Fn(Event)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animation_backs_off_under_load_and_recovers_gradually() {
+        let mut cadence = Cadence::default();
+        for _ in 0..25 { cadence.observe(None); }
+        assert_eq!(cadence.interval(), Duration::from_millis(50));
+        for _ in 0..20 { cadence.observe(Some(Duration::from_millis(45))); }
+        assert_eq!(cadence.interval(), Duration::from_millis(64));
+        for _ in 0..16 { cadence.observe(Some(Duration::from_millis(4))); }
+        assert_eq!(cadence.interval(), Duration::from_millis(64));
+        for _ in 0..56 { cadence.observe(Some(Duration::from_millis(4))); }
+        assert_eq!(cadence.interval(), Duration::from_millis(40));
+        for _ in 0..100 { cadence.observe(None); }
+        assert_eq!(cadence.interval(), Duration::from_millis(80));
+    }
 
     #[test]
     fn default_palette_matches_original() {

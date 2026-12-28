@@ -1,0 +1,52 @@
+// Два источника в одной библиотеке. Ширина метки и значка не зависит от числа треков.
+import { Icons, Icon, Label } from "widgets.slint";
+import { Theme } from "theme.slint";
+import { App } from "state.slint";
+
+export component LibraryTabs inherits Rectangle {
+    in property <bool> dark: Theme.dark;
+    height: 38px;
+    preferred-width: 292px;
+    border-radius: 19px;
+    background: root.dark ? #ffffff0f : #0000000c;
+    Rectangle {
+        width: (parent.width - 6px) / 2;
+        height: 32px;
+        x: 3px + (App.device-mode ? self.width : 0px);
+        animate x { duration: App.motion ? 140ms : 0ms; easing: ease-out; }
+        background: root.dark ? #ffffff1f : #ffffff;
+        border-radius: 16px;
+    }
+    for i in 2: Rectangle {
+        private property <bool> picked: App.device-mode == (i == 1);
+        private property <color> ink: root.dark ? #fff : #171718;
+        x: 3px + i * self.width;
+        width: (parent.width - 6px) / 2;
+        height: 32px;
+        border-radius: 16px;
+        background: !picked && hit.has-hover ? ink.with-alpha(0.055) : transparent;
+        accessible-role: button;
+        accessible-label: i == 0 ? "Все лайки" : "Скачанные";
+        accessible-action-default => { App.select-device(i == 1); }
+        HorizontalLayout {
+            height: parent.height;
+            alignment: center;
+            spacing: 6px;
+            Icon {
+                source: i == 0 ? Icons.liked-small : Icons.download-small;
+                size: 17px;
+                colorize: picked ? (root.dark ? #ffe134 : #735000) : ink.with-alpha(0.65);
+            }
+            caption := Label {
+                text: i == 0 ? "Все лайки" : "Скачанные";
+                font-size: 14px;
+                font-weight: 600;
+                color: ink.with-alpha(picked || hit.has-hover ? 1 : 0.72);
+            }
+        }
+        hit := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { App.select-device(i == 1); }
+        }
+    }
+}

@@ -3,7 +3,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Сначала проверьте [документацию](https://github.com/ExtraTools/YandereMusic#readme). Ошибку можно описать в [закрытом репозитории](https://github.com/ExtraTools/YandereMusic/issues/new/choose).
+        Сначала проверьте [документацию](https://github.com/ExtraTools/YandexMusicRS#readme). Ошибку можно описать в [закрытом репозитории](https://github.com/ExtraTools/YandexMusicRS/issues/new/choose).
 
   - type: dropdown
     id: platform

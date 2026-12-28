@@ -144,12 +144,18 @@ export component Player inherits Rectangle {
 
     // Ширина обложки и низ обложки: от него отсчитано всё, что ниже.
     property <length> side: clamp(root.width * 0.055, 16px, 24px);
-    property <bool> split: root.width >= 640px && root.width > root.height;
+    property <bool> split: root.width >= 600px && root.width > root.height;
     property <length> body-width: min(root.width, root.split ? 1040px : 600px);
     property <length> w: root.body-width - 2 * root.side;
     property <length> art-y: root.header-y + (root.split ? 52px : clamp((root.height - 600px) * 0.32, 60px, 104px));
-    property <length> art-size: root.split ? min(420px, root.body-width * 0.42, max(144px, root.height - root.art-y - T.bottom - 16px))
-        : min(root.w, max(144px, root.height - T.bottom - root.art-y - 304px));
+    // В низком окне все пять инструментов помещаются без прокрутки. На
+    // магнитоле 800 × 480 оставляем место и для целой карточки под ними.
+    private property <length> room: root.height - root.art-y - T.bottom;
+    private property <bool> snug: root.split && root.room < 298px;
+    private property <bool> fits-wave: root.room >= 394px;
+    property <length> art-size: root.split ? min(420px, root.body-width * 0.42,
+            max(144px, root.room - (root.fits-wave ? 96px : 16px)))
+        : min(root.w, max(144px, root.room - 304px));
     property <length> art-x: root.split ? root.side : (root.body-width - root.art-size) / 2;
     property <length> controls-y: root.split ? max(root.art-y, root.art-y + (root.art-size - 300px) / 2) : root.art-y + root.art-size;
     property <length> base: root.split ? max(root.controls-y, root.art-y + root.art-size - 298px) : root.controls-y;
@@ -157,11 +163,14 @@ export component Player inherits Rectangle {
     property <length> queue-y: root.header-y + 48px;
     property <length> lyrics-width: min(root.width - 48px, 720px);
     property <length> lyrics-y: root.header-y + 56px;
-    property <length> card-y: root.base + 406px;
+    private property <length> wave-y: root.split && !root.fits-wave
+        ? max(root.base + 300px, root.height - T.bottom + 6px)
+        : max(root.base + 310px, root.height - T.bottom - root.base < 324px ? root.height - T.bottom + 6px : 0px);
+    property <length> card-y: root.wave-y + 96px;
     property <length> card-h: root.split ? 340px : 422px;
     property <length> card-w: root.split ? 320px : root.w;
     property <length> similar-y: root.card-y + (Now.artist-cards.length > 0 ? root.card-h + 32px : 0);
-    property <int> playlist-preview: min(3, Now.playlists.length);
+    property <int> playlist-preview: Now.device-file ? 0 : min(3, Now.playlists.length);
     out property <int> preview-count: root.open && !root.queue-open && !root.lyrics-full
         && root.playlists-y + flick.content-y < flick.height + 96px ? root.playlist-preview : 0;
     property <length> playlists-y: root.similar-y + (Now.similar.length > 0 ? 64.4px + Now.similar.length * 76.6px + 21px : 0);
@@ -215,7 +224,7 @@ export component Player inherits Rectangle {
             y: 0;
             height: max(0px, root.height - T.bottom);
             content-width: self.width;
-            content-height: max(self.height, root.buttons-y + 104px);
+            content-height: max(self.height, Now.file-only ? root.base + 318px : root.buttons-y + 104px);
 
             body := Rectangle {
                 x: (flick.width - self.width) / 2;
@@ -231,6 +240,7 @@ export component Player inherits Rectangle {
                     animate x { duration: flip.swiping ? 0ms : T.settle; }
                     opacity: 1 - min(0.6, abs(flip.shift) / root.art-size);
                     source: Now.cover-big.width > 0 ? Now.cover-big : Now.cover;
+                    sleeve: Now.sleeve;
                     radius: clamp(root.art-size * 0.075, 14px, 26px);
                     if !Now.artwork: Image {
                         width: parent.width * 0.36;
@@ -286,29 +296,33 @@ export component Player inherits Rectangle {
                 y: root.controls-y;
                 width: body.width - self.x;
                 height: 300px;
+                property <length> seek-top: root.snug ? 80px : 96px;
+                property <length> center-y: root.snug ? clamp((root.room - 248px) * 0.44 + 156px, 154px, 176px) : 181px;
+                property <length> tools-y: root.snug ? clamp(root.room - 56px, 192px, 238px) : 238px;
                 // Пять непересекающихся зон касания в узком окне и рядом с обложкой.
                 property <length> inset: clamp((self.width - 256px) / 4, 0px, 16px);
                 property <length> skip-offset: (self.width / 2 - self.inset - 16px) / 2;
                 property <length> text-width: max(0px, self.width - root.side - 64px);
                 // Строки названия и исполнителя имеют отдельные области нажатия.
                 Rectangle {
-                    y: 4px; x: root.side;
-                    width: controls.text-width; height: 48px;
+                    y: root.snug ? 0px : 4px; x: root.side;
+                    width: controls.text-width; height: root.snug ? 44px : 48px;
                     accessible-role: button;
-                    accessible-label: "Альбом трека " + Now.title;
-                    accessible-action-default => { root.open = false; Now.open-album(); }
+                    accessible-enabled: Now.album-link;
+                    accessible-label: Now.album-link ? "Альбом трека " + Now.title : Now.title;
+                    accessible-action-default => { if Now.album-link { root.open = false; Now.open-album(); } }
                     if Now.downloaded: Image {
-                        x: 0px; y: 20px;
+                        x: 0px; y: root.snug ? 15px : 20px;
                         width: 18px; height: 18px;
                         source: Now.icons.check; colorize: T.accent;
                     }
                     track-name := Text {
                         x: Now.downloaded ? 22px : 0px;
-                        y: 11px; height: 36px;
+                        y: root.snug ? 6px : 11px; height: 36px;
                         width: max(0px, parent.width - self.x - (Now.explicit ? 22px : 0px));
                         text: Now.version == "" ? Now.title : Now.title + " (" + Now.version + ")";
                         font-family: T.display-font;
-                        font-size: controls.width < 356px ? 21px : 24px;
+                        font-size: (controls.width < 356px ? 21px : 24px) * min(1.15, T.text-scale);
                         font-weight: 800;
                         color: album.pressed ? T.accent : #fff;
                         overflow: elide;
@@ -316,20 +330,22 @@ export component Player inherits Rectangle {
                     }
                     if Now.explicit: Image {
                         x: track-name.x + min(track-name.width, track-name.preferred-width) + 4px;
-                        y: 21px; width: 16px; height: 16px;
+                        y: root.snug ? 16px : 21px; width: 16px; height: 16px;
                         source: Now.icons.explicit; colorize: #ffffffcc;
                     }
                     album := TouchArea {
+                        enabled: Now.album-link;
                         clicked => { root.open = false; Now.open-album(); }
                     }
                 }
                 Rectangle {
-                    x: root.side; y: 52px;
-                    width: controls.text-width; height: 44px;
+                    x: root.side; y: root.snug ? 44px : 52px;
+                    width: controls.text-width; height: controls.seek-top - self.y;
                     property <bool> photo: Now.artwork && Now.avatar.width > 0;
                     accessible-role: button;
+                    accessible-enabled: Now.artist-link;
                     accessible-label: "Исполнитель " + Now.artists;
-                    accessible-action-default => { root.open = false; Now.open-artist(-1); }
+                    accessible-action-default => { if Now.artist-link { root.open = false; Now.open-artist(-1); } }
                     if self.photo: Cover {
                         x: 0px; y: 1px;
                         width: 26px; height: 26px;
@@ -342,16 +358,17 @@ export component Player inherits Rectangle {
                         width: max(0px, parent.width - self.x);
                         text: Now.artists;
                         color: artist.pressed ? T.accent : #ffffffd6;
-                        font-size: 16px;
+                        font-size: T.body;
                         vertical-alignment: center;
                         overflow: elide;
                     }
                     artist := TouchArea {
+                        enabled: Now.artist-link;
                         clicked => { root.open = false; Now.open-artist(-1); }
                     }
                 }
                 IconButton {
-                    x: controls.width - 58px; y: 24px;
+                    x: controls.width - 58px; y: root.snug ? 16px : 24px;
                     icon: Now.icons.more;
                     label: "Меню трека";
                     clicked => { root.open-menu(); }
@@ -362,9 +379,14 @@ export component Player inherits Rectangle {
                     property <float> drag: clamp(self.mouse-x / self.width, 0, 1);
                     property <float> shown: self.pressed ? self.drag : clamp(Now.progress, 0, 1);
                     x: root.side;
-                    y: 96px;
+                    y: controls.seek-top;
                     width: controls.width - 2 * root.side;
-                    height: 48px;
+                    height: root.snug ? 42px : 48px;
+                    accessible-role: slider;
+                    accessible-label: "Позиция воспроизведения";
+                    accessible-value: self.pressed ? Now.preview-time(self.drag) : Now.position-text;
+                    accessible-action-increment => { Now.seek(min(1, self.shown + 0.05)); }
+                    accessible-action-decrement => { Now.seek(max(0, self.shown - 0.05)); }
                     Rectangle {
                         y: 10px - self.height / 2;
                         height: seek.pressed ? 9px : 5px;
@@ -392,23 +414,23 @@ export component Player inherits Rectangle {
                     }
                 }
                 Text {
-                    x: root.side; y: 119px;
+                    x: root.side; y: controls.seek-top + (root.snug ? 20px : 23px);
                     text: seek.pressed ? Now.preview-time(seek.drag) : Now.position-text;
                     color: seek.pressed ? T.accent : #ffffffcc;
                     font-size: 13px; font-weight: 600;
                 }
                 if Now.loading: Text {
-                    y: 119px; text: "Загрузка…";
+                    y: controls.seek-top + (root.snug ? 20px : 23px); text: "Загрузка…";
                     color: #ffffffcc; font-size: 13px;
                 }
                 Text {
-                    x: controls.width - root.side - self.width; y: 119px;
+                    x: controls.width - root.side - self.width; y: controls.seek-top + (root.snug ? 20px : 23px);
                     text: Now.duration-text;
                     color: #ffffffbf;
                     font-size: 13px;
                 }
-                IconButton {
-                    x: controls.inset; y: 157px;
+                if !Now.file-only: IconButton {
+                    x: controls.inset; y: controls.center-y - self.height / 2;
                     icon: Now.icons.dislike;
                     label: "Не нравится";
                     tint: #ffffffcc;
@@ -416,16 +438,16 @@ export component Player inherits Rectangle {
                 }
                 SkipButton {
                     x: controls.width / 2 - controls.skip-offset - self.width / 2;
-                    y: 155px;
+                    y: controls.center-y - self.height / 2;
                 }
                 Rectangle {
-                    x: (controls.width - self.width) / 2; y: 145px;
-                    width: 72px; height: 72px;
+                    x: (controls.width - self.width) / 2; y: controls.center-y - self.height / 2;
+                    width: root.snug ? 64px : 72px; height: self.width;
                     accessible-role: button;
                     accessible-label: Now.playing ? "Пауза" : "Воспроизвести";
                     accessible-action-default => { Now.play-pause(); }
                     Rectangle {
-                        width: play-ta.pressed ? 64px : 72px;
+                        width: parent.width - (play-ta.pressed ? 8px : 0px);
                         animate width { duration: T.quick; easing: ease-out; }
                         height: self.width;
                         border-radius: self.width / 2;
@@ -440,11 +462,11 @@ export component Player inherits Rectangle {
                 }
                 SkipButton {
                     x: controls.width / 2 + controls.skip-offset - self.width / 2;
-                    y: 155px;
+                    y: controls.center-y - self.height / 2;
                     forward: true;
                 }
-                IconButton {
-                    x: controls.width - controls.inset - self.width; y: 157px;
+                if !Now.file-only: IconButton {
+                    x: controls.width - controls.inset - self.width; y: controls.center-y - self.height / 2;
                     icon: Now.liked ? Now.icons.liked : Now.icons.like;
                     icon-size: 27px;
                     label: Now.liked ? "Убрать из любимых" : "Мне нравится";
@@ -453,7 +475,7 @@ export component Player inherits Rectangle {
                 }
                 HorizontalLayout {
                     x: controls.inset;
-                    y: 238px;
+                    y: controls.tools-y;
                     width: controls.width - 2 * controls.inset;
                     height: 48px;
                     alignment: space-between;
@@ -491,9 +513,9 @@ export component Player inherits Rectangle {
                 }
             }
 
-            WaveAction {
+            if !Now.file-only: WaveAction {
                 immersive: true;
-                x: root.side; y: root.base + 310px;
+                x: root.side; y: root.wave-y;
                 width: root.w;
                 title: Now.title;
                 clicked => { Now.track-wave(); }
@@ -821,7 +843,7 @@ export component Player inherits Rectangle {
             }
         }
     }
-    IconButton {
+    if !Now.file-only: IconButton {
         x: 48px; y: root.header-y;
         label: "Поделиться";
         icon: Now.icons.share;
@@ -859,10 +881,10 @@ export component Player inherits Rectangle {
         y: root.header-y;
         width: max(0px, root.width - 192px);
         height: 48px;
-        clicked => {
-            root.open = false;
-            Now.open-source();
-        }
+        accessible-role: button;
+        accessible-label: Now.source + (Now.audio-format == "" ? "" : ". " + Now.audio-format);
+        accessible-action-default => { root.open = false; Now.open-source(); }
+        clicked => { root.open = false; Now.open-source(); }
     }
     Rectangle {
         x: root.width - 96px;

@@ -173,7 +173,7 @@ public final class DownloadService extends Service {
         }
         if (lock == null) {
             lock = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,
-                    "YandereMusic:Download");
+                    "YandexMusicRS:Download");
             lock.setReferenceCounted(false);
         }
         long now = SystemClock.elapsedRealtime();

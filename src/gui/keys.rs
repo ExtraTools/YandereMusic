@@ -1,7 +1,7 @@
 //! Горячие клавиши, как в официальном приложении (`ShortcutsProvider`).
 //!
 //! - Клавиша узнаётся по физическому коду (`KeyboardEvent.code`), раскладка не важна.
-//! - С любым модификатором (Ctrl, Shift, Alt, Win) не срабатывает.
+//! - Сочетания Ctrl+M, Ctrl+Shift+P и Ctrl+D работают независимо от раскладки.
 //! - Пока фокус в поле ввода, все клавиши достаются полю.
 //! - При удержании повторяются только громкость, переходы и перемотка.
 //! - Действие то же, что у кнопки: клавиши вызывают те же колбэки.
@@ -38,6 +38,9 @@ enum Action {
     Repeat,
     Shuffle,
     Fullscreen,
+    Mini,
+    PinMini,
+    Downloads,
     Close,
 }
 
@@ -207,6 +210,16 @@ fn assign(b: &mut Bindings, row: usize, slot: usize, code: KeyCode) {
 
 /// Действие для нажатия. `None` — клавиша не наша, её получает интерфейс.
 fn action(code: KeyCode, mods: ModifiersState, repeat: bool) -> Option<Action> {
+    if !repeat && mods == ModifiersState::CONTROL {
+        return match code {
+            KeyCode::KeyM => Some(Action::Mini),
+            KeyCode::KeyD => Some(Action::Downloads),
+            _ => None,
+        };
+    }
+    if !repeat && mods == (ModifiersState::CONTROL | ModifiersState::SHIFT) && code == KeyCode::KeyP {
+        return Some(Action::PinMini);
+    }
     if !mods.is_empty() {
         return None;
     }
@@ -389,6 +402,16 @@ pub(super) fn on_key(code: KeyCode, pressed: bool, repeat: bool) -> bool {
         if done || c.ui().global::<super::News>().get_open() || c.ui().global::<App>().get_text_focused() {
             return;
         }
+        // Ползунок и переключатели оптимизации получают кнопки навигации
+        // до плеера. Стрелка на ползунке не должна перематывать текущий трек.
+        let ui = c.ui();
+        let app = ui.global::<App>();
+        if MODS.get().is_empty() && (app.get_optimization_open() || app.get_panel_open() || app.get_page() == Page::Settings)
+            && matches!(code, KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::ArrowUp
+                | KeyCode::ArrowDown | KeyCode::Home | KeyCode::End | KeyCode::Enter | KeyCode::Space)
+        {
+            return;
+        }
         if let Some(a) = action(code, MODS.get(), repeat) {
             done = c.hotkey(a);
         }
@@ -414,12 +437,18 @@ impl Ctx {
             if a == Action::Close { self.close_top(); }
             return true;
         }
-        // На экране входа плеера нет, а в мини-плеере не видно ни полноэкранного плеера, ни меню.
-        if app.get_logged_out() || (app.get_mini() && matches!(a, Action::Fullscreen | Action::Close)) {
+        if app.get_logged_out() { return false; }
+        if app.get_mini() && a == Action::Close {
+            app.invoke_toggle_mini();
+            return true;
+        }
+        if app.get_mini() && a == Action::Fullscreen { return false; }
+        let window_action = matches!(a, Action::Mini | Action::Downloads | Action::PinMini);
+        if window_action && (app.get_shortcuts_open() || app.get_menu_open() || app.get_account_open()) {
             return false;
         }
         let s = self.player.state();
-        if s.track.is_none() && !matches!(a, Action::TogglePlay | Action::ToggleMute | Action::VolumeUp | Action::VolumeDown | Action::Close) {
+        if !window_action && s.track.is_none() && !matches!(a, Action::TogglePlay | Action::ToggleMute | Action::VolumeUp | Action::VolumeDown | Action::Close) {
             return false;
         }
         match a {
@@ -452,6 +481,14 @@ impl Ctx {
                     // Как кнопка полноэкранного режима в плеере.
                     app.invoke_open_fullscreen(0);
                 }
+            }
+            Action::Mini => app.invoke_toggle_mini(),
+            Action::PinMini if app.get_mini() => app.invoke_toggle_mini_pin(),
+            Action::PinMini => return false,
+            Action::Downloads => {
+                if app.get_mini() { app.invoke_toggle_mini(); }
+                app.set_fullscreen(false);
+                app.invoke_select_device(true);
             }
             Action::Close => return self.close_top(),
         }
@@ -514,6 +551,8 @@ impl Ctx {
             app.set_wave_settings_open(false);
         } else if app.get_wave_menu_open() && app.get_page() == Page::Wave {
             app.set_wave_menu_open(false);
+        } else if app.get_optimization_open() {
+            app.set_optimization_open(false);
         } else {
             return false;
         }
@@ -549,7 +588,17 @@ mod tests {
         for (code, a) in table {
             assert_eq!(action(code, none, false), Some(a), "{code:?}");
         }
-        // Пробел у оригинала не занят, с модификаторами ничего не срабатывает.
+        let ctrl = ModifiersState::CONTROL;
+        for (code, mods, command) in [
+            (KeyCode::KeyM, ctrl, Action::Mini),
+            (KeyCode::KeyD, ctrl, Action::Downloads),
+            (KeyCode::KeyP, ctrl | ModifiersState::SHIFT, Action::PinMini),
+        ] {
+            assert_eq!(action(code, mods, false), Some(command));
+            assert_eq!(action(code, mods, true), None);
+            assert_eq!(action(code, mods | ModifiersState::ALT, false), None);
+        }
+        // Пробел у оригинала не занят. Обычные клавиши с Ctrl не перехватываем.
         assert_eq!(action(KeyCode::Space, none, false), None);
         for m in [ModifiersState::CONTROL, ModifiersState::SHIFT, ModifiersState::ALT, ModifiersState::SUPER] {
             assert_eq!(action(KeyCode::KeyK, m, false), None);

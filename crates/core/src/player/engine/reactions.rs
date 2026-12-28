@@ -67,6 +67,10 @@ impl Engine {
     }
 
     pub(super) fn write_reaction(&mut self, track: &Track, kind: Reaction, remove: bool, done: Option<LikeCompleted>) {
+        if track.file_only() {
+            self.error("У файла нет ссылки на трек в сервисе");
+            return;
+        }
         let Some(api) = self.api.clone() else { return };
         let old = if self.likes.lock().unwrap().contains(&track.id) {
             Some(Reaction::Like)

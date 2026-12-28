@@ -1,6 +1,6 @@
 // Классические «Настройки» (SettingsPage) и «Профиль» (AccountPage): элементы управления Windows 10.
 
-import { Cover, Icon, ScrollBar } from "widgets.slint";
+import { FormFocus, Cover, Icon, ScrollBar } from "widgets.slint";
 import { App, T } from "state.slint";
 import { Classic, ClassicLabel, CIcons, Combo, PageTitle } from "classic_base.slint";
 
@@ -205,6 +205,7 @@ component SecondsSlider inherits Rectangle {
 }
 
 component RoundAction inherits HorizontalLayout {
+    public function focus-button() { key.focus(); }
     in property <string> text;
     callback clicked;
     alignment: start;
@@ -213,7 +214,22 @@ component RoundAction inherits HorizontalLayout {
         height: 40px;
         border-radius: 20px;
         border-width: 1px;
-        border-color: ta.has-hover ? Classic.round-border-hover : Classic.round-border;
+        accessible-role: button;
+        accessible-label: root.text;
+        accessible-action-default => { root.clicked(); }
+        background: ta.pressed ? Classic.fg.with-alpha(0.14) : transparent;
+        border-color: key.has-focus ? Classic.fg : ta.has-hover ? Classic.round-border-hover : Classic.round-border;
+        key := FocusScope {
+            enabled: !App.panel-open;
+            changed has-focus => { if self.has-focus { FormFocus.show(root.absolute-position.y, root.height); } }
+            key-pressed(e) => {
+                if e.text == " " || e.text == Key.Return {
+                    root.clicked();
+                    return accept;
+                }
+                return reject;
+            }
+        }
         label := ClassicLabel {
             text: root.text;
             font-family: Classic.font;
@@ -244,6 +260,10 @@ component LinkText inherits Rectangle {
 }
 
 export component ClassicSettings inherits Rectangle {
+    private property <bool> optimizing: App.optimization-open;
+    changed optimizing => { if !root.optimizing { opt.focus-button(); } }
+    private property <bool> logs: App.log-open;
+    changed logs => { if !root.logs && !root.optimizing { journal.focus-button(); } }
     property <length> content-w: min(1280px, self.width - 64px);
     property <length> left: round((self.width - content-w) / 2 / 1px) * 1px;
     property <bool> narrow: content-w < 664px;
@@ -359,24 +379,28 @@ export component ClassicSettings inherits Rectangle {
                         on: App.download-flac;
                         clicked => { App.setting("download-flac"); }
                     }
-                    SwitchItem { title: T.t("Анимации интерфейса"); on: App.motion; clicked => { App.setting(App.motion ? "mode:lite" : "mode:smooth"); } }
-                    RoundAction { text: T.t("Очистить память"); clicked => { App.setting("clear"); } }
+                    Heading { text: T.t("Приложение"); }
+                    Rectangle { height: 16px; }
+                    opt := RoundAction { text: T.t("Оптимизация"); clicked => { App.optimization-open = true; } }
+                    Rectangle { height: 12px; }
+                    journal := RoundAction { text: T.t("Локальный журнал"); clicked => { App.setting("read-log"); } }
+                    Rectangle { height: 36px; }
                 }
             }
             Heading { text: T.t("О программе"); }
             Rectangle { height: 16px; }
             Rectangle {
-                height: 220px;
-                LinkText { x: 0px; y: 0px; width: 372px; text: T.t("Обновления"); clicked => { App.releases-open = true; } }
-                LinkText { x: 372px; y: 0px; width: 372px; text: T.t("Написать разработчикам"); clicked => { App.open-url(App.repository + "/issues"); } }
-                LinkText { x: 0px; y: 44px; width: 372px; text: T.t("Исходный код"); clicked => { App.open-url(App.repository); } }
-                LinkText { x: 372px; y: 44px; width: 372px; text: T.t("Лицензионное соглашение"); clicked => { App.open-url("https://yandex.ru/legal/music_mobile_agreement?lang=" + T.lang); } }
-                LinkText { x: 0px; y: 88px; width: 372px; text: T.t("Открыть страницу релизов"); clicked => { App.setting("releases"); } }
-                LinkText { x: 372px; y: 88px; width: 372px; text: T.t("Горячие клавиши"); clicked => { App.shortcuts-open = true; } }
-                LinkText { x: 0px; y: 132px; width: 372px; text: T.t("Помощь"); clicked => { App.open-url("https://yandex.ru/support/music/index.html?lang=" + T.lang); } }
-                LinkText { x: 372px; y: 132px; width: 372px; text: T.t("Правообладателям"); clicked => { App.open-url("https://yandex.ru/support/music/performers-and-copyright-holders.html?lang=" + T.lang); } }
-                LinkText { x: 0px; y: 176px; width: 372px; text: T.t("Чат с поддержкой"); clicked => { App.account-action("support"); } }
-                LinkText { x: 372px; y: 176px; width: 372px; text: T.t("Правила рекомендаций (РФ)"); clicked => { App.open-url("https://music.yandex.ru/legal/recommendations/ru/#music"); } }
+                height: root.narrow ? 440px : 220px;
+                LinkText { x: 0px; y: 0px; width: root.narrow ? parent.width : parent.width / 2; text: T.t("Обновления"); clicked => { App.releases-open = true; } }
+                LinkText { x: root.narrow ? 0px : root.content-w / 2; y: root.narrow ? 220px : 0px; width: root.narrow ? parent.width : parent.width / 2; text: T.t("Написать разработчикам"); clicked => { App.open-url(App.repository + "/issues"); } }
+                LinkText { x: 0px; y: 44px; width: root.narrow ? parent.width : parent.width / 2; text: T.t("Исходный код"); clicked => { App.open-url(App.repository); } }
+                LinkText { x: root.narrow ? 0px : root.content-w / 2; y: root.narrow ? 264px : 44px; width: root.narrow ? parent.width : parent.width / 2; text: T.t("Лицензионное соглашение"); clicked => { App.open-url("https://yandex.ru/legal/music_mobile_agreement?lang=" + T.lang); } }
+                LinkText { x: 0px; y: 88px; width: root.narrow ? parent.width : parent.width / 2; text: T.t("Открыть страницу релизов"); clicked => { App.setting("releases"); } }
+                LinkText { x: root.narrow ? 0px : root.content-w / 2; y: root.narrow ? 308px : 88px; width: root.narrow ? parent.width : parent.width / 2; text: T.t("Горячие клавиши"); clicked => { App.shortcuts-open = true; } }
+                LinkText { x: 0px; y: 132px; width: root.narrow ? parent.width : parent.width / 2; text: T.t("Помощь"); clicked => { App.open-url("https://yandex.ru/support/music/index.html?lang=" + T.lang); } }
+                LinkText { x: root.narrow ? 0px : root.content-w / 2; y: root.narrow ? 352px : 132px; width: root.narrow ? parent.width : parent.width / 2; text: T.t("Правообладателям"); clicked => { App.open-url("https://yandex.ru/support/music/performers-and-copyright-holders.html?lang=" + T.lang); } }
+                LinkText { x: 0px; y: 176px; width: root.narrow ? parent.width : parent.width / 2; text: T.t("Чат с поддержкой"); clicked => { App.account-action("support"); } }
+                LinkText { x: root.narrow ? 0px : root.content-w / 2; y: root.narrow ? 396px : 176px; width: root.narrow ? parent.width : parent.width / 2; text: T.t("Правила рекомендаций (РФ)"); clicked => { App.open-url("https://music.yandex.ru/legal/recommendations/ru/#music"); } }
             }
             ClassicLabel {
                 text: T.t("Неофициальный клиент Яндекс Музыки.") + " " + T.t("Сервис Яндекс Музыка может содержать информацию, не предназначенную для несовершеннолетних.");
@@ -400,6 +424,7 @@ export component ClassicSettings inherits Rectangle {
         }
     }
     ScrollBar {
+        reveal-focus: !App.optimization-open;
         content-y <=> flick.content-y;
         content-height: flick.content-height;
     }

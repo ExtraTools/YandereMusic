@@ -345,8 +345,10 @@ fn frame() -> Duration {
         if let Some(mhz) = rate.flatten() {
             hz = mhz as f64 / 1000.0;
         }
+        let limit = c.ui().global::<App>().get_effective_fps();
+        if limit > 0 { hz = hz.min(limit as f64); }
     });
-    Duration::from_secs_f64(1.0 / hz.clamp(30.0, 240.0))
+    Duration::from_secs_f64(1.0 / hz.clamp(15.0, 240.0))
 }
 
 /// Шаг анимации: странице уходит разница между положением на кривой и уже отданным.

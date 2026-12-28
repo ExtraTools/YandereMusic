@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: Безопасность
-    url: https://github.com/ExtraTools/YandereMusic/blob/main/SECURITY.md
+    url: https://github.com/ExtraTools/YandexMusicRS/blob/main/SECURITY.md
     about: Как конфиденциально сообщить владельцу об уязвимости.
   - name: Подписка, оплата и аккаунт
     url: https://yandex.ru/support/music/

@@ -8,13 +8,13 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import java.io.IOException;
-import java.io.OutputStream;
+import android.os.ParcelFileDescriptor;
 
-public final class MusicActivity extends NativeActivity {
+public final class MusicActivity extends NativeActivity implements UpdateInstaller.Host {
     static { System.loadLibrary("yamusic"); }
     private static native void route(String target);
     private static native void rescan();
-    private static native byte[] readLog();
+    private static native boolean exportLogTo(int fd);
 
     private static final int PICK_APK = 10;
     private static final int PICK_PATCH = 11;
@@ -40,7 +40,11 @@ public final class MusicActivity extends NativeActivity {
 
     public void cancelUpdate() { UpdateProvider.cancel(); }
 
-    public void installReady() { UpdateProvider.installReady(this); }
+    public void installReady() {
+        runOnUiThread(() -> {
+            if (!UpdateInstaller.resumeConfirmation(this)) UpdateProvider.installReady(this);
+        });
+    }
 
     private static final int DOWNLOAD_NOTIFICATIONS = 14;
     private static volatile boolean askedForNotifications;
@@ -78,6 +82,7 @@ public final class MusicActivity extends NativeActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        UpdateInstaller.resumed(this);
         // Пользователь мог изменить разрешение или канал в системных настройках.
         if (releaseNotices) ReleaseJob.refresh(getApplicationContext());
         if (installAfterPermission) {
@@ -88,11 +93,34 @@ public final class MusicActivity extends NativeActivity {
 
     @Override protected void onPause() {
         resumed = false;
+        UpdateInstaller.paused(this);
         super.onPause();
     }
 
+    @Override protected void onUserLeaveHint() {
+        UpdateInstaller.userLeft(this);
+        super.onUserLeaveHint();
+    }
+
+    @Override public void showInstallStatus(String text, boolean retry) {
+        updateStatus(text, retry ? UpdateProvider.READY_HINT : 9, 100);
+    }
+
+    @Override public void openPackage(UpdateProvider.Prepared apk) {
+        if (!resumed || isFinishing() || isDestroyed()) return;
+        try {
+            Uri uri = new Uri.Builder().scheme("content").authority(getPackageName() + ".updates")
+                    .appendPath(apk.file.getName()).build();
+            startActivity(new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            showInstallStatus("Android не разрешил открыть установщик", true);
+        }
+    }
+
     // Не открываем внешнее окно, пока приложение свёрнуто.
-    void requestInstall(Uri uri) {
+    void requestInstall(UpdateProvider.Prepared apk) {
         if (!resumed || isFinishing() || isDestroyed()) return;
         try {
             if (!getPackageManager().canRequestPackageInstalls()) {
@@ -100,9 +128,7 @@ public final class MusicActivity extends NativeActivity {
                         Uri.parse("package:" + getPackageName()));
                 startActivityForResult(settings, INSTALL_ACCESS);
             } else {
-                startActivity(new Intent(Intent.ACTION_VIEW)
-                        .setDataAndType(uri, "application/vnd.android.package-archive")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                UpdateInstaller.start(this, apk);
             }
         } catch (android.content.ActivityNotFoundException | SecurityException e) {
             updateStatus("Android не разрешил открыть установщик", UpdateProvider.READY_HINT, 100);
@@ -141,14 +167,8 @@ public final class MusicActivity extends NativeActivity {
     // У потока только контекст приложения. Ни окно, ни временную копию журнала не сохраняем.
     private static void writeLog(Context context, Uri uri) {
         boolean saved = false;
-        try (OutputStream out = context.getContentResolver().openOutputStream(uri, "wt")) {
-            if (out != null) {
-                byte[] data = readLog();
-                if (data != null) {
-                    out.write(data);
-                    saved = true;
-                }
-            }
+        try (ParcelFileDescriptor output = context.getContentResolver().openFileDescriptor(uri, "wt")) {
+            saved = output != null && exportLogTo(output.getFd());
         } catch (IOException | RuntimeException e) {
             saved = false;
         }
@@ -231,6 +251,26 @@ public final class MusicActivity extends NativeActivity {
     }
 
     // Вызывается один раз для каждого окна из потока Slint.
+    // Режимы другого разрешения не повышают потолок этого окна.
+    // Не меняем системную частоту и не принуждаем панель работать на максимуме.
+    @SuppressWarnings("deprecation")
+    public int maximumFrameRate() {
+        try {
+            android.view.Display d = getWindowManager().getDefaultDisplay();
+            android.view.Display.Mode current = d.getMode();
+            float highest = d.getRefreshRate();
+            for (android.view.Display.Mode mode : d.getSupportedModes()) {
+                if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                        && mode.getPhysicalHeight() == current.getPhysicalHeight()) {
+                    highest = Math.max(highest, mode.getRefreshRate());
+                }
+            }
+            return Math.round(highest);
+        } catch (RuntimeException unavailable) {
+            return 0;
+        }
+    }
+
     public void firstFrame() {
         if (android.os.Build.VERSION.SDK_INT < 31) return;
         runOnUiThread(() -> {
@@ -241,6 +281,7 @@ public final class MusicActivity extends NativeActivity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        SystemBars.layout(this);
         if (android.os.Build.VERSION.SDK_INT >= 31) Splash.install(this);
         if (state == null) accept(getIntent());
     }

@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+pub mod display;
+
 /// Длина кроссфейда, когда его включают в настройках.
 pub const CROSSFADE_SECS: u32 = 6;
 /// Сколько секунд можно выбрать ползунком кроссфейда.
@@ -81,6 +83,9 @@ pub struct Config {
     pub add_to_end: bool,
     /// Пятно «Моей волны» движется. Выключено: анимация всё время тратит процессор.
     pub wave_motion: bool,
+    /// Ограничение относится только к кадрам интерфейса. Запоминаем выбор и в выключенном режиме.
+    pub limit_fps: bool,
+    pub target_fps: u16,
     /// Короткие переходы навигации. Учитывают системный запрет анимаций и экономию.
     pub android_transitions: bool,
     /// Кнопки навигации Android в порядке добавления. Идентификаторы не зависят от позиции.
@@ -97,6 +102,8 @@ pub struct Config {
     pub diagnostics: bool,
     pub power_saving: bool,
     pub save_allow_art: bool,
+    /// Обычный режим и режим экономии Android запоминают предзагрузку отдельно.
+    pub preload_tracks: bool,
     pub save_allow_prefetch: bool,
     pub save_allow_motion: bool,
     /// Сколько секунд треки перетекают друг в друга; ноль — без кроссфейда.
@@ -111,6 +118,8 @@ pub struct Config {
     pub mini_pos: Option<[i32; 2]>,
     /// Размер мини-режима в классическом интерфейсе.
     pub mini_size: Option<[u32; 2]>,
+    /// По умолчанию сохраняется поведение предыдущих версий.
+    pub mini_pinned: bool,
     /// Горячие клавиши, которые поменял пользователь: действие → клавиши по ячейкам, "" — пусто.
     pub hotkeys: std::collections::BTreeMap<String, Vec<String>>,
 }
@@ -166,6 +175,8 @@ impl Default for Config {
             allow_explicit: true,
             add_to_end: false,
             wave_motion: false,
+            limit_fps: false,
+            target_fps: 30,
             android_transitions: true,
             android_tabs: vec![0, 1, 2, 3],
             cover_cache_mb: 128,
@@ -176,6 +187,7 @@ impl Default for Config {
             diagnostics: true,
             power_saving: false,
             save_allow_art: false,
+            preload_tracks: true,
             save_allow_prefetch: false,
             save_allow_motion: false,
             crossfade_secs: 0,
@@ -185,6 +197,7 @@ impl Default for Config {
             window_maximized: false,
             mini_pos: None,
             mini_size: None,
+            mini_pinned: true,
             hotkeys: Default::default(),
         }
     }
@@ -258,6 +271,10 @@ pub fn cache_dir() -> PathBuf {
 }
 
 impl Config {
+    pub fn preload(&self) -> bool {
+        if self.power_saving { self.save_allow_prefetch } else { self.preload_tracks }
+    }
+
     /// Длина кроссфейда.
     pub fn crossfade(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.crossfade_secs.into())
@@ -400,7 +417,7 @@ fn sanitized_copy(json: &str) -> Option<Vec<u8>> {
 
 /// На Linux без связки ключей токен лежит открытым текстом, поэтому файл сразу создаётся
 /// только для владельца, а не получает права после записи.
-fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
@@ -430,8 +447,8 @@ pub fn chain(e: &dyn std::error::Error) -> String {
 /// Старые вызовы могут содержать адрес, идентификатор или текст ответа
 /// сервера. В журнал передаём только место вызова, без содержимого строки.
 #[track_caller]
-pub fn log(_: impl AsRef<str>) {
-    crate::diagnostics::fault(std::panic::Location::caller());
+pub fn log(message: impl AsRef<str>) {
+    crate::diagnostics::fault(std::panic::Location::caller(), message.as_ref());
 }
 
 pub fn now_secs() -> u64 {

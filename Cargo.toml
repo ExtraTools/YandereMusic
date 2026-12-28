@@ -1,12 +1,12 @@
 [package]
 name = "yamusic-rs"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2021"
 rust-version = "1.101"
 license = "GPL-3.0-only"
 description = "Музыка — неофициальный клиент Яндекс Музыки на Rust"
 publish = false
-repository = "https://github.com/ExtraTools/YandereMusic"
+repository = "https://github.com/ExtraTools/YandexMusicRS"
 
 [workspace]
 members = [".", "crates/core"]

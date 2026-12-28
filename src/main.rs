@@ -1,4 +1,4 @@
-//! YandereMusic — неофициальный клиент Яндекс Музыки. Точка входа: один экземпляр
+//! YandexMusicRS — неофициальный клиент Яндекс Музыки. Точка входа: один экземпляр
 //! на пользователя, выбор рендерера, запуск окна.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -14,8 +14,7 @@ mod yandex_id;
 fn log_panics() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        yamusic_core::diagnostics::event("Приложение", "Аварийное завершение");
-        yamusic_core::diagnostics::finish();
+        yamusic_core::diagnostics::panic_report(info);
         #[cfg(debug_assertions)]
         default(info);
         #[cfg(not(debug_assertions))]

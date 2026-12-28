@@ -69,6 +69,8 @@ export component TrackRow inherits TouchArea {
     // Выпуск на странице своего подкаста: название открывает карточку выпуска, как ссылка
     // `/album/{id}/track/{id}` у `PodcastMeta` оригинала, а не ту же страницу.
     in property <bool> open-card;
+    // У локального файла нет страниц альбома и исполнителя.
+    private property <bool> has-links: root.block != "" && !(root.block == "list" && App.device-mode);
     callback play();
     callback like();
     callback remove();
@@ -92,6 +94,7 @@ export component TrackRow inherits TouchArea {
         height: 40px;
         radius: Theme.radius-size-xs;
         source: item.cover;
+        sleeve: item.sleeve;
         Rectangle {
             visible: root.emphasis > 0;
             background: Theme.surface-color-primary-enabled-entity.transparentize(1 - 0.8 * root.emphasis);
@@ -133,7 +136,7 @@ export component TrackRow inherits TouchArea {
             font-weight: 500;
             color: current ? Theme.controls-color-primary-text-hovered : Theme.controls-color-primary-text-enabled-variant;
             clicked => {
-                if root.block == "" {
+                if !root.has-links {
                     root.play();
                 } else if root.open-card {
                     App.row-open-track(root.block, root.index);
@@ -141,7 +144,7 @@ export component TrackRow inherits TouchArea {
                     App.row-open-album(root.block, root.index);
                 }
             }
-            if title.has-hover && root.block != "": Rectangle {
+            if title.has-hover && root.has-links: Rectangle {
                 x: 0;
                 y: (parent.height + parent.font-size) / 2 + 1px;
                 width: min(parent.width, parent.preferred-width);
@@ -173,7 +176,7 @@ export component TrackRow inherits TouchArea {
         color: item.soon ? Theme.controls-color-primary-default-enabled : Theme.controls-color-primary-text-enabled;
         clicked => { root.play(); }
     }
-    if item.date == "" && (item.artist-names.length == 0 || root.block == ""): Label {
+    if item.date == "" && (item.artist-names.length == 0 || !root.has-links): Label {
         x: 60px;
         y: 30px;
         width: min(self.preferred-width, text-end - self.x - 8px);
@@ -184,7 +187,7 @@ export component TrackRow inherits TouchArea {
         color: Theme.controls-color-primary-text-enabled;
         clicked => { root.play(); }
     }
-    if item.date == "" && item.artist-names.length > 0 && root.block != "": ArtistLinks {
+    if item.date == "" && item.artist-names.length > 0 && root.has-links: ArtistLinks {
         x: 60px;
         y: 29px;
         height: 18px;
@@ -195,6 +198,7 @@ export component TrackRow inherits TouchArea {
     if root.has-best-mark: Best { x: like.x - 40px; y: 8px; }
     if root.has-dl-mark && !(root.removable && root.hot): DownloadMark { x: like.x - (root.has-best-mark ? 80px : 40px); y: 8px; state: root.dl-state; }
     like := Rectangle {
+        visible: !root.item.id.starts-with("rs-file:");
         x: parent.width - 111px;
         y: 8px;
         width: 40px;

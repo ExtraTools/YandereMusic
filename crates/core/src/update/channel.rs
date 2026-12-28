@@ -116,9 +116,9 @@ fn entry<'a>(
     let assets = data["assets"].as_array().ok_or(CheckProblem::Invalid)?;
     let has = |name: &str| assets.iter().any(|a| a["name"] == name);
     let apk = has(&format!("Music-{version}-build{code}-arm64.apk"));
-    let pc = has("yamusic-rs.exe")
-        || has(&format!("YandereMusic-{version}-Windows-x64-Setup.exe"))
-        || has(&format!("YandereMusic-{version}-Windows-x64-Portable.zip"));
+    let pc = has(super::WINDOWS_UPDATE) || has(super::LEGACY_WINDOWS_UPDATE)
+        || has(&format!("YandexMusicRS-{version}-Windows-x64-Setup.exe"))
+        || has(&format!("YandexMusicRS-{version}-Windows-x64-Portable.zip"));
     let platform = match (apk, pc) {
         (true, true) => "all",
         (false, true) => "pc",
@@ -204,7 +204,7 @@ mod tests {
     const APP: AppInfo<'static> = AppInfo {
         name: "yamusic-rs",
         version: "2.0",
-        repository: "https://github.com/ExtraTools/YandereMusic",
+        repository: "https://github.com/ExtraTools/YandexMusicRS",
     };
     fn record(patch: u32, kind: &str) -> Value {
         let mut files = vec![];
@@ -220,6 +220,16 @@ mod tests {
             "draft":false,"prerelease":false,"assets":files,
             "body":format!("<!-- rs:{kind} -->\n## Что нового\n- Пример")})
     }
+    #[test]
+    fn both_update_names_identify_a_pc_release() {
+        for name in [super::super::WINDOWS_UPDATE, super::super::LEGACY_WINDOWS_UPDATE] {
+            let mut entry = record(1, "pc");
+            entry["assets"][0]["name"] = name.into();
+            let r = select(APP, &[entry], 24, "pc", |v| Ok(v["tag_name"].clone())).unwrap();
+            assert_eq!(r.update.unwrap(), "v2.0.1-build25");
+        }
+    }
+
     #[test]
     fn only_a_different_platform_advances_without_download() {
         for (target, other) in [("pc", "android"), ("android", "pc")] {

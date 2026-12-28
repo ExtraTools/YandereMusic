@@ -317,6 +317,7 @@ impl WaveTracker {
     }
 
     pub fn begin_listen(&mut self, source: &Source, uid: &str, track: &Track) {
+        if track.from_device() { self.listen = None; return; }
         let ctx = self.play_context(source, uid);
         let radio = ctx.context == "radio";
         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
@@ -501,6 +502,8 @@ impl WaveTracker {
         let played = if q.list.is_some() { q.list_history.min(q.history.len()) } else { 0 };
         let mut rows: Vec<_> = q.history[q.history.len() - played..].iter()
             .chain(std::iter::once(current)).chain(&q.queue).enumerate().collect();
+        // Локальные очереди не публикуются на остальных устройствах.
+        if rows.iter().any(|(_, t)| t.from_device()) { return None; }
         // playable_list — исходный порядок, playable_indices — порядок прослушивания.
         // Используем номер строки, потому что один трек может встречаться несколько раз.
         let shuffle_indices = (q.list.is_some() && q.shuffle).then(|| {

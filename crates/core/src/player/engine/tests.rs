@@ -23,6 +23,23 @@ fn queue_snapshot_is_reused_until_metadata_changes() {
 }
 
 #[test]
+fn offline_queue_rejects_stream_and_other_folder_for_the_same_track() {
+    let stream = crate::api::parse_track(&serde_json::json!({"id": 77, "title": "test"})).unwrap();
+    let mut file = stream.clone();
+    file.kind = "rs-local".into();
+    file.cover = Some("rs-art:1:77".into());
+    let mut moved = file.clone();
+    moved.cover = Some("rs-art:2:77".into());
+    let key = PrefetchKey::for_track(&file);
+    assert!(key.accepts(&file));
+    assert!(!key.accepts(&stream));
+    assert!(!key.accepts(&moved));
+    assert!(!PrefetchKey::for_track(&stream).accepts(&file));
+    let err = load_track(None, &file, 0, crate::audio::cache::Scope::new("", false)).err().unwrap();
+    assert!(err.contains("Файл недоступен"));
+}
+
+#[test]
 fn damaged_copy_falls_back_to_local_mp3() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let copies = [
@@ -166,7 +183,7 @@ fn superseded_prefetch_starts_a_new_worker() {
     engine.api = Some(Api::local_server(format!("http://{}", server.local_addr().unwrap())));
     let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
     let key = PrefetchKey::current(&track.id);
-    engine.prefetching = Some(PrefetchKey { id: key.id.clone(), quality: key.quality.wrapping_add(1) });
+    engine.prefetching = Some(PrefetchKey { quality: key.quality.wrapping_add(1), ..key.clone() });
     engine.q.queue.push_back(track);
     engine.sh().duration = 10.0;
     engine.paused = false;

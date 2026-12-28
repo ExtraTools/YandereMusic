@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use yamusic_core::api::{Api, Track};
 use yamusic_core::config::log;
-use yamusic_core::diagnostics::event;
+use yamusic_core::diagnostics::{self as diag, event};
 use yamusic_core::data::save::{is_saved_in, save_track_at_quality, saved_already, saved_stems, track_file_stem, Naming};
 use yamusic_core::player::{LikeCompleted, Player, Status};
 
@@ -164,10 +164,20 @@ pub fn network(job: u64, net: Network) {
     let Some(active) = state.active.as_mut() else { return };
     if active.id != job || active.cancelled { return; }
     let previous = std::mem::replace(&mut active.network, net);
+    if previous != net {
+        event("Сеть загрузок", match net {
+            Network::Wifi(_) => "Wi-Fi",
+            Network::Online => "Доступно подключение",
+            Network::Offline => "Нет подключения",
+        });
+    }
     route_changed(state, wifi_only && previous != net);
 }
 
 pub fn configure(quality: usize, auto: bool, wifi_only: bool) {
+    diag::detail("Загрузки", "Настройки", &[
+        ("Профиль", quality.min(3) as u64), ("Автозагрузка", auto as u64), ("Только Wi-Fi", wifi_only as u64),
+    ]);
     let mut state = STATE.lock().unwrap();
     state.quality = quality.min(3);
     state.auto = auto;
@@ -308,7 +318,7 @@ pub fn on_like() -> Option<LikeCompleted> {
         let mut state = STATE.lock().unwrap();
         if generation != state.generation || auto_generation != state.auto_generation || !state.auto { return; }
         state.book.backlog.retain(|prev| prev.id != t.id);
-        if added { state.book.backlog.push_back(Arc::new(t.clone())); }
+        if added && t.kind != "rs-local" { state.book.backlog.push_back(Arc::new(t.clone())); }
         if !state.restoring && state.active.is_some() { state.book.save(); }
         drop(state);
         pump();
@@ -375,7 +385,7 @@ pub fn command(job: Option<u64>, command: Command) {
         }
         Command::Unavailable => {
             drop(state);
-            event("Загрузки", "Фоновый запуск недоступен");
+            diag::error("Загрузки", "Фоновый запуск недоступен", &[]);
             toast("Android ограничил фоновую загрузку. Оставь приложение открытым");
         }
     }
@@ -465,10 +475,13 @@ fn launch(mut state: std::sync::MutexGuard<'_, State>, api: Arc<Api>, batch: Arc
         ..Progress::default()
     });
     publish(state, job, false);
-    event("Загрузки", PROFILES[quality]);
+    diag::detail("Загрузки", PROFILES[quality], &[
+        ("Всего", total as u64), ("Из лайков", batch.likes as u64),
+    ]);
     toast(format!("Скачиваем {}", tracks_word(total as u64)));
     let worker = std::thread::Builder::new().name("music-download".into()).spawn(move || {
         if let Some(saved) = checkpoint { let _ = saved.recv(); }
+        let started = std::time::Instant::now();
         let result = if ready(job, false).is_none() {
             (0, 0, "Остановлено".into())
         } else if sys::monitor_download(job, true) {
@@ -478,6 +491,10 @@ fn launch(mut state: std::sync::MutexGuard<'_, State>, api: Arc<Api>, batch: Arc
         } else {
             (0, 0, "Не удалось проверить сеть".into())
         };
+        diag::detail("Загрузки", "Обработка завершена", &[
+            ("Обработано", result.0 as u64), ("Ошибок", result.1 as u64),
+            ("Всего", total as u64), ("Время мс", started.elapsed().as_millis() as u64),
+        ]);
         finish(job, result);
     });
     if worker.is_err() { finish(job, (0, 0, "Не удалось запустить очередь".into())); }
@@ -580,7 +597,8 @@ impl Library {
         let mut existing = HashSet::new();
         let mut subfolders: HashMap<String, HashSet<String>> = HashMap::new();
         if let Some(paths) = relative.to_str().and_then(|path| storage::published(path)?.ok()) {
-            for path in paths.lines() {
+            for line in paths.lines() {
+                let (_, path) = super::catalog::published_entry(line);
                 let Some((stem, ext)) = path.rsplit_once('.') else { continue };
                 if !matches!(ext.to_ascii_lowercase().as_str(), "mp3" | "flac" | "m4a" | "aac") { continue; }
                 if let Some((id, file)) = stem.split_once('/') {
@@ -620,6 +638,7 @@ impl Library {
 
     fn record(&mut self, dir: &Path, t: &Track, naming: Naming) {
         use std::io::Write;
+        super::catalog::record_details(&self.index, t);
         if dir != self.root { return; }
         let stem = track_file_stem(t, naming).to_lowercase();
         let id = safe_id(&t.id);
@@ -670,6 +689,7 @@ fn run(api: &Api, req: &Batch, job: u64, stop: &AtomicBool) -> (usize, usize, St
             if index != reported {
                 report(job, index, failed);
             }
+            let started = std::time::Instant::now();
             let result = loop {
                 let Some(route) = ready(job, true) else {
                     reason = "Остановлено";
@@ -704,24 +724,30 @@ fn run(api: &Api, req: &Batch, job: u64, stop: &AtomicBool) -> (usize, usize, St
                 Ok(path) => {
                     library.record(dir, t, req.naming());
                     super::catalog::saved(t, path);
-                    event("Загрузки", "Трек сохранён");
+                    diag::detail("Загрузки", "Трек сохранён", &[
+                        ("Номер", (index + 1) as u64), ("Всего", total as u64),
+                        ("Время мс", started.elapsed().as_millis() as u64),
+                    ]);
                     saved += 1;
                     failed_in_row = 0;
                 }
                 Err(e) => {
                     failed += 1;
                     failed_in_row += 1;
-                    event("Загрузки", "Не удалось сохранить трек");
+                    diag::error("Сохранение трека", diag::reason(&e), &[
+                        ("Номер", (index + 1) as u64), ("Всего", total as u64),
+                        ("Ошибок подряд", failed_in_row as u64),
+                    ]);
                     if full_disk(&e) || failed_in_row >= 5 {
                         report(job, index + 1, failed);
                     }
                     if full_disk(&e) {
-                        event("Загрузки", "Недостаточно места");
+                        diag::error("Загрузки", "Недостаточно места", &[]);
                         reason = "Не хватает места";
                         break;
                     }
                     if failed_in_row >= 5 {
-                        event("Загрузки", "Пять ошибок подряд");
+                        diag::error("Загрузки", "Пять ошибок подряд", &[]);
                         reason = "Проверь сеть и память";
                         break;
                     }
@@ -736,6 +762,9 @@ fn run(api: &Api, req: &Batch, job: u64, stop: &AtomicBool) -> (usize, usize, St
             report(job, reported, failed);
         }
     }
+    diag::detail("Загрузки", "Итоги", &[
+        ("Скачано", saved as u64), ("Уже на диске", skipped as u64), ("Ошибок", failed as u64),
+    ]);
     let text = if req.likes {
         // Не отрываем число от подписи при переносе на узких экранах.
         let mut summary = format!("{reason} · новых {saved}");

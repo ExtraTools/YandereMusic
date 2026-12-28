@@ -1,0 +1,6 @@
+// Полупрозрачная тень под крупными белыми буквами. К краям эллипса
+// альфа становится нулевой, поэтому вокруг текста нет видимой полосы.
+export component TitleShade inherits Rectangle {
+    background: @radial-gradient(ellipse at self.width / 2 self.height / 2,
+        #0a031280 0%, #0a031279 44%, #0a03124c 55%, #0a031213 64%, #0a031200 70%);
+}

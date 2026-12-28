@@ -115,6 +115,8 @@ export global App {
 
     // Плеер
     in property <bool> has-track;
+    in property <int> sleeve;
+    in property <bool> file-only;
     in property <string> title;
     in property <string> artists;
     in property <image> cover;
@@ -173,6 +175,9 @@ export global App {
 
 
     // Страница списка: плейлист, альбом, «Мне нравится»
+    in property <bool> device-mode;
+    in property <bool> device-scanning;
+    callback select-device(bool);
     in property <string> list-kind;
     in property <string> list-kind-label;
     in property <string> list-title;
@@ -528,6 +533,9 @@ export global App {
     in property <bool> reading-log;
     in property <bool> diagnostics;
     in property <string> log-text;
+    in property <string> log-size;
+    in-out property <bool> log-issues;
+    in property <bool> exporting-log;
     in-out property <bool> timer-open;
     in property <string> sleep-left;
     in property <bool> sleep-after-track;
@@ -552,6 +560,13 @@ export global App {
 
     in property <bool> log-volume;
     in property <bool> wave-motion;
+    in property <bool> preload: true;
+    in-out property <bool> optimization-open;
+    in property <int> fps-max: 60;
+    in-out property <bool> limit-fps;
+    in-out property <int> target-fps: 30;
+    out property <int> effective-fps: !root.limit-fps ? 0 : root.target-fps >= root.fps-max
+        ? root.fps-max : max(15, floor(root.target-fps / 15) * 15);
     in property <bool> wide-wave;
     in property <bool> crossfade;
     in property <int> crossfade-secs;
@@ -564,6 +579,7 @@ export global App {
     // Громкость колёсиком: 2% за щелчок. Доля щелчка от плавной прокрутки даёт долю шага,
     // чтобы за щелчок набралось те же 2%.
     public pure function wheel-volume(dy: length) -> float {
+        if dy == 0px { return volume; }
         return max(0, min(1, volume + (wheel-smooth ? 0.02 * dy / wheel-notch : (dy > 0 ? 0.02 : -0.02))));
     }
     // Статус «Слушает» в профиле Discord и что с ним сейчас.
@@ -700,6 +716,8 @@ export global App {
     callback minimize();
     // Мини-плеер поверх всех окон.
     in-out property <bool> mini;
+    in property <bool> mini-pinned: true;
+    callback toggle-mini-pin();
     // Всплывающая подсказка: текст и точка привязки в окне. Сверху — над точкой, иначе справа от неё.
     in-out property <string> tip;
     in-out property <length> tip-x;

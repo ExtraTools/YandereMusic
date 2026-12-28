@@ -1,5 +1,6 @@
 //! Светлые страницы: стек живёт в UI-потоке, данные качаются в фоне.
 
+mod device;
 mod library;
 pub(crate) mod recreation;
 mod snapshot;
@@ -73,6 +74,7 @@ enum Key {
     SharedTrack(String),
     Playlist(String, String),
     Likes,
+    Device,
     LikedArtists,
     Dislikes,
     Playlists,
@@ -191,7 +193,8 @@ impl PageData {
             Entity::Playlist(owner, playlist) => matches!(&now.source, Source::List { kind: ListKind::Playlist, id, .. }
                 if id.split_once(':') == Some((owner.as_str(), playlist.as_str()))),
             Entity::Album(album) => matches!(&now.source, Source::List { kind: ListKind::Album, id, .. } if id == album),
-            Entity::None => now.track.as_ref().is_some_and(|now| self.tracks().iter().any(|t| t.id == now.id)),
+            Entity::None => now.track.as_ref().is_some_and(|now| self.tracks().iter()
+                .any(|t| t.id == now.id && t.from_device() == now.from_device())),
         }
     }
 
@@ -287,6 +290,8 @@ struct St {
     credits_seq: u64,
     navigation: slint::Timer,
     search_timer: slint::Timer,
+    device_request: u64,
+    device_timer: slint::Timer,
     art_timer: slint::Timer,
     waiting_parts: Vec<usize>,
     last_track: Option<String>,
@@ -299,6 +304,26 @@ thread_local! {
 
 fn with<R>(f: impl FnOnce(&mut St) -> R) -> Option<R> {
     ST.with(|s| s.borrow_mut().as_mut().map(f))
+}
+
+pub(crate) fn device_changed() { device::refresh(false); }
+
+pub(crate) fn restore_device() {
+    with(|s| {
+        if let Some(ui) = s.ui.upgrade().filter(|_| s.stack.is_empty()) {
+            s.tab = 4;
+            ui.set_tab(s.tab);
+            s.open(Key::Device);
+        }
+    });
+}
+
+pub(crate) fn open_device() {
+    with(|s| {
+        if s.top().is_none_or(|top| top.key != Key::Device) {
+            s.open(Key::Device);
+        }
+    });
 }
 
 pub(crate) fn like_confirmed() { library::confirmed(); }
@@ -323,11 +348,14 @@ pub fn refresh_art() {
 }
 
 pub fn clear(ui: &App) {
+    yamusic_core::player::DEVICE_PAGE.store(false, std::sync::atomic::Ordering::Relaxed);
     ST.with(|s| s.take());
     ARTIST_IDS.with(|s| s.borrow_mut().clear());
     let pages = ui.global::<Pages>();
     pages.set_page(PPage::default());
     pages.set_query("".into());
+    pages.set_device_query("".into());
+    pages.set_device_mode(false);
     pages.set_menu_track(Default::default());
     pages.set_viewer(Image::default());
     pages.set_about_roles(ModelRc::default());
@@ -349,6 +377,8 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
             credits_seq: 0,
             navigation: slint::Timer::default(),
             search_timer: slint::Timer::default(),
+            device_request: 0,
+            device_timer: slint::Timer::default(),
             art_timer: slint::Timer::default(),
             waiting_parts: Vec::new(),
             last_track: None,
@@ -357,6 +387,7 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
     });
     ui.on_tab_clicked(|t| navigate_after_input(move || tab(t)));
     let p = ui.global::<Pages>();
+    device::bind(ui);
     p.on_back(back);
     p.on_retry(|| {
         with(|s| {
@@ -460,6 +491,7 @@ fn tab(t: i32) {
             s.stack.clear();
             s.tab = 0;
             ui.set_tab(0);
+            yamusic_core::player::DEVICE_PAGE.store(false, std::sync::atomic::Ordering::Relaxed);
             ui.global::<Pages>().set_shown(false);
             return;
         }
@@ -516,6 +548,7 @@ fn back() {
             s.tab = 0;
             if let Some(ui) = s.ui.upgrade() {
                 ui.set_tab(0);
+                yamusic_core::player::DEVICE_PAGE.store(false, std::sync::atomic::Ordering::Relaxed);
                 ui.global::<Pages>().set_shown(false);
             }
         }
@@ -530,6 +563,7 @@ impl St {
             Key::Concerts => "Концерты",
             Key::Collection => "Коллекция",
             Key::Likes => "Мне нравится",
+            Key::Device => "Скачанные",
             Key::Dislikes => "Дизлайки",
             Key::History => "История",
             Key::Albums | Key::Album(_) => "Альбомы",
@@ -572,6 +606,10 @@ impl St {
     }
 
     fn fetch_page(&mut self, id: u64, key: Key) {
+        if key == Key::Device {
+            self.load_device(id, false);
+            return;
+        }
         if self.library.get(&key).is_some() {
             self.fetch_library(key);
             return;
@@ -602,7 +640,7 @@ impl St {
             Err(err) => {
                 log(format!("страница {}: {err}", title_of(&key)));
                 if refreshing { return; }
-                yamusic_core::diagnostics::event("Экран", "Ошибка загрузки");
+                yamusic_core::diagnostics::error("Экран", "Ошибка загрузки", &[]);
                 e.error = "Не удалось загрузить страницу".into();
             }
         }
@@ -625,6 +663,7 @@ impl St {
         let pages = ui.global::<Pages>();
         let is_root = self.stack.len() == 1 && self.tab != 0;
         let Some(e) = self.stack.last_mut() else {
+            yamusic_core::player::DEVICE_PAGE.store(false, std::sync::atomic::Ordering::Relaxed);
             pages.set_shown(false);
             return;
         };
@@ -645,6 +684,8 @@ impl St {
         let blocks: Vec<PBlock> = e.parts.iter().map(|p| pblock(visible[p.block], p.rows.clone(), &icons, scale)).collect();
         e.blocks = Rc::new(VecModel::from(blocks));
         let d = e.data.as_ref();
+        pages.set_device_mode(e.key == Key::Device);
+        yamusic_core::player::DEVICE_PAGE.store(e.key == Key::Device, std::sync::atomic::Ordering::Relaxed);
         pages.set_page(PPage {
             title: d.map(|d| d.title.clone()).unwrap_or_else(|| title_of(&e.key)).into(),
             overlay: d.is_some_and(|d| d.overlay),
@@ -668,7 +709,7 @@ impl St {
         let first = position.block.max(0) as usize;
         let range = match e.key {
             Key::Collection => 0..e.parts.len(),
-            Key::Likes => first..(first + 3).min(e.parts.len()),
+            Key::Likes | Key::Device => first..(first + 3).min(e.parts.len()),
             _ => first..(first + 2).min(e.parts.len()),
         };
         for index in range.rev() {
@@ -759,7 +800,8 @@ impl St {
         if tracks.is_empty() {
             return;
         }
-        self.player.send(Cmd::PlayList { source: Source::List { kind, id, title }, tracks, start, after: After::Wave(Source::Wave) });
+        let after = if tracks[start].from_device() { After::Loop } else { After::Wave(Source::Wave) };
+        self.player.send(Cmd::PlayList { source: Source::List { kind, id, title }, tracks, start, after });
         // На паузе трек иначе только встаёт текущим и ждёт второго нажатия (#124).
         self.player.send(Cmd::Resume);
     }
@@ -772,6 +814,7 @@ impl St {
             Key::Album(id) => (ListKind::Album, id.clone(), title),
             Key::Playlist(u, k) => (ListKind::Playlist, format!("{u}:{k}"), title),
             Key::Artist(id) | Key::ArtistTracks(id) => (ListKind::Artist, id.clone(), title),
+            Key::Device => (ListKind::Tracks, "device".into(), "Скачанные".into()),
             Key::Likes => (ListKind::Likes, "likes".into(), "Мне нравится".into()),
             _ => (ListKind::Tracks, String::new(), title),
         }
@@ -798,7 +841,7 @@ fn title_of(key: &Key) -> String {
         Key::Concerts => "Концерты рядом".into(),
         Key::Collection => "Коллекция".into(),
         Key::ArtistTracks(_) => "Все треки".into(),
-        Key::Likes => "Мне нравится".into(),
+        Key::Likes | Key::Device => "Мне нравится".into(),
         Key::LikedArtists => "Любимые исполнители".into(),
         Key::Dislikes => "Ваши дизлайки".into(),
         Key::Playlists => "Плейлисты".into(),
@@ -931,8 +974,8 @@ fn open_target(target: &str, title: &str) {
 fn track(b: usize, i: usize) {
     with(|s| {
         let Some(block) = s.block(b) else { return };
-        let current = s.player.state().track.map(|t| t.id);
-        if current.is_some() && block.tracks.get(i).map(|t| &t.id) == current.as_ref() {
+        let Some(selected) = block.tracks.get(i) else { return };
+        if s.player.state().track.is_some_and(|t| t.id == selected.id && t.from_device() == selected.from_device()) {
             s.player.send(Cmd::PlayPause);
             return;
         }
@@ -973,6 +1016,11 @@ fn menu(b: usize, i: usize) {
 
 fn menu_action(n: i32) {
     let Some((t, player, api)) = with(|s| s.menu_track.clone().map(|t| (t, s.player.clone(), s.api.clone()))).flatten() else { return };
+    if t.file_only() && !matches!(n, 2 | 3) {
+        crate::toast("Файл доступен только на этом устройстве");
+        return;
+    }
+    if n == 9 && t.from_device() { crate::toast("Трек уже скачан"); return; }
     match n {
         0 => {
             player.send(Cmd::Wave(Source::Seed { station: format!("track:{}", t.id), header: "Моя волна по треку".into(), title: t.title.clone() }));
@@ -1208,6 +1256,7 @@ fn action(b: usize, n: i32) {
                 }
                 s.rebuild_block(b);
             }
+            (6, _) if e.key == Key::Device => crate::download::refresh_catalog(),
             (6, _) => {
                 if e.key == Key::Likes && block.text != "likes" {
                     if block.text == "likes-retry" {
@@ -1274,7 +1323,12 @@ fn search_edited(text: String, delay: Duration) {
             s.search_timer.stop();
             run();
         } else {
-            s.search_timer.start(slint::TimerMode::SingleShot, delay, run);
+            s.search_timer.start(slint::TimerMode::SingleShot, delay, move || {
+                // Возврат на главную до истечения задержки отменяет запрос.
+                if with(|s| s.stack.iter().any(|e| e.id == id && e.key == Key::Search)) == Some(true) {
+                    run();
+                }
+            });
         }
     });
 }
@@ -1284,17 +1338,44 @@ fn fetch_search(api: Arc<Api>, id: u64, text: String) {
         let res = fetch(&api, "", &Key::Results(text));
         session.post(move || {
             with(|s| {
-                let Some(e) = s.stack.iter_mut().find(|e| e.id == id) else { return };
-                match res {
-                    Ok(d) => e.data = Some(d),
-                    Err(_) => e.error = "Не удалось выполнить поиск".into(),
-                }
-                if s.top().is_some_and(|e| e.id == id) {
+                if finish_search(&mut s.stack, id, res) {
                     s.show();
                 }
             });
         });
     });
+}
+
+fn finish_search(stack: &mut [Entry], id: u64, result: Result<PageData, String>) -> bool {
+    let Some(e) = stack.iter_mut().find(|e| e.id == id && e.key == Key::Search) else { return false };
+    match result {
+        Ok(d) => {
+            e.error.clear();
+            e.data = Some(d);
+        }
+        Err(_) => e.error = "Не удалось выполнить поиск".into(),
+    }
+    // При открытом альбоме обновим данные в истории без перерисовки поверх него.
+    stack.last().is_some_and(|e| e.id == id)
+}
+
+#[test]
+fn old_search_and_late_error_do_not_replace_results_or_other_pages() {
+    let entry = |id, key| Entry {
+        id, key, data: None, error: String::new(), scroll: Default::default(),
+        blocks: Rc::new(VecModel::default()), parts: Vec::new(), loaded: Vec::new(),
+    };
+    let mut stack = vec![entry(2, Key::Search)];
+    assert!(finish_search(&mut stack, 2, Ok(PageData::new("Свежая выдача", vec![]))));
+    assert!(!finish_search(&mut stack, 1, Ok(PageData::new("Старый ответ", vec![]))));
+    assert!(!finish_search(&mut stack, 1, Err(String::new())));
+    assert_eq!(stack[0].data.as_ref().unwrap().title, "Свежая выдача");
+    assert!(stack[0].error.is_empty());
+    stack.push(entry(3, Key::Collection));
+    assert!(!finish_search(&mut stack, 2, Ok(PageData::new("Ещё", vec![]))));
+    assert_eq!(stack[0].data.as_ref().unwrap().title, "Ещё");
+    assert!(stack[1].data.is_none());
+    assert!(!finish_search(&mut [], 2, Err(String::new())));
 }
 
 // ---------- модели для Slint ----------
@@ -1338,6 +1419,7 @@ fn pcard(c: &LCard, icons: &Icons) -> PCard {
 fn prow(t: &Track, pos: Option<&String>, best: bool) -> PRow {
     PRow {
         local_key: crate::download::local_key(t).into(),
+        sleeve: t.sleeve(),
         id: t.id.clone().into(),
         title: if t.version.is_empty() { t.title.clone() } else { format!("{} {}", t.title, t.version) }.into(),
         subtitle: if t.artists.is_empty() { t.album_title.clone() } else { t.artists.clone() }.into(),
@@ -1691,7 +1773,7 @@ fn fetch(api: &Api, uid: &str, key: &Key) -> Result<PageData, String> {
             let b = landing::parse_block("CONCERTS_PERSONAL", &v);
             PageData { has_search: true, ..PageData::new("Концерты рядом", vec![Block::cards(CONCERTS, "Концерты для вас", b.cards)]) }
         }
-        Key::Collection | Key::Likes => return Err("Для библиотеки нужен контекст аккаунта".into()),
+        Key::Collection | Key::Likes | Key::Device => return Err("Для библиотеки нужен контекст аккаунта".into()),
         Key::Search => {
             let sug = api.get_raw("/search/suggestions/q2v").unwrap_or_default();
             let suggest: Vec<LCard> = sug

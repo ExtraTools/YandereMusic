@@ -127,16 +127,15 @@ public final class UpdateProvider extends ContentProvider {
             finish("Обновление проверено и готово к установке", READY);
             MusicActivity activity = owner.get();
             if (install && activity != null) {
-                Uri uri = new Uri.Builder().scheme("content").authority(context.getPackageName() + ".updates")
-                        .appendPath(result.file.getName()).build();
                 activity.runOnUiThread(() -> {
-                    if (prepared == result) activity.requestInstall(uri);
+                    if (prepared == result) activity.requestInstall(result);
                 });
             }
         }
     }
 
     private static Job begin(MusicActivity activity) {
+        if (UpdateInstaller.active()) return null;
         Job job = new Job(activity);
         return ACTIVE.compareAndSet(null, job) ? job : null;
     }
@@ -359,7 +358,11 @@ public final class UpdateProvider extends ContentProvider {
         PackageManager pm = context.getPackageManager();
         int flags = Build.VERSION.SDK_INT < 28 ? PackageManager.GET_SIGNATURES : PackageManager.GET_SIGNING_CERTIFICATES;
         PackageInfo current = pm.getPackageInfo(context.getPackageName(), flags);
-        PackageInfo update = pm.getPackageArchiveInfo(apk.getPath(), flags);
+        // На Android 9–10 разбор архива без GET_SIGNATURES может пропустить сбор
+        // сертификатов. Запрашиваем оба флага, но сравниваем всё так же строго
+        // getApkContentsSigners(), а не старый сертификат из цепочки ротации.
+        int archiveFlags = Build.VERSION.SDK_INT <= 29 ? flags | PackageManager.GET_SIGNATURES : flags;
+        PackageInfo update = pm.getPackageArchiveInfo(apk.getPath(), archiveFlags);
         Signature[] installed = signers(current);
         if (update == null || !current.packageName.equals(update.packageName)
                 || installed == null || installed.length != 1 || !Arrays.equals(installed, signers(update))) {

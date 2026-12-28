@@ -1,6 +1,7 @@
 //! Состояние интерфейса, разложенное по доменам.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -11,6 +12,24 @@ use yamusic_core::data::net_store::{Data, Net};
 use yamusic_core::player::trailer::Trailer;
 
 use super::scroll_memory;
+
+/// В каталоге и на диске может быть один id, а у двух песен одна обложка.
+/// Запоздалому декодированию принадлежит только создавшая его карточка.
+pub(super) struct PlayingCard {
+    id: String,
+    cover: Option<String>,
+    device: bool,
+}
+
+impl PlayingCard {
+    pub fn new(t: &Track) -> Rc<Self> {
+        Rc::new(Self { id: t.id.clone(), cover: t.cover.clone(), device: t.from_device() })
+    }
+
+    pub fn matches(&self, t: &Track) -> bool {
+        self.device == t.from_device() && self.id == t.id && self.cover == t.cover
+    }
+}
 
 /// Живое пятно «Моей волны»: что уже отправлено потоку анимации, повторно одно и то же не шлётся.
 #[derive(Default)]
@@ -78,6 +97,8 @@ pub(super) struct CollectionState {
 
 #[derive(Default)]
 pub(super) struct ListState {
+    pub device_pending: bool,
+    pub device_request: u64,
     pub key: Option<String>,
     pub shown: Option<Arc<Data>>,
     pub view: Vec<usize>,
@@ -192,7 +213,7 @@ pub(super) struct State {
     pub started: bool,
     pub plus_warned: bool,
     pub likes_private: bool,
-    pub track_id: Option<String>,
+    pub playing_card: Option<Rc<PlayingCard>>,
     pub toast_timer: Option<Timer>,
     /// Включённые серверные эксперименты оригинала (`WebNext…` с группой `on`).
     pub experiments: HashSet<String>,
@@ -219,7 +240,7 @@ impl State {
             started: false,
             plus_warned: false,
             likes_private: false,
-            track_id: None,
+            playing_card: None,
             toast_timer: None,
             experiments: HashSet::new(),
             nav: NavState::default(),
@@ -236,4 +257,21 @@ impl State {
         }
     }
 
+}
+
+#[test]
+fn same_album_and_local_copies_have_distinct_playback_cards() {
+    let mut t = yamusic_core::api::parse_track(&serde_json::json!({"id": 41,"title":"Первый"})).unwrap();
+    t.cover = Some("album-cover".into());
+    let card = PlayingCard::new(&t);
+    assert!(card.matches(&t));
+    t.id = "42".into();
+    assert!(!card.matches(&t));
+    t.id = "41".into();
+    t.kind = "rs-local".into();
+    assert!(!card.matches(&t));
+    let local = PlayingCard::new(&t);
+    t.cover = None;
+    assert!(!local.matches(&t));
+    assert!(!Rc::ptr_eq(&local, &PlayingCard::new(&t)));
 }

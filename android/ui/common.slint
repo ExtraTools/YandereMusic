@@ -1,5 +1,7 @@
 // Общее для экранов: иконки из APK оригинала, данные плеера и мелкие кнопки.
 
+import { FileSleeve } from "../../shared/ui/file_sleeve.slint";
+
 export struct Icons {
     search: image,
     play: image,
@@ -92,6 +94,11 @@ export global Now {
     in property <Icons> icons;
     in property <bool> has-track;
     in property <string> track-id;
+    in property <int> sleeve;
+    in property <bool> device-file;
+    in property <bool> artist-link;
+    in property <bool> album-link;
+    out property <bool> file-only: root.track-id.starts-with("rs-file:");
     in property <TrackSignal> signal;
     out property <bool> has-signal: root.has-track && !root.remote-device-active && root.signal.origin != "";
     out property <string> audio-format: !root.has-signal ? "" : root.signal.codec == "" ? root.signal.rate
@@ -229,12 +236,14 @@ export component DeviceIcon inherits Path {
 
 /// Обложка с плейсхолдером, пока картинка грузится.
 export component Cover inherits Rectangle {
+    in property <int> sleeve;
     in property <image> source;
     in property <length> radius: 10px;
     border-radius: self.radius;
     clip: true;
     background: #83839424;
-    if root.source.width == 0 && Now.artwork: Image {
+    if root.source.width == 0 && Now.artwork && root.sleeve > 0: FileSleeve { tone: root.sleeve; }
+    if root.source.width == 0 && Now.artwork && root.sleeve == 0: Image {
         width: min(parent.width * 0.52, 88px);
         height: self.width;
         source: Now.icons.tab-wave;
@@ -380,7 +389,9 @@ export component Sheet inherits Rectangle {
 export component WaveAction inherits Rectangle {
     in property <bool> immersive;
     property <color> ink: root.immersive ? #fff : T.fg;
-    background: root.immersive ? #ffffff18 : T.card;
+    background: root.immersive ? @linear-gradient(102deg, #ffe57528, #ffffff17 43%, #ffffff10) : T.card;
+    border-width: root.immersive ? 1px : 0px;
+    border-color: #ffffff10;
     border-radius: 20px;
     clip: true;
     in property <string> caption: "Моя волна по треку";
@@ -391,12 +402,14 @@ export component WaveAction inherits Rectangle {
     accessible-role: button;
     accessible-label: root.caption + ". " + root.title;
     accessible-action-default => { root.clicked(); }
+    private property <bool> engaged: tap.pressed && !tap.dragged;
     Rectangle {
-        x: 12px;
-        width: 44px;
-        height: 44px;
-        border-radius: 22px;
-        background: tap.pressed ? T.accent-down : T.accent;
+        x: 34px - self.width / 2;
+        width: root.engaged ? 40px : 44px;
+        height: self.width;
+        border-radius: self.width / 2;
+        animate width { duration: T.quick; easing: ease-out; }
+        background: root.engaged ? T.accent-down : T.accent;
         Image {
             width: 24px; height: 24px;
             source: Now.icons.tab-wave;
@@ -429,8 +442,24 @@ export component WaveAction inherits Rectangle {
             overflow: elide;
         }
     }
-    Rectangle { background: tap.pressed ? root.ink.with-alpha(0.09) : transparent; }
-    tap := TouchArea { clicked => { root.clicked(); } }
+    Rectangle {
+        background: root.ink;
+        opacity: root.engaged ? 0.07 : 0;
+        animate opacity { duration: T.quick; easing: ease-out; }
+    }
+    tap := TouchArea {
+        // Учитываем и движение между DOWN и UP, и уход с возвратом в ту же
+        // точку. У короткого свайпа Android может склеить все события MOVE.
+        property <bool> dragged;
+        property <bool> past-slop: abs(self.mouse-x - self.pressed-x) > 8px
+            || abs(self.mouse-y - self.pressed-y) > 8px;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { self.dragged = false; }
+            if e.kind == PointerEventKind.cancel { self.dragged = true; }
+        }
+        moved => { if self.pressed && self.past-slop { self.dragged = true; } }
+        clicked => { if !self.dragged && !self.past-slop { root.clicked(); } }
+    }
 }
 
 // Единые кнопки и жесты над вкладками и внутри прокрученного плеера.
@@ -446,6 +475,7 @@ export component MiniPlayer inherits Rectangle {
         : Now.bg.mix(root.base, root.immersive || T.dark
             ? min(0.32, 44 / max(1, Now.bg.red, Now.bg.green, Now.bg.blue)) : 0.13);
     property <length> text-left: root.show-cover ? 66px : 16px;
+    property <length> actions: Now.file-only ? 56px : 104px;
     callback open();
     height: 64px;
     border-radius: 20px;
@@ -468,7 +498,7 @@ export component MiniPlayer inherits Rectangle {
     }
     Rectangle {
         x: 0;
-        width: max(0px, parent.width - 108px);
+        width: max(0px, parent.width - root.actions - 4px);
         height: parent.height;
         clip: true;
         Rectangle {
@@ -482,10 +512,12 @@ export component MiniPlayer inherits Rectangle {
                 radius: 13px;
                 visible: root.show-cover;
                 source: Now.cover;
+                sleeve: Now.sleeve;
             }
             Text {
                 x: root.text-left;
-                y: root.byline == "" && !Now.downloaded ? 20px : 10px;
+                y: root.byline == "" && !Now.downloaded ? 19px : 7px;
+                height: 26px; vertical-alignment: center;
                 width: max(0px, parent.width - self.x);
                 text: Now.title;
                 color: root.ink;
@@ -500,7 +532,7 @@ export component MiniPlayer inherits Rectangle {
             }
             Text {
                 x: root.text-left + (Now.downloaded ? 18px : 0px);
-                y: 33px;
+                y: 32px; height: 22px; vertical-alignment: center;
                 width: max(0px, parent.width - self.x);
                 text: root.byline;
                 color: root.ink.with-alpha(0.76);
@@ -510,7 +542,7 @@ export component MiniPlayer inherits Rectangle {
         }
     }
     swipe := TouchArea {
-        width: max(0px, parent.width - 104px);
+        width: max(0px, parent.width - root.actions);
         x: 0px;
         accessible-role: button;
         accessible-label: "Открыть плеер. " + Now.title + ", " + Now.artists;
@@ -531,7 +563,7 @@ export component MiniPlayer inherits Rectangle {
             }
         }
     }
-    IconButton {
+    if !Now.file-only: IconButton {
         x: parent.width - 104px; y: 7px;
         label: Now.liked ? "Убрать из любимых" : "Мне нравится";
         icon: Now.liked ? Now.icons.liked : Now.icons.like;
@@ -802,9 +834,12 @@ export global T {
     out property <color> danger: root.dark ? #ff8e95 : #be2233;
     out property <length> gutter: 16px;
     out property <length> radius: 18px;
-    out property <length> heading: 22px;
-    out property <length> title: 28px;
-    out property <length> body: 16px;
-    out property <length> caption: 14px;
+    // В фиксированных строках оставляем место кнопкам и двум строкам текста.
+    in property <float> font-scale: 1;
+    out property <float> text-scale: clamp(root.font-scale, 0.9, 1.25);
+    out property <length> heading: 22px * min(1.15, root.text-scale);
+    out property <length> title: 28px * min(1.15, root.text-scale);
+    out property <length> body: 16px * root.text-scale;
+    out property <length> caption: 14px * root.text-scale;
     out property <color> sheet: root.amoled ? #000 : root.dark ? #1e1e23 : #fff;
 }

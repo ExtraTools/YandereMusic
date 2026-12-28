@@ -21,7 +21,7 @@ final class UpdateDownload {
         void check() throws IOException;
     }
 
-    private static MessageDigest sha256() {
+    static MessageDigest sha256() {
         try {
             return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
@@ -29,7 +29,7 @@ final class UpdateDownload {
         }
     }
 
-    private static String hex(byte[] bytes) {
+    static String hex(byte[] bytes) {
         StringBuilder text = new StringBuilder(64);
         for (byte b : bytes) {
             text.append(Character.forDigit((b >> 4) & 15, 16));
@@ -48,9 +48,15 @@ final class UpdateDownload {
         return hex(digest.digest());
     }
 
+    // Два точных пути одного проекта до и после смены имени на GitHub.
+    // Старое имя нужно для начатой загрузки при обновлении клиента.
+    static final String RELEASES = "https://github.com/ExtraTools/YandexMusicRS/releases/download/";
+    static final String PREVIOUS = "https://github.com/ExtraTools/YandereMusic/releases/download/";
+
     static void fetch(String url, String hash, long size, File target, Transport transport, IntConsumer progress)
             throws IOException {
-        if (!url.startsWith("https://github.com/ExtraTools/YandereMusic/releases/download/")
+        if (!(url.startsWith(RELEASES) || url.startsWith(PREVIOUS))
+                || url.contains("..") || url.contains("%") || url.contains("?") || url.contains("#")
                 || size <= 0 || size > UpdatePatch.MAX_APK || !hash.matches("[a-f0-9]{64}")) {
             throw new IOException("Неверный файл обновления");
         }

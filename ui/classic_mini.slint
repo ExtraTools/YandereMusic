@@ -1,16 +1,17 @@
 // Классический мини-режим (OverlayPlayerPage): раскладка зависит от ширины и высоты окна.
 
-import { Cover, Icon } from "widgets.slint";
+import { Cover, Icon, Icons } from "widgets.slint";
 import { App } from "state.slint";
 import { Classic, CIcons, BlurredCover, PlayerButton } from "classic_base.slint";
 
 component CornerButton inherits Rectangle {
     in property <image> icon;
+    in property <bool> lit;
     callback clicked;
     width: 48px;
     height: 32px;
     background: ta.has-hover ? #ffffff1f : transparent;
-    Icon { size: 12px; source: root.icon; colorize: #ffffff; }
+    Icon { size: 15px; source: root.icon; colorize: root.lit ? #ffe000 : #ffffff; }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
@@ -45,6 +46,7 @@ export component ClassicMini inherits Rectangle {
         height: root.cover;
         radius: 4px;
         source: App.cover-big.width > 0 ? App.cover-big : App.cover;
+        sleeve: App.sleeve;
     }
     if with-text: Text {
         x: 12px;
@@ -74,7 +76,7 @@ export component ClassicMini inherits Rectangle {
         color: #ffffff;
     }
 
-    if wide: PlayerButton {
+    if wide && !App.file-only: PlayerButton {
         x: root.width / 2 - 2 * root.step - 20px;
         y: root.mid - 20px;
         size: 40px;
@@ -114,7 +116,7 @@ export component ClassicMini inherits Rectangle {
         enabled: App.has-track;
         clicked => { App.next(); }
     }
-    if wide: PlayerButton {
+    if wide && !App.file-only: PlayerButton {
         x: root.width / 2 + 2 * root.step - 20px;
         y: root.mid - 20px;
         size: 40px;
@@ -125,6 +127,15 @@ export component ClassicMini inherits Rectangle {
         clicked => { App.like(); }
     }
 
+    CornerButton {
+        x: (parent.width - self.width) / 2; y: 0;
+        icon: App.mini-pinned ? Icons.pin-filled-small : Icons.pin-small;
+        lit: App.mini-pinned;
+        accessible-role: button;
+        accessible-label: App.mini-pinned ? "Открепить окно" : "Поверх окон";
+        accessible-action-default => { App.toggle-mini-pin(); }
+        clicked => { App.toggle-mini-pin(); }
+    }
     CornerButton { x: 0; y: 0; icon: CIcons.back; clicked => { App.toggle-mini(); } }
     CornerButton { x: parent.width - 48px; y: 0; icon: CIcons.close; clicked => { App.close(); } }
 

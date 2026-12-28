@@ -206,6 +206,10 @@ impl Ctx {
         // Запуск уже подготовленного трека может прийти и в обход кнопки «Слушать».
         if (s.resumed || s.playing) && !app.get_logged_out() && !self.st.borrow().started {
             self.st.borrow_mut().started = true;
+            if s.restore_device_page && s.paused && app.get_page() == Page::Wave
+                && s.track.as_ref().is_some_and(|t| t.from_device()) {
+                app.invoke_select_device(true);
+            }
         }
         let started = self.st.borrow().started;
         let had_track = app.get_has_track();
@@ -256,7 +260,7 @@ impl Ctx {
                 net.refresh("history");
             }
         }
-        let tid = s.track.as_ref().map(|t| t.id.as_str());
+        let tid = s.track.as_ref().filter(|t| !t.from_device()).map(|t| t.id.as_str());
         if self.st.borrow().lyrics.track.as_deref() != tid {
             self.st.borrow_mut().lyrics.track = tid.map(str::to_owned);
             self.reset_lyrics();
@@ -273,13 +277,15 @@ impl Ctx {
         let Some(t) = s.track.filter(|_| started) else {
             // Если после пустой очереди вернётся тот же трек, его данные нужно заполнить заново.
             if had_track {
-                self.st.borrow_mut().track_id = None;
+                self.st.borrow_mut().playing_card = None;
                 app.set_title(SharedString::new());
                 app.set_artists(SharedString::new());
                 app.set_artist_list(ModelRc::default());
                 app.set_track_version(SharedString::new());
                 app.set_track_album(SharedString::new());
                 app.set_track_explicit(false);
+                app.set_sleeve(0);
+                app.set_file_only(false);
                 app.set_has_lyrics(false);
                 app.set_liked(false);
                 app.set_disliked(false);
@@ -292,9 +298,10 @@ impl Ctx {
         app.set_liked(liked);
         self.vibe_like(&t.id, liked);
         app.set_disliked(s.disliked);
-        let changed = self.st.borrow().track_id.as_deref() != Some(t.id.as_str());
+        let changed = self.st.borrow().playing_card.as_ref().is_none_or(|card| !card.matches(&t));
         if changed {
-            self.st.borrow_mut().track_id = Some(t.id.clone());
+            let card = super::state::PlayingCard::new(&t);
+            self.st.borrow_mut().playing_card = Some(card.clone());
             app.set_title(t.title.clone().into());
             app.set_artists(t.artists.clone().into());
             let names: Vec<SharedString> = if t.artist_list.iter().all(|a| a.id.is_empty()) {
@@ -308,10 +315,15 @@ impl Ctx {
             app.set_track_version(t.version.clone().into());
             app.set_track_album(t.album_title.clone().into());
             app.set_track_explicit(t.explicit);
+            app.set_sleeve(t.sleeve());
+            app.set_file_only(t.file_only());
             app.set_has_lyrics(t.lyrics);
             if let Some(c) = t.color {
                 app.set_tint(player_tint(c));
                 app.set_accent(rgb(c));
+            } else {
+                app.set_tint(rgb([0x1c, 0x2a, 0x40]));
+                app.set_accent(rgb([0x3d, 0x5c, 0x8f]));
             }
             app.set_cover_big(Image::default());
             if app.get_fullscreen() || (app.get_mini() && app.get_classic()) {
@@ -319,14 +331,18 @@ impl Ctx {
             }
             self.update_artist_current();
             self.update_likes_current();
-            app.set_cover(Image::default());
             let size = self.size_for(if app.get_classic() || app.get_wide_wave() { 96.0 } else { 142.0 });
+            // В одном кадре с подписью подставляем уже видимую обложку
+            // строки. За более крупной версией UI не ждёт на диске или в сети.
+            let row = self.size_for(40.0);
+            let preview = t.cover_url(row).and_then(|url| self.images.cached(&url, row));
+            app.set_cover(preview.unwrap_or_default());
             if let Some(url) = t.cover_url(size) {
                 let weak = self.ui.clone();
-                let id = t.id.clone();
+                let id = card.clone();
                 self.images.get(&url, size, move |img| {
                     with_ctx(|c| {
-                        if c.st.borrow().track_id.as_deref() == Some(id.as_str()) {
+                        if c.card_active(&id) {
                             if let Some(ui) = weak.upgrade() {
                                 ui.global::<App>().set_cover(img.clone());
                             }
@@ -345,10 +361,10 @@ impl Ctx {
             let cutout = if app.get_wide_wave() { t.cutout_url() } else { None };
             app.set_has_cutout(cutout.is_some());
             if let Some(url) = cutout {
-                let id = t.id.clone();
+                let id = card;
                 self.images.get(&url, 1000, move |img| {
                     with_ctx(|c| {
-                        if c.st.borrow().track_id.as_deref() == Some(id.as_str()) && c.ui().global::<App>().get_wide_wave() {
+                        if c.card_active(&id) && c.ui().global::<App>().get_wide_wave() {
                             c.st.borrow_mut().wave.cutout_raw = img.to_rgba8();
                             c.fade_cutout_soon();
                         }
@@ -483,7 +499,7 @@ impl Ctx {
     pub(super) fn start(self: &Rc<Self>) {
         self.st.borrow_mut().started = true;
         self.player.send(Cmd::Resume);
-        self.st.borrow_mut().track_id = None;
+        self.st.borrow_mut().playing_card = None;
         self.sync_player();
         self.warn_no_plus();
     }
@@ -564,6 +580,7 @@ impl Ctx {
 
 
     pub(super) fn like(self: &Rc<Self>, t: Track) {
+        if t.file_only() { self.toast("У файла нет ссылки на трек в каталоге"); return; }
         let Some(net) = self.st.borrow().net.clone() else { return };
         let auto = super::downloads::on_like();
         self.player.send(Cmd::LikeTrack(t, Some(Box::new(move |track, liked, result| {

@@ -169,6 +169,7 @@ impl Item for TouchArea {
                 let geometry = self_rc.geometry();
                 if *button == PointerEventButton::Left
                     && LogicalRect::new(LogicalPoint::default(), geometry.size).contains(*position)
+                    && (*touch_finger_id == 0 || window_adapter.window().0.is_touch_tap())
                     && self.pressed()
                 {
                     Self::FIELD_OFFSETS.clicked().apply_pin(self).call(&());

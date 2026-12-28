@@ -40,7 +40,7 @@ $env:ANDROID_NDK_ROOT = $ndk
 $env:ANDROID_NDK = $ndk
 # skia-bindings не может скачать свои бинарники, если в пути есть кириллица (curl 23),
 # поэтому сборка идёт в папку с латинским путём.
-if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA 'YandereMusic\target' }
+if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA 'YandexMusicRS\target' }
 $target = $env:CARGO_TARGET_DIR
 $env:ANDROID_NDK_HOME = $ndk
 
@@ -57,8 +57,14 @@ $stage = "$out\stage"
 Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force "$stage\lib\$Abi" | Out-Null
 Copy-Item "$target\$triple\$buildProfile\libyamusic.so" "$stage\lib\$Abi\"
-# oboe собран с c++_shared: библиотеку надо положить рядом.
-Copy-Item "$llvm\sysroot\usr\lib\$triple\libc++_shared.so" "$stage\lib\$Abi\"
+# Сохраняем отладочные секции libc++ только для сборки с отладкой.
+$libCpp = "$llvm\sysroot\usr\lib\$triple\libc++_shared.so"
+if ($DebugBuild) {
+    Copy-Item $libCpp "$stage\lib\$Abi\"
+} else {
+    & "$llvm\bin\llvm-strip.exe" --strip-unneeded -o "$stage\lib\$Abi\libc++_shared.so" $libCpp
+    if ($LASTEXITCODE -ne 0) { throw 'llvm-strip упал' }
+}
 
 $unsigned = "$out\unsigned.apk"
 $gen = "$out\gen"

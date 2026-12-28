@@ -1,4 +1,5 @@
 import { News, NewsBell, NewsLayer, Bulletin, NoticeBlock } from "../../shared/ui/news.slint";
+import { TitleShade } from "../../shared/ui/title_shade.slint";
 import { Nav, MoreTabs } from "navigation.slint";
 // Фон «Моей волны» рисует OpenGL под прозрачным окном.
 
@@ -10,10 +11,6 @@ import { Pages, PageView, PCard, PRow, PBlock, PPage, ScrollPosition } from "pag
 
 export { News, Bulletin, NoticeBlock, Nav, Icons, WheelCard, Row, ArtistCard, DeviceRow, TrackSignal, ReleaseLine, ReleaseNote, VersionGlyph, Now, Pages, PCard, PRow, PBlock, PPage, ScrollPosition, Prof, T }
 
-component TitleShade inherits Rectangle {
-    height: 164px;
-    background: @radial-gradient(ellipse at self.width / 2 self.height / 2, #0b020e80 0%, #0b020e61 35%, #0b020e00 72%);
-}
 
 component TabIcon inherits Rectangle {
     in property <image> icon;
@@ -64,10 +61,10 @@ component TabIcon inherits Rectangle {
 }
 
 component MusicTitle inherits Text {
-    text: "Музыка";
+    text: "Музыка RS";
     color: T.accent;
     font-family: T.display-font;
-    font-size: 32px;
+    font-size: min(32px, self.width / 5.55);
     font-weight: 800;
     horizontal-alignment: center;
     vertical-alignment: center;
@@ -200,13 +197,12 @@ component LoginScreen inherits Rectangle {
     }
 }
 
-// Свайп «назад» от края Android отменяет касание, а Slint превращает отмену в обычное
-// отпускание, и кнопка под пальцем нажимается (#107). Касание от края, ушедшее внутрь,
-// забирает себе этот обработчик, а кнопке достаётся отмена.
+// Перехватываем движение у края ещё до системного ACTION_CANCEL.
+// Саму отмену обрабатывает TouchState в i-slint-core, включая жесты без MOVE.
 component EdgeSwipeGuard inherits Window {
     // Зоны системных жестов: «назад» у боковых кромок, «домой» снизу. Жест
     // «назад» начинают не у самой кромки, поэтому боковые полосы шире системных (#123).
-    property <length> edge: 48px;
+    in property <length> edge: 48px;
     SwipeGestureHandler {
         width: root.width;
         height: root.height;
@@ -218,6 +214,9 @@ component EdgeSwipeGuard inherits Window {
 }
 
 export component App inherits EdgeSwipeGuard {
+    // Ползунок FPS и шкала трека начинаются внутри обычной полосы 48 dp.
+    // Оставляем перехват кромки, а системный ACTION_CANCEL обрабатываем везде.
+    edge: root.details-visible ? 16px : Prof.screen == 10 ? 24px : 48px;
     background: transparent;
     default-font-family: "YS Text";
 
@@ -249,7 +248,20 @@ export component App inherits EdgeSwipeGuard {
     // Slint учитывает вырез экрана и изменение системных панелей при повороте.
     in property <length> system-top: 24px;
     property <length> safe-top: root.safe-area-insets.top > 0px ? root.safe-area-insets.top : root.system-top;
-    property <length> safe-bottom: root.safe-area-insets.bottom;
+    in property <length> system-left: root.safe-area-insets.left;
+    in property <length> system-right: root.safe-area-insets.right;
+    in property <length> safe-bottom: root.safe-area-insets.bottom;
+    // Учитываем только перекрытую часть окна. На старых прошивках Android
+    // сам уменьшает окно, поэтому полную высоту клавиатуры не вычитаем дважды.
+    in property <length> keyboard-overlap: root.virtual-keyboard-size.width >= root.width * 0.6
+        && root.virtual-keyboard-position.y > 0px
+        ? clamp(root.height - root.virtual-keyboard-position.y, 0px, root.virtual-keyboard-size.height) : 0px;
+    private property <bool> typing: Pages.shown && (Pages.page.search || Pages.device-mode) && Prof.screen == 0
+        && root.keyboard-overlap > max(64px, root.safe-bottom);
+    private property <length> pane-bottom: root.typing ? root.keyboard-overlap : root.safe-bottom;
+    private property <length> safe-width: max(0px, root.width - root.system-left - root.system-right);
+    private property <length> pane-x: root.system-left + root.rail-width;
+    private property <length> pane-width: root.safe-width - root.rail-width;
     in property <bool> system-motion: true;
     in property <bool> foreground: true;
     private property <bool> effects: root.foreground && root.system-motion && (!Prof.saving || Prof.allow-motion);
@@ -266,8 +278,10 @@ export component App inherits EdgeSwipeGuard {
     out property <length> page-shift: root.transitions
         ? root.direction * clamp(root.navigation-id - root.arrival, 0, 1) : 0px;
     public function navigate(forward: bool) {
-        if root.logged-in && root.transitions {
-            root.direction = forward ? 18px : -18px;
+        // Во время разворота текущая страница доезжает до нуля.
+        // Повторный тап меняет содержимое сразу, не отбрасывая его к краю.
+        if root.logged-in && root.transitions && abs(root.page-shift) < 1px {
+            root.direction = forward ? 16px : -16px;
             root.navigation-id += 1;
         }
     }
@@ -280,8 +294,8 @@ export component App inherits EdgeSwipeGuard {
 
     changed safe-bottom => { T.bottom = root.safe-bottom; }
     changed safe-top => { T.top = root.safe-top; }
-    property <bool> rail: root.width >= 600px && root.height >= 300px;
-    property <bool> wide-wave: root.width >= 540px && root.width > root.height;
+    property <bool> rail: root.safe-width >= 600px && root.height >= 300px;
+    property <bool> wide-wave: root.safe-width >= 540px && root.safe-width > root.height;
     // Лёжа на планшете заголовок волны в левой колонке, и пятно встаёт над ним, а не посреди экрана.
     // Пятно движется только на экране волны: под страницами и плеером его не видно.
     property <bool> on-page: Pages.shown || Prof.screen > 0;
@@ -290,12 +304,22 @@ export component App inherits EdgeSwipeGuard {
     // Короткая смена палитры трека работает и без постоянного движения фона.
     out property <bool> wave-transitions: root.wave-ready && !T.amoled && root.effects && !root.sheet-open
         && root.logged-in && root.wave-visible && !player.open;
-    out property <bool> wave-moving: root.wave-transitions && Prof.wave-motion;
-    // Медленному фону достаточно 30 кадров/с. Жесты и переходы рисуются
-    // независимо, с частотой экрана. Вне волны таймер не работает.
+    // На паузе даём фону успокоиться, затем держим последний кадр.
+    // После Play переходы снова работают без ожидания таймера.
+    private property <bool> can-animate: root.wave-transitions && Prof.wave-motion;
+    private property <bool> paused-wave: root.can-animate && !Now.playing;
+    private property <bool> resting: false;
+    changed paused-wave => { root.resting = false; }
+    Timer {
+        interval: 4s;
+        running: root.paused-wave && !root.resting;
+        triggered => { if root.paused-wave { root.resting = true; } }
+    }
+    out property <bool> wave-moving: root.can-animate && (Now.playing || !root.resting);
+    // Частота жестов и переходов не зависит от таймера фона.
     callback redraw-wave();
     Timer {
-        interval: 33ms;
+        interval: Now.playing && Prof.effective-fps != 15 ? 33ms : 66ms;
         running: root.wave-moving;
         // Событие могло попасть в очередь до закрытия экрана волны.
         triggered => { if root.wave-moving { root.redraw-wave(); } }
@@ -305,25 +329,28 @@ export component App inherits EdgeSwipeGuard {
     private property <bool> sheet-open: News.open || Nav.open || Prof.logout-open || Prof.save-dialog
         || Pages.menu-open || Pages.pick-open || Pages.sort-open || Pages.about-open || Pages.artists-open
         || menu.open || quality.open || devices.open || timer.open;
+    // Под открытой шторкой поле поиска не должно перехватывать «Назад».
+    changed sheet-open => { if root.sheet-open { root.refocus(); } }
     out property <bool> light-status: root.light-page && Prof.screen != 5 && !root.sheet-open
         && (!Pages.page.overlay || Prof.screen > 0 || Pages.solid-header);
     out property <bool> light-navigation: root.light-page || (!T.dark && root.sheet-open);
     private property <int> bars: (root.light-status ? 1 : 0) + (root.light-navigation ? 2 : 0);
     callback light-bars-changed(bool, bool);
     changed bars => { root.light-bars-changed(self.light-status, self.light-navigation); }
-    out property <length> wave-shift: root.wide-wave ? root.rail-width + min(600px, (root.width - root.rail-width) * 0.52) / 2 - root.width / 2 : 0px;
+    out property <length> wave-shift: root.wide-wave ? root.pane-x + min(600px, root.pane-width * 0.52) / 2 - root.width / 2 : (root.system-left - root.system-right) / 2;
     property <length> rail-width: root.rail ? 88px : 0px;
     // Вкладки 64 dp и системная навигация под ними: полоска жестов или три кнопки (#96).
     // В коротком окне оставляем место под шапкой хотя бы для одной строки и прокрутки.
-    property <length> page-space: root.height - root.safe-top - 56px - root.safe-bottom;
-    property <bool> show-tabs: !root.on-page || root.rail || root.page-space >= 64px + 16px + 64px;
-    property <length> nav-height: (root.rail || !root.show-tabs ? 0px : 64px) + root.safe-bottom;
+    property <length> page-space: root.height - root.safe-top - 56px - root.pane-bottom;
+    private property <bool> device-list: Pages.shown && Prof.screen == 0 && Pages.device-mode;
+    property <bool> show-tabs: !root.on-page || root.rail || (!root.typing && root.page-space >= 64px + 16px + (root.device-list ? 220px : 64px));
+    property <length> nav-height: (root.rail || !root.show-tabs ? 0px : 64px) + root.pane-bottom;
     // Оставляем место для ползунков эквалайзера и выбора файла под статусом обновления.
-    property <length> min-body: Prof.screen == 5 ? 254px : Prof.screen == 4 ? (root.width - root.rail-width >= 488px ? 214px : 342px) : 80px;
-    property <bool> show-mini: Now.has-track && root.page-space >= (root.rail ? 0px : 64px) + 84px + root.min-body;
-    private property <length> mini-width: min(root.width - root.rail-width - 24px, 680px);
+    property <length> min-body: root.device-list ? 220px : Prof.screen == 5 ? 254px : Prof.screen == 4 ? (root.pane-width >= 488px ? 214px : 342px) : 80px;
+    out property <bool> show-mini: Now.has-track && root.page-space >= (root.rail || !root.show-tabs ? 0px : 64px) + 84px + root.min-body;
+    private property <length> mini-width: min(root.pane-width - 24px, 680px);
     private property <length> track-column: root.wide-wave
-        ? min(600px, (root.width - root.rail-width) * 0.52) : min(560px, root.width - root.rail-width);
+        ? min(600px, root.pane-width * 0.52) : min(560px, root.pane-width);
     private property <length> track-edge: clamp((root.track-column - 284px) / 3.4, 10px, 32px);
     // Одна геометрия для запроса портрета и его отрисовки. В альбомном окне
     // под именем часто нет места для фото, остаётся только обложка.
@@ -349,7 +376,7 @@ export component App inherits EdgeSwipeGuard {
         : root.on-page ? max(0px, root.mini-width - 36px)
         : !root.started || root.wave-moving ? 0px
         : max(0px, root.track-column - 2 * (root.track-edge + 62px + 18px));
-    property <length> page-bottom: root.nav-height + (root.show-mini ? 84px : 16px);
+    out property <length> page-bottom: root.nav-height + (root.show-mini ? 84px : 16px);
     in property <bool> login-retry;
     in property <string> login-code;
     in property <string> login-hint;
@@ -377,8 +404,20 @@ export component App inherits EdgeSwipeGuard {
     // Шаг колеса волн: расстояние между центрами соседних карточек.
     // Три карточки целиком помещаются даже на узком экране. При повороте
     // сохраняем позицию в карточках, в том числе между двумя соседними.
-    out property <length> wheel-spacing: clamp((root.width - root.rail-width) / 3, 92px, 131px);
+    // В альбомной ориентации карточки делят только правую колонку.
+    // На магнитоле и телефоне по обе стороны от центральной видна целая обложка.
+    private property <length> wheel-left: root.wide-wave ? min(600px, root.pane-width * 0.52) : 0px;
+    private property <length> wheel-width: root.pane-width - root.wheel-left;
+    out property <length> wheel-spacing: root.wide-wave
+        ? clamp(root.wheel-width / (root.wheel-width >= 520px ? 5 : 3), 80px, 174px)
+        : clamp(root.pane-width / 3, 92px, 131px);
     private property <length> previous-step: 0px;
+    // При загрузке рекомендаций ширина окна может уже измениться, а обработчик
+    // changed ещё ждать следующего кадра. Новая позиция уже в новом масштабе.
+    public function center-wheel() {
+        root.previous-step = root.wheel-spacing;
+        root.wheel-offset = root.wheel-home;
+    }
     changed wheel-spacing => {
         if root.previous-step > 0px && root.wheel.length > 0 {
             root.wheel-offset = (root.wheel-offset / root.previous-step) * root.wheel-spacing;
@@ -389,12 +428,40 @@ export component App inherits EdgeSwipeGuard {
     out property <int> wheel-laps: 400;
     out property <length> wheel-home: -(root.wheel-laps / 2 * root.wheel.length + 1) * root.wheel-spacing;
 
+    // Первая отрисовка не ждёт компиляции шейдера. Та же подложка
+    // остаётся на устройствах без GL, без таймера и перерисовок в простое.
+    if !root.wave-ready && root.wave-visible: Rectangle {
+        background: #030105;
+        clip: true;
+        property <length> glow: min(1050px, max(440px, min(self.height * 1.15, self.width * 1.8)));
+        property <length> center-x: self.width / 2 + root.wave-shift;
+        property <length> center-y: self.height * (root.logged-in ? 0.26 : 0.39);
+        Rectangle {
+            x: parent.center-x - self.width * 0.54;
+            y: parent.center-y - self.height / 2;
+            width: parent.glow;
+            height: parent.glow * 0.88;
+            background: @radial-gradient(ellipse at self.width / 2 self.height / 2, #ed743e 0%, #a11b49 24%, #450d3294 46%, #22091700 70%);
+        }
+        Rectangle {
+            x: parent.center-x - self.width * 0.36;
+            y: parent.center-y - self.height * 0.49;
+            width: parent.glow * 0.64;
+            height: parent.glow * 0.75;
+            background: @radial-gradient(ellipse at self.width / 2 self.height / 2, #7d31ecde 0%, #681dd96b 28%, #4f13ed00 67%);
+        }
+        Rectangle {
+            background: @linear-gradient(180deg, #030105bd 0%, #03010516 22%, #03010554 52%, #03010500 100%);
+        }
+    }
+
     // В AMOLED сохраняем свет только в пределах заголовка.
     if T.amoled && root.wave-visible: Rectangle {
         background: @linear-gradient(180deg, #000 0%, #00000014 23%, #00000028 35%, #000 56%);
     }
     if !root.logged-in: LoginScreen {
-        width: root.width;
+        x: root.system-left;
+        width: root.safe-width;
         height: root.height;
         code: root.login-code;
         hint: root.login-hint;
@@ -404,10 +471,10 @@ export component App inherits EdgeSwipeGuard {
     }
 
     if root.logged-in: wave := Rectangle {
-        x: root.rail-width + root.page-shift;
+        x: root.pane-x + root.page-shift;
         // Элемент без y Slint ставит по центру родителя (#256).
         y: 0;
-        width: root.width - root.rail-width;
+        width: root.pane-width;
         height: root.height - root.nav-height;
         visible: !root.on-page;
         // Нижние карточки колеса не заходят на вкладки (#120).
@@ -434,7 +501,7 @@ export component App inherits EdgeSwipeGuard {
             height: wave.height;
             // На невысоком экране заголовок оказывается у светлого центра.
             if !wave.current && wave.play-y - wave.header-y >= 85px: TitleShade {
-                width: parent.width * 1.24;
+                width: min(parent.width * 1.64, 610px); height: 192px;
                 y: max(wave.header-y + 48px, wave.play-y - 98px) + 32px - self.height / 2;
             }
             if !wave.current && wave.play-y - wave.header-y >= 85px: Text {
@@ -487,17 +554,24 @@ export component App inherits EdgeSwipeGuard {
                     : max(wave.header-y + 48px, (show-art ? wave.play-y : wave.track-y) - 78px);
                 property <length> name-h: clamp((show-art ? wave.play-y : wave.track-y) - self.name-y, 0px, 64px);
                 if playing-wave.name-h > 0px: TitleShade {
-                    width: parent.width * 1.24;
+                    width: min(parent.width * 1.64, max(232px, probe.preferred-width * 1.72));
+                    height: clamp(playing-wave.name-h * 3, 108px, 192px);
                     y: playing-wave.name-y + (playing-wave.name-h - self.height) / 2;
                 }
                 TouchArea {
                     y: parent.name-y;
                     height: parent.name-h;
+                    enabled: Now.artist-link;
+                    accessible-role: button;
+                    accessible-enabled: self.enabled;
+                    accessible-label: Now.artist;
+                    accessible-action-default => { if self.enabled { Now.open-artist(-1); } }
                     clicked => { Now.open-artist(-1); }
                 }
                 Text {
+                    x: 16px;
                     y: parent.name-y;
-                    width: parent.width;
+                    width: max(0px, parent.width - 32px);
                     height: parent.name-h;
                     visible: self.height >= 24px;
                     text: Now.artist;
@@ -510,6 +584,7 @@ export component App inherits EdgeSwipeGuard {
                     vertical-alignment: center;
                 }
                 if playing-wave.show-portrait: TouchArea {
+                    enabled: Now.artist-link;
                     x: (parent.width - self.width) / 2;
                     y: root.portrait-y;
                     width: min(parent.width - 48px, self.height * 1.12);
@@ -526,6 +601,9 @@ export component App inherits EdgeSwipeGuard {
                     clicked => { Now.open-artist(-1); }
                 }
                 if playing-wave.show-art: TouchArea {
+                    accessible-role: button;
+                    accessible-label: "Открыть плеер. " + Now.title;
+                    accessible-action-default => { player.open = true; }
                     x: (parent.width - wave.art-size) / 2;
                     y: wave.play-y;
                     width: wave.art-size;
@@ -533,6 +611,7 @@ export component App inherits EdgeSwipeGuard {
                     Cover {
                         visible: Now.artwork;
                         source: Now.cover;
+                        sleeve: Now.sleeve;
                         radius: min(22px, wave.art-size / 4);
                         Rectangle {
                             border-radius: parent.radius;
@@ -547,7 +626,6 @@ export component App inherits EdgeSwipeGuard {
             // Рисуем шапку поверх затемнения под исполнителем и названием.
             if !wave.current: MusicTitle {
                 width: min(187px, parent.title-limit);
-                font-size: min(32px, self.width / 4.1);
                 x: (parent.width - self.width) / 2;
                 y: wave.header-y;
             }
@@ -670,11 +748,12 @@ export component App inherits EdgeSwipeGuard {
                 // Обложка использует готовую миниатюру, без нового запроса.
                 if !wave.current && Now.has-track: Rectangle {
                     x: 0px; width: 56px; height: parent.height;
-                    if Now.artwork && Now.cover.width > 0: Cover {
+                    if Now.artwork && (Now.cover.width > 0 || Now.sleeve > 0): Cover {
                         width: 36px; height: 36px; radius: 10px;
                         source: Now.cover;
+                        sleeve: Now.sleeve;
                     }
-                    if !Now.artwork || Now.cover.width == 0: Image {
+                    if !Now.artwork || (Now.cover.width == 0 && Now.sleeve == 0): Image {
                         width: 24px; height: 24px;
                         source: Now.icons.tab-wave;
                         colorize: #ffffffa6;
@@ -862,7 +941,7 @@ export component App inherits EdgeSwipeGuard {
 
         // Колесо волн: карточки стоят на дуге, средняя выше и крупнее.
         wheel-flick := Flickable {
-            x: root.wide-wave ? min(600px, wave.width * 0.52) : 0px;
+            x: root.wheel-left;
             y: wave.wheel-y;
             width: wave.width - self.x;
             height: max(0px, wave.height - self.y);
@@ -945,32 +1024,44 @@ export component App inherits EdgeSwipeGuard {
                     border-width: 1px;
                     border-color: #fff.with-alpha(0.15 + 0.26 * card-box.proximity);
                 }
-                VerticalLayout {
-                    x: 5px;
-                    y: 40px + parent.size / 2 + 3px;
-                    width: parent.width - 10px;
-                    alignment: start;
-                    spacing: 2px;
-                    if card-box.card.description != "": Text {
+                // Длинная подпись не сдвигает картинку и не уходит под панель.
+                // Сначала резервируем место названию, затем — пояснению.
+                labels := Rectangle {
+                    x: 6px;
+                    y: 40px + parent.size / 2 + 5px;
+                    width: parent.width - 12px;
+                    height: max(0px, wheel-flick.height - card-box.y - self.y - 6px);
+                    clip: true;
+                    property <length> note-h: card-box.card.description != "" && self.height >= 57px ? 18px : 0px;
+                    if labels.note-h > 0px: Text {
+                        x: 0px; y: 0px;
+                        width: parent.width; height: labels.note-h;
                         text: card-box.card.description;
-                        color: #ffffffbb;
+                        color: #ffffffcc;
                         font-size: 12px * card-box.scale;
                         font-weight: 500;
                         horizontal-alignment: center;
                         overflow: elide;
                     }
                     Text {
+                        x: 0px; y: labels.note-h;
+                        width: parent.width;
+                        height: min(max(0px, parent.height - self.y), self.font-size * (parent.width < 117px ? 3.8 : 2.58));
                         text: card-box.card.name;
                         color: #fff;
                         font-size: min(14px + card-box.proximity * 1px, max(12px, parent.width / 8.1));
                         font-weight: 600;
                         horizontal-alignment: center;
+                        vertical-alignment: top;
                         wrap: word-wrap;
+                        max-lines: parent.width < 117px ? 3 : 2;
                         overflow: elide;
-                        max-height: 40px;
                     }
                 }
                 TouchArea {
+                    accessible-role: button;
+                    accessible-label: "Слушать волну «" + card-box.card.name + "»";
+                    accessible-action-default => { root.play-wheel(card-box.idx); }
                     // Волну включает только тап на месте: не тот, которым остановили прокрутку колеса,
                     // и не провёл пальцем вверх-вниз.
                     property <bool> stops-scroll;
@@ -993,8 +1084,10 @@ export component App inherits EdgeSwipeGuard {
     if root.logged-in && root.on-page: Rectangle { background: T.bg; }
     if root.logged-in && Pages.shown: PageView {
         visible: Prof.screen == 0;
-        x: Pages.viewer-open ? 0px : root.rail-width + root.page-shift;
-        width: Pages.viewer-open ? root.width : root.width - root.rail-width;
+        dismiss-input => { root.refocus(); }
+        typing: root.typing;
+        x: Pages.viewer-open ? 0px : root.pane-x + root.page-shift;
+        width: Pages.viewer-open ? root.width : root.pane-width;
         height: root.height;
         icons: root.icons;
         bottom: root.page-bottom;
@@ -1002,8 +1095,8 @@ export component App inherits EdgeSwipeGuard {
 
     if root.logged-in && Prof.screen > 0: ProfileScreens {
         animate-updates: root.effects && !player.open && !root.sheet-open && !Prof.about-open;
-        x: root.rail-width + root.page-shift;
-        width: root.width - root.rail-width;
+        x: root.pane-x + root.page-shift;
+        width: root.pane-width;
         height: root.height;
         icons: root.icons;
         bottom: root.page-bottom;
@@ -1012,24 +1105,24 @@ export component App inherits EdgeSwipeGuard {
     // На страницах строки затухают под плеером или у вкладок. На «Моей волне»
     // фон виден до края экрана, дополнительная подложка панели не нужна.
     if root.logged-in && root.on-page && (root.show-mini || root.nav-height > 0px) && !Pages.viewer-open: Rectangle {
-        x: root.rail-width;
-        width: root.width - self.x;
+        x: root.pane-x;
+        width: root.pane-width;
         y: root.height - root.nav-height - self.height;
         height: root.show-mini ? 88px : 24px;
         background: root.show-mini ? @linear-gradient(180deg, T.bg.with-alpha(0), T.bg 36%)
             : @linear-gradient(180deg, T.bg.with-alpha(0), T.bg.with-alpha(0.25) 40%, T.bg);
     }
     if root.logged-in && root.on-page && root.show-mini && !Pages.viewer-open: MiniPlayer {
-        x: root.rail-width + (root.width - root.rail-width - self.width) / 2;
+        x: root.pane-x + (root.pane-width - self.width) / 2;
         y: root.height - root.nav-height - self.height - 6px;
         width: root.mini-width;
-        open => { player.open = true; }
+        open => { root.refocus(); player.open = true; }
     }
 
     if root.logged-in && root.show-tabs && !Pages.viewer-open: nav := Rectangle {
-        x: 0;
+        x: root.system-left;
         y: root.height - self.height;
-        width: root.rail ? root.rail-width : root.width;
+        width: root.rail ? root.rail-width : root.safe-width;
         height: root.rail ? root.height : root.nav-height;
         background: root.on-page ? (root.rail ? T.card : T.bg) : (root.rail ? #00000052 : transparent);
         if root.rail: Rectangle {
@@ -1086,7 +1179,8 @@ export component App inherits EdgeSwipeGuard {
         }
 
         player := Player {
-            width: root.width;
+            x: root.system-left;
+            width: root.safe-width;
             height: root.height;
             foreground: root.foreground;
             dragging: player-swipe.swiping;
@@ -1102,6 +1196,8 @@ export component App inherits EdgeSwipeGuard {
         }
     }
     menu := MenuSheet {
+        quality => { quality.open = true; }
+        timer => { timer.open = true; }
         width: root.width;
         height: root.height;
         lyrics => {

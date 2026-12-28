@@ -62,9 +62,12 @@ public final class TestUpdateDownload {
         }, n -> {}));
         if (target.size() != 65536) throw new AssertionError("Отмена не остановила копирование");
 
-        for (String url : new String[]{"http://github.com/ExtraTools/YandereMusic/releases/download/v1/test.apk",
+        for (String url : new String[]{"http://github.com/ExtraTools/YandexMusicRS/releases/download/v1/test.apk",
                 "https://github.com/ExtraTools/Other/releases/download/v1/test.apk",
-                "https://github.com.other.test/ExtraTools/YandereMusic/releases/download/v1/test.apk"}) {
+                UpdateDownload.RELEASES + "../../Other/test.apk",
+                UpdateDownload.RELEASES + "%2e%2e/test.apk",
+                UpdateDownload.PREVIOUS + "v1/test.apk?source=other",
+                "https://github.com.other.test/ExtraTools/YandexMusicRS/releases/download/v1/test.apk"}) {
             reject(() -> UpdateDownload.fetch(url, hash, file.length, new File("unused"), offline, n -> {}));
         }
         System.out.println("Загрузка, прогресс, размер, хеш, отмена и адрес источника проверены");

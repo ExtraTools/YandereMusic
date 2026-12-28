@@ -2,6 +2,8 @@
 //! Последний запрос обслуживается первым — при прокрутке видимые обложки приходят раньше.
 
 mod disk;
+mod embedded;
+pub use embedded::LOCAL_ART;
 pub use disk::{clear_cache, set_cache_limit, usage};
 
 use crate::config::log;
@@ -104,11 +106,13 @@ pub fn fetch(http: &Client, url: &str) -> Option<Vec<u8>> {
 /// При попадании в кэш не запускаем HTTP и его служебные потоки.
 pub fn fetch_with(url: &str, client: impl FnOnce() -> Option<Client>) -> Option<Vec<u8>> {
     if !artwork() { return None; }
+    if url.starts_with("rs-art:") { return embedded::fetch(url).filter(|bytes| original(bytes).is_some()); }
     disk::fetch(url, || download(&client()?, url).filter(|bytes| original(bytes).is_some()))
 }
 
 fn load_image(url: &str, px: u32, client: impl FnOnce() -> Option<Client>) -> Option<RgbaImage> {
     if !artwork() { return None; }
+    if url.starts_with("rs-art:") { return decode(&embedded::fetch(url)?, px); }
     // В кэш попадают только полностью декодированные ответы. При промахе используем
     // результат проверки и для показа, чтобы не декодировать картинку второй раз.
     let mut fresh = None;

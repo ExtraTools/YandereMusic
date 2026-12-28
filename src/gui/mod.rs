@@ -31,7 +31,7 @@ mod track_card;
 mod wheel;
 
 use yamusic_core::api::{Card, Track};
-use yamusic_core::config::{log, Config};
+use yamusic_core::config::Config;
 use yamusic_core::fmt::{group_digits, mm_ss};
 use crate::platform::{sys, PlatformHandles};
 use yamusic_core::player::{Cmd, Loudness, Player};
@@ -106,22 +106,23 @@ impl Ctx {
     fn make_track_item(t: &Track, classic: bool) -> TrackItem {
         TrackItem {
             id: t.id.as_str().into(),
+            sleeve: t.sleeve(),
             title: t.title.as_str().into(),
             version: t.version.as_str().into(),
             artists: t.artists.as_str().into(),
             album: t.album_title.as_str().into(),
-            duration: if classic { classic::m_ss(t.duration_ms / 1000) } else { mm_ss(t.duration_ms) }.into(),
+            duration: if t.duration_ms == 0 && t.from_device() {
+                SharedString::new()
+            } else if classic { classic::m_ss(t.duration_ms / 1000).into() } else { mm_ss(t.duration_ms).into() },
             cover: Image::default(),
             explicit: t.explicit,
             best: t.best,
             available: true,
-            artist_names: ModelRc::from(Rc::new(VecModel::from(
-                if t.artist_list.iter().all(|a| a.id.is_empty()) {
-                    Vec::new()
-                } else {
-                    t.artist_list.iter().map(|a| SharedString::from(a.name.as_str())).collect::<Vec<_>>()
-                },
-            ))),
+            artist_names: if t.artist_list.iter().all(|a| a.id.is_empty()) {
+                ModelRc::default()
+            } else {
+                ModelRc::from(Rc::new(VecModel::from(t.artist_list.iter().map(|a| SharedString::from(a.name.as_str())).collect::<Vec<_>>())))
+            },
             shift: 0,
             num: 0,
             date: SharedString::new(),
@@ -190,14 +191,16 @@ impl Ctx {
 pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     // Настроек ещё нет — первый запуск: язык берём из языков системы, как оригинал. Дальше
     // он сохраняется вместе с остальными настройками и уже не меняется сам.
+    let started = std::time::Instant::now();
     let first_run = !yamusic_core::config::dir().join("config.json").exists();
     let mut cfg = Config::load();
     yamusic_core::diagnostics::init(cfg.diagnostics);
-    yamusic_core::diagnostics::event("Приложение", "Запуск");
+    yamusic_core::diagnostics::event("Приложение", concat!("Запуск · ", env!("CARGO_PKG_VERSION")));
+    yamusic_core::diagnostics::session(&cfg, started.elapsed());
     if first_run {
         let preferred = sys::preferred_languages();
         cfg.lang = crate::i18n::system_lang(&preferred, crate::i18n::available()).into();
-        log(format!("язык интерфейса по языкам системы {preferred:?}: {}", cfg.lang));
+        yamusic_core::diagnostics::event("Настройки", "Язык выбран автоматически");
     }
     yamusic_core::api::set_lang(&cfg.lang);
     crate::i18n::set_lang(&cfg.lang);
@@ -208,6 +211,10 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     };
     crate::sprites::register_defaults();
     let ui = AppWindow::new()?;
+    yamusic_core::diagnostics::detail("Окно", "Создано", &[
+        ("Время от запуска мс", started.elapsed().as_millis() as u64),
+        ("Первый запуск", first_run as u64), ("В трее", start_hidden as u64),
+    ]);
     ui.global::<Theme>().set_amoled(cfg.theme == "amoled");
     ui.global::<Theme>().set_dark(dark || cfg.skin != "classic");
     let lite = cfg.mode == "lite";
@@ -217,6 +224,7 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
 
     yamusic_core::api::ALLOW_EXPLICIT.store(cfg.allow_explicit, Ordering::Relaxed);
     downloads::init(&cfg);
+    yamusic_core::player::PREFETCH.store(cfg.preload_tracks, std::sync::atomic::Ordering::Release);
     let player = Player::spawn(notifier());
     player.send(Cmd::Volume(cfg.volume));
     if cfg.log_volume {
@@ -245,6 +253,7 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     app.set_wide_wave(cfg.skin == "wide");
     app.set_classic(cfg.skin == "classic");
     app.set_system_frame(cfg.system_frame);
+    app.set_mini_pinned(cfg.mini_pinned);
     yamusic_core::api::CLASSIC.store(cfg.skin == "classic", Ordering::Relaxed);
 
     let platform = PlatformHandles::spawn(&player, cfg.discord_enabled, cfg.discord_app_id.clone());
@@ -264,6 +273,9 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     keys::init(&app, &cfg.hotkeys);
     app.set_log_volume(cfg.log_volume);
     app.set_wave_motion(cfg.wave_motion);
+    app.set_preload(cfg.preload_tracks);
+    app.set_limit_fps(cfg.limit_fps);
+    app.set_target_fps(cfg.target_fps.clamp(15, 1000).into());
     app.set_crossfade(cfg.crossfade_secs > 0);
     app.set_crossfade_secs(cfg.crossfade_len() as i32);
     app.set_hidden_blocks(pages::landing::hidden_titles(&cfg).into());

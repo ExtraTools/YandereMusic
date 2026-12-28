@@ -133,17 +133,12 @@ impl Waiter {
     }
 }
 
-struct Entry {
-    image: Image,
-    bytes: usize,
-    tick: u64,
-}
+#[path = "../../shared/cover_cache.rs"]
+mod cover_cache;
 
 #[derive(Default)]
 struct Inner {
-    cache: HashMap<String, Entry>,
-    bytes: usize,
-    tick: u64,
+    cache: cover_cache::CoverCache<Image>,
     waiting: HashMap<String, Vec<Waiter>>,
 }
 
@@ -219,11 +214,7 @@ impl Images {
     pub fn cached(&self, url: &str, px: u32) -> Option<Image> {
         if !yamusic_core::data::images::artwork() { return None; }
         let mut inner = self.inner.borrow_mut();
-        inner.tick += 1;
-        let tick = inner.tick;
-        let e = inner.cache.get_mut(&format!("{url}#{px}"))?;
-        e.tick = tick;
-        Some(e.image.clone())
+        inner.cache.get(&format!("{url}#{px}")).cloned()
     }
 
     pub fn prune_rows(&self) {
@@ -246,11 +237,7 @@ impl Images {
             format!("{url}#{px}")
         };
         let mut inner = self.inner.borrow_mut();
-        inner.tick += 1;
-        let tick = inner.tick;
-        if let Some(e) = inner.cache.get_mut(&key) {
-            e.tick = tick;
-            let image = e.image.clone();
+        if let Some(image) = inner.cache.get(&key).cloned() {
             drop(inner);
             f(&image);
             return;
@@ -285,17 +272,7 @@ impl Images {
     }
 
     pub fn clear(&self) {
-        let mut inner = self.inner.borrow_mut();
-        inner.cache.clear();
-        inner.bytes = 0;
-    }
-
-    fn evict(inner: &mut Inner, limit: usize) {
-        while inner.bytes > limit && inner.cache.len() > 1 {
-            let oldest = inner.cache.iter().min_by_key(|(_, e)| e.tick).map(|(k, _)| k.clone()).unwrap();
-            let e = inner.cache.remove(&oldest).unwrap();
-            inner.bytes -= e.bytes;
-        }
+        self.inner.borrow_mut().cache.clear();
     }
 
     fn done(&self, key: String, img: Option<SharedPixelBuffer<Rgba8Pixel>>) {
@@ -305,11 +282,7 @@ impl Images {
         if !waiters.iter().any(Waiter::alive) { return; }
         let bytes = buf.as_bytes().len();
         let image = Image::from_rgba8(buf);
-        inner.tick += 1;
-        let tick = inner.tick;
-        inner.bytes += bytes;
-        inner.cache.insert(key, Entry { image: image.clone(), bytes, tick });
-        Self::evict(&mut inner, BUDGET);
+        inner.cache.insert(key, image.clone(), bytes, BUDGET);
         drop(inner);
         for w in waiters {
             if w.alive() { (w.deliver)(&image); }

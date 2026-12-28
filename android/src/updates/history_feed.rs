@@ -7,7 +7,6 @@ use std::time::Duration;
 use yamusic_core::config;
 
 const MAX_BYTES: u64 = 512 * 1024;
-const REPO: &str = "https://raw.githubusercontent.com/ExtraTools/YandereMusic";
 
 fn read(input: impl Read) -> Option<String> {
     let mut text = String::new();
@@ -33,7 +32,9 @@ pub(super) fn load(installed: u32, latest: u32, version: &str) -> Option<Vec<Ent
         .timeout(Duration::from_secs(8))
         .build()
         .ok()?
-        .get(format!("{REPO}/v{version}-build{latest}/CHANGELOG.md"))
+        .get(format!("{}/contents/CHANGELOG.md?ref=v{version}-build{latest}", yamusic_core::update::PROJECT_API))
+        .header(reqwest::header::USER_AGENT, "YandexMusicRS")
+        .header(reqwest::header::ACCEPT, "application/vnd.github.raw+json")
         .send()
         .ok()?;
     if response.status() != reqwest::StatusCode::OK {

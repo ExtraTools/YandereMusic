@@ -3,7 +3,7 @@ use super::{ReleaseLine, ReleaseNote};
 use std::collections::HashSet;
 
 pub(super) const HISTORY: &str = include_str!("../CHANGELOG.md");
-pub(super) const PREFIX: &str = "https://github.com/ExtraTools/YandereMusic/releases/tag/v";
+pub(super) const PREFIX: &str = "https://github.com/ExtraTools/YandexMusicRS/releases/tag/v";
 
 fn numeric_version(name: &str) -> bool {
     name.len() <= 32
@@ -16,7 +16,8 @@ fn numeric_version(name: &str) -> bool {
 pub(super) fn header(line: &str) -> Option<(&str, u32)> {
     let (version, url) = line.split_once("](")?;
     let (tag, number) = url
-        .strip_prefix(PREFIX)?
+        .strip_prefix(PREFIX)
+        .or_else(|| url.strip_prefix("https://github.com/ExtraTools/YandereMusic/releases/tag/v"))?
         .strip_suffix(')')?
         .rsplit_once("-build")?;
     let code: u32 = number.parse().ok()?;

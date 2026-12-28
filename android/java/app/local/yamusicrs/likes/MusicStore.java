@@ -46,7 +46,7 @@ final class MusicStore {
     static String existing(Context context, String folder) throws IOException {
         String relative = Environment.DIRECTORY_MUSIC + "/" + folder + "/";
         Uri collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-        String[] fields = { MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME };
+        String[] fields = { MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE };
         String where = MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? AND "
                 + MediaStore.MediaColumns.IS_PENDING + " = 0 AND " + MediaStore.MediaColumns.SIZE + " > 0";
         StringBuilder names = new StringBuilder();
@@ -57,7 +57,9 @@ final class MusicStore {
                 String path = cursor.getString(0), name = cursor.getString(1);
                 if (path == null || name == null || !path.startsWith(relative)) continue;
                 if (name.contains("\n") || path.contains("\n") || name.contains("/")) continue;
-                names.append(path.substring(relative.length())).append(name).append('\n');
+                // Размер уже есть в этом курсоре. Не открываем каждый файл через FUSE.
+                names.append(cursor.getLong(2)).append('\t')
+                        .append(path.substring(relative.length())).append(name).append('\n');
             }
         }
         return names.toString();

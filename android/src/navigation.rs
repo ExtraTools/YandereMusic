@@ -97,6 +97,21 @@ mod tests {
     }
 
     #[test]
+    fn every_nonempty_selection_remains_accessible() {
+        for mask in 1..1_u16 << COUNT {
+            let ids: Vec<_> = (0..COUNT).filter(|i| mask & (1 << i) != 0).collect();
+            let (mut bar, extra) = split(&normalized(&ids));
+            assert_eq!(bar.len(), ids.len().min(5));
+            if ids.len() > 5 {
+                assert_eq!(bar.pop(), Some(MORE));
+            } else {
+                assert!(extra.is_empty());
+            }
+            assert!(bar.into_iter().chain(extra).eq(ids.iter().copied().map(i32::from)));
+        }
+    }
+
+    #[test]
     fn saved_order_and_automatic_overflow() {
         let mut ids = normalized(&[]);
         for id in [2, 4, 7] {

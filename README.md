@@ -1,38 +1,29 @@
 <p align="center">
-  <img src="docs/header.svg" alt="YandereMusic" width="100%">
+  <img src="docs/header.svg" width="100%" alt="YandexMusicRS 2.3">
 </p>
 
 <p align="center">
-  <strong>Яндекс Музыка RS 2.2.1</strong><br>
-  Неофициальный клиент для Android и Windows на Rust и Slint
+  Неофициальный клиент Яндекс Музыки<br>
+  <strong>Моя волна · Коллекция · Офлайн</strong>
 </p>
 
-| Платформа | Скачать |
-| --- | --- |
-| Android 8+ · ARM64 | [**APK**](https://github.com/ExtraTools/YandereMusic/releases/download/v2.2.1-build29/Music-2.2.1-build29-arm64.apk) · [Патч с 2.2](https://github.com/ExtraTools/YandereMusic/releases/download/v2.2.1-build29/Music-2.2-to-2.2.1-arm64.ympatch) |
-| Windows 10 и 11 · x64 | [**Установщик**](https://github.com/ExtraTools/YandereMusic/releases/download/v2.2-build28/YandereMusic-2.2-Windows-x64-Setup.exe) · [Переносная версия](https://github.com/ExtraTools/YandereMusic/releases/download/v2.2-build28/YandereMusic-2.2-Windows-x64-Portable.zip) |
+<p align="center">
+  <a href="https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.3-build30/Music-2.3-build30-arm64.apk"><img src="docs/download-android.svg" width="49%" alt="Скачать APK для Android 8 и новее, ARM64"></a>
+  <a href="https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.3-build30/YandexMusicRS-2.3-Windows-x64-Setup.exe"><img src="docs/download-windows.svg" width="49%" alt="Скачать установщик для Windows 10 и 11, x64"></a>
+</p>
 
-**[Что нового в 2.2.1](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.2.1-build29)** · На Android выровняли пять кнопок плеера. При нажатии они сохраняют размер. На Windows обновятся только история и номер версии.
+<p align="center">
+  <a href="https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.3-build30/Music-2.2.1-to-2.3-arm64.ympatch">Патч с 2.2.1</a> ·
+  <a href="https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.3-build30/YandexMusicRS-2.3-Windows-x64-Portable.zip">Windows ZIP</a> ·
+  <a href="https://github.com/ExtraTools/YandexMusicRS/releases/tag/v2.3-build30">Что нового</a>
+</p>
 
-## Теперь и на ПК
+**Без сети** открой «Мне нравится» → «Скачанные». На ПК нажми **Ctrl+D**.
 
-«Моя волна», поиск, коллекция, лайки и загрузки доступны на Windows. Установщик работает без прав администратора. Для запуска из папки распакуй ZIP целиком и открой `yamusic-rs.exe`.
-
-У обеих платформ общий журнал версий. Метки у каждого выпуска показывают, где появились изменения. Если обновилась только другая платформа, RS меняет номер при проверке без скачивания файлов.
-
-[Установка и сборка для Windows](docs/WINDOWS.md)
-
-## Музыка для Android
-
-- **Моя волна** — возвращайся к рекомендациям одним касанием.
-- **Коллекция** — скачивай лайки в MP3 или FLAC. Можно ограничить загрузки сетью Wi-Fi и продолжить очередь после перезапуска.
-- **Звук** — смотри формат и источник трека, настраивай эквалайзер прямо в приложении.
-- **Оформление** — включи чёрную тему AMOLED и выбери разделы нижней панели.
-
-> Для обновления открой **Настройки → Обновления**. Полный APK устанавливается поверх стабильных версий с 1.2.
-
-[История версий](CHANGELOG.md) · [Инструкция для Android](docs/ANDROID.md) · [Архив и SHA-256](https://github.com/ExtraTools/YandereMusic/tree/releases)
+**После переименования нет обновления?** Скачай 2.3 выше и установи поверх текущей версии. На ПК сначала закрой плеер в трее.
 
 ---
 
-[Разработка](CONTRIBUTING.md) · [Архитектура](docs/ARCHITECTURE.md) · [Авторы и права](docs/CREDITS.md) · [GPL-3.0-only](LICENSE)
+[Android](docs/ANDROID.md) · [Windows](docs/WINDOWS.md) · [История версий](CHANGELOG.md) · [SHA-256](https://github.com/ExtraTools/YandexMusicRS/blob/releases/SHA256SUMS)
+
+[Разработка](CONTRIBUTING.md) · [Авторы и права](docs/CREDITS.md) · [GPL-3.0](LICENSE)

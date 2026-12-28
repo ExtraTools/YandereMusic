@@ -6,6 +6,9 @@ pub mod trailer;
 
 type LocalAudio = fn(&crate::api::Track) -> Box<dyn Iterator<Item = (std::fs::File, String)>>;
 pub static LOCAL_AUDIO: std::sync::OnceLock<LocalAudio> = std::sync::OnceLock::new();
+type DeviceLibrary = fn() -> Arc<Vec<Track>>;
+pub static DEVICE_LIBRARY: std::sync::OnceLock<DeviceLibrary> = std::sync::OnceLock::new();
+pub static DEVICE_PAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static PREFETCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 mod wave_session;
 
@@ -121,6 +124,7 @@ pub struct Shared {
     pub error: Option<(String, Instant)>,
     /// Трек продолжен с того места, где его оставили в прошлый раз: плеер виден сразу, на паузе.
     pub resumed: bool,
+    pub restore_device_page: bool,
     /// Формат играющего файла: «MP3 320», «AAC».
     pub format: String,
     pub signal: Option<(AudioOrigin, crate::audio::decode::SignalInfo)>,
@@ -184,12 +188,28 @@ pub enum Cmd {
 #[derive(Clone, PartialEq, Eq)]
 struct PrefetchKey {
     id: String,
+    // Тот же ID в потоке и на диске не означает тот же файл.
+    local: Option<String>,
     quality: u8,
 }
 
 impl PrefetchKey {
     fn current(id: &str) -> Self {
-        Self { id: id.to_owned(), quality: crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed) }
+        Self { id: id.to_owned(), local: None, quality: crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed) }
+    }
+
+    fn for_track(t: &Track) -> Self {
+        let mut key = Self::current(&t.id);
+        if t.from_device() { key.local = Some(t.cover.clone().unwrap_or_default()); }
+        key
+    }
+
+    fn same_source(&self, t: &Track) -> bool {
+        self.id == t.id && self.local.as_deref() == t.from_device().then(|| t.cover.as_deref().unwrap_or_default())
+    }
+
+    fn accepts(&self, t: &Track) -> bool {
+        self.same_source(t) && self.matches(&t.id)
     }
 
     fn matches(&self, id: &str) -> bool {
@@ -224,6 +244,7 @@ enum Msg {
     Audio { gen: u64, res: Res<Audio> },
     Prefetch { request: u64, key: PrefetchKey, res: Res<Audio> },
     Resume(u64, Res<Option<Resume>>),
+    DeviceResume(u64, engine::local::Restored),
     Remote { request: u64, paused: bool, res: Res<Option<Resume>> },
     TransferOut { session: u64, request: u64 },
     Claimed { session: u64, request: u64, res: Res<Option<Resume>>, done: Box<dyn FnOnce(Res<()>) + Send> },
@@ -271,8 +292,10 @@ impl Player {
             Cmd::Pause => "Пауза",
             Cmd::Resume => "Продолжить",
             Cmd::PlayPause => "Воспроизведение или пауза",
-            Cmd::SetSleepTimer(_) => "Таймер",
-            Cmd::Visible(_) => "Изменилась видимость",
+            Cmd::SetSleepTimer(Some(_)) => "Таймер включён",
+            Cmd::SetSleepTimer(None) => "Таймер отключён",
+            Cmd::Visible(true) => "На переднем плане",
+            Cmd::Visible(false) => "В фоне",
             Cmd::Next => "Следующий трек",
             Cmd::Prev => "Предыдущий трек",
             Cmd::Jump(_) | Cmd::Enqueue { .. } => "Очередь",
@@ -286,13 +309,22 @@ impl Player {
             Cmd::BackToWave => "Возврат к Моей волне",
             Cmd::PlayList { .. } => "Запуск списка",
             Cmd::Repeat(_) => "Повтор",
-            Cmd::Shuffle(_) => "Перемешивание",
+            Cmd::Shuffle(true) => "Перемешивание включено",
+            Cmd::Shuffle(false) => "Перемешивание отключено",
             Cmd::AllowExplicit(_) => "Фильтр контента",
             Cmd::Crossfade(_) => "Плавный переход",
             Cmd::Leave(_) => "Завершение",
             Cmd::TransferDevice(..) => "Выбор устройства",
         });
-        let _ = self.tx.send(Msg::Cmd(c));
+        if let Cmd::PlayList { tracks, start, .. } = &c {
+            crate::diagnostics::detail("Очередь", "Выбран список", &[
+                ("Всего", tracks.len() as u64), ("Начало", start.saturating_add(1) as u64),
+                ("На устройстве", tracks.first().is_some_and(Track::from_device) as u64),
+            ]);
+        }
+        if self.tx.send(Msg::Cmd(c)).is_err() {
+            crate::diagnostics::error("Плеер", "Канал команд закрыт", &[]);
+        }
     }
 
     /// Перед выходом: дождаться, пока Ynison запишет, где остановились, но не дольше 3 секунд.
@@ -311,6 +343,7 @@ impl Player {
         let seconds = seconds.clamp(0.0, s.duration);
         let request = s.seek_request.wrapping_add(1);
         self.tx.send(Msg::Seek { seconds, track_generation: s.track_generation, request }).ok()?;
+        crate::diagnostics::detail("Плеер", "Перемотка", &[("Секунд", seconds as u64)]);
         s.seek_request = request;
         s.position = seconds;
         Some(seconds)

@@ -25,7 +25,7 @@ impl Ctx {
         if opening {
             self.load_cover_big(&track);
         }
-        if mode != 2 { return; }
+        if mode != 2 || track.from_device() { return; }
         self.sync_lyrics(&track.id);
         if !app.get_lyrics_loading() {
             // За время, пока текст был закрыт, песня могла продолжить играть.
@@ -33,14 +33,18 @@ impl Ctx {
         }
     }
 
+    pub(super) fn card_active(&self, card: &Rc<super::state::PlayingCard>) -> bool {
+        self.st.borrow().playing_card.as_ref().is_some_and(|active| Rc::ptr_eq(active, card))
+    }
+
     pub(super) fn load_cover_big(&self, t: &Track) {
         let size = self.size_for(400.0);
         let Some(url) = t.cover_url(size) else { return };
         let w = self.ui.clone();
-        let id = t.id.clone();
+        let Some(id) = self.st.borrow().playing_card.clone().filter(|card| card.matches(t)) else { return };
         self.images.get(&url, size, move |img| {
             with_ctx(|c| {
-                if c.st.borrow().track_id.as_deref() == Some(id.as_str()) {
+                if c.card_active(&id) {
                     if let Some(ui) = w.upgrade() {
                         ui.global::<App>().set_cover_big(img.clone());
                     }

@@ -12,7 +12,7 @@ if [[ $# -ge 1 ]]; then export ANDROID_SERIAL="$1"; fi
 API=$("$ADB" shell getprop ro.build.version.sdk | tr -d '\r')
 [[ "$API" -ge 29 ]] || { echo "Для MediaStore с IS_PENDING нужен Android 10+" >&2; exit 1; }
 d=$(mktemp -d)
-pkg="app.local.yanderemusic.test.p$$"
+pkg="app.local.yandexmusicrs.test.p$$"
 installed=false
 cleanup() {
   if "$installed"; then "$ADB" uninstall "$pkg" >/dev/null || echo "Не удалось удалить тестовый пакет $pkg" >&2; fi

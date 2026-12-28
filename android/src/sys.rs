@@ -50,6 +50,13 @@ pub fn cache_base() -> PathBuf {
     files.parent().map(|p| p.join("cache")).unwrap_or(files)
 }
 
+/// Для локального отчёта о совместимости.
+pub fn api_level() -> i32 {
+    with_env(|env, _| {
+        env.get_static_field(jni_str!("android/os/Build$VERSION"), jni_str!("SDK_INT"), jni_sig!("I"))?.i()
+    }).unwrap_or(0)
+}
+
 /// Android уже решил заменить окно, например после смены системных ресурсов.
 pub fn changing_configuration() -> bool {
     with_env(|env, activity| {
@@ -249,19 +256,24 @@ pub fn export_log() {
 
 /// Вызывается рабочим потоком Activity только после подтверждения места сохранения.
 #[no_mangle]
-pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_readLog<'a>(
-    mut env: jni::EnvUnowned<'a>, _: JClass<'a>,
-) -> jni::objects::JByteArray<'a> {
-    use jni::objects::JByteArray;
-    let result = env.with_env(|env| {
-        match yamusic_core::diagnostics::export() {
-            Ok(data) => env.byte_array_from_slice(data.as_bytes()),
-            Err(_) => Ok(JByteArray::null()),
+pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_exportLogTo<'a>(
+    _: jni::EnvUnowned<'a>, _: JClass<'a>, fd: i32,
+) -> jni::sys::jboolean {
+    use std::os::fd::BorrowedFd;
+    use yamusic_core::diagnostics as diag;
+    if fd < 0 { return jni::sys::JNI_FALSE; }
+    // Activity держит ParcelFileDescriptor открытым до возврата из вызова.
+    // Дубликат принадлежит Rust. Поддерживаем также каналы без seek.
+    let output = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned();
+    match output.and_then(|out| diag::export_to(std::fs::File::from(out))) {
+        Ok(bytes) => {
+            diag::detail("Журнал", "Сохранён в TXT", &[("Байт", bytes)]);
+            jni::sys::JNI_TRUE
         }
-    });
-    match result.into_outcome() {
-        jni::Outcome::Ok(bytes) => bytes,
-        _ => JByteArray::null(),
+        Err(_) => {
+            diag::error("Журнал", "Сбой экспорта в TXT", &[]);
+            jni::sys::JNI_FALSE
+        }
     }
 }
 
@@ -397,6 +409,15 @@ pub fn animations_enabled() -> bool {
     }).unwrap_or(true)
 }
 
+/// Масштаб текста Android отличается от плотности дисплея.
+pub fn font_scale() -> f32 {
+    with_env(|env, activity| {
+        let res = env.call_method(activity, jni_str!("getResources"), jni_sig!("()Landroid/content/res/Resources;"), &[])?.l()?;
+        let cfg = env.call_method(&res, jni_str!("getConfiguration"), jni_sig!("()Landroid/content/res/Configuration;"), &[])?.l()?;
+        env.get_field(&cfg, jni_str!("fontScale"), jni_sig!("F"))?.f()
+    }).filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0)
+}
+
 /// Высота статус-бара в dp.
 pub fn status_bar_height() -> Option<f32> {
     with_env(|env, activity| {
@@ -419,16 +440,23 @@ fn java_string(env: &mut Env, obj: JObject) -> jni::errors::Result<String> {
 }
 
 /// Вызов Java из любого потока. Исключение Java гасится и превращается в None.
+#[track_caller]
 pub(crate) fn with_env<T>(f: impl FnOnce(&mut Env, &JObject) -> jni::errors::Result<T>) -> Option<T> {
     let app = PROCESS.get()?;
-    app.vm.attach_current_thread(|env| {
+    let result = app.vm.attach_current_thread(|env| {
         let result = ACTIVITY.with(|a| f(env, a.get().unwrap_or(&app.context).as_obj()));
         if env.exception_check() {
             env.exception_clear();
             return Err(jni::errors::Error::JavaException);
         }
         result
-    }).ok()
+    });
+    if result.is_err() {
+        let at = std::panic::Location::caller();
+        yamusic_core::diagnostics::error("JNI", "Сбой системного вызова",
+            &[("Строка", at.line().into()), ("Столбец", at.column().into())]);
+    }
+    result.ok()
 }
 
 /// На нативных потоках FindClass по умолчанию видит только системные классы.
@@ -437,6 +465,13 @@ pub fn app_class<'a>(env: &mut Env<'a>, context: &JObject, name: &str) -> jni::e
     let name = env.new_string(name)?;
     let class = env.call_method(loader, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"), &[(&name).into()])?.l()?;
     env.cast_local::<JClass>(class)
+}
+
+pub fn maximum_frame_rate() -> u16 {
+    let hz = with_env(|env, activity| {
+        env.call_method(activity, jni_str!("maximumFrameRate"), jni_sig!("()I"), &[])?.i()
+    }).unwrap_or(0);
+    yamusic_core::config::display::ceiling(hz.max(0) as u32)
 }
 
 pub fn first_frame() {
@@ -503,7 +538,7 @@ pub fn download_notice(id: u64, revision: u64, p: &crate::download::Progress) {
         Ok(())
     });
     if result.is_none() {
-        yamusic_core::diagnostics::event("Загрузки", "Ошибка связи с уведомлением");
+        yamusic_core::diagnostics::error("Загрузки", "Ошибка связи с уведомлением", &[]);
     }
 }
 

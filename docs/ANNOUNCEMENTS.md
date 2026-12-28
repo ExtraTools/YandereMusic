@@ -1,6 +1,6 @@
 # Новости RS
 
-[Редактор](../tools/news.html) · [Файл в репозитории](../announcement-v2.json) · [Действующая лента](https://raw.githubusercontent.com/ExtraTools/YandereMusic/main/announcement-v2.json)
+[Редактор](../tools/news.html) · [Файл в репозитории](../announcement-v2.json) · [Действующая лента](https://raw.githubusercontent.com/ExtraTools/YandexMusicRS/main/announcement-v2.json)
 
 На главной странице Android и ПК открывается общее окно с новостями. Повторно его можно открыть через колокольчик или раздел «Обновления». Новые тексты доставляются через один публичный файл в ветке `main`.
 

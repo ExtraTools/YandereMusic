@@ -161,6 +161,21 @@ fn error_kind(error: &reqwest::Error) -> &'static str {
 fn request(rb: RequestBuilder, class: &'static str) -> Res<reqwest::blocking::Response> {
     let start = std::time::Instant::now();
     let result = rb.send();
+    // Не копируем путь. Только известное семейство методов, без
+    // параметров поиска, имён, токенов, идентификаторов и хостов.
+    let class = match &result {
+        Ok(resp) if class == "API" => match resp.url().path().trim_start_matches('/').split('/').next() {
+            Some("account" | "accounts") => "API аккаунта",
+            Some("search" | "search-history") => "API поиска",
+            Some("rotor") => "API волны",
+            Some("tracks" | "get-file-info") => "API треков",
+            Some("users" | "pins" | "library") => "API коллекции",
+            Some("albums" | "artists" | "playlists") => "API каталога",
+            Some("landing3" | "landing-blocks") => "API рекомендаций",
+            _ => class,
+        },
+        _ => class,
+    };
     crate::diagnostics::http(
         class,
         result.as_ref().map(|r| r.status().as_u16()).map_err(error_kind),
@@ -324,6 +339,8 @@ impl Api {
     pub fn download_scope(&self) -> Option<String> {
         if self.token.is_empty() { return None; }
         let mut digest = Sha256::new();
+        // Формат ключа незавершённых очередей до 2.3. Смена метки лишит
+        // пользователя возможности продолжить скачивание после обновления.
         digest.update(b"YandereMusic/downloads/v1");
         digest.update(self.token.as_bytes());
         Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.finalize()))
@@ -412,7 +429,13 @@ impl Api {
     pub(super) fn send_text(&self, rb: RequestBuilder) -> Res<(reqwest::StatusCode, String)> {
         let resp = request(rb, "API")?;
         let status = resp.status();
-        let text = read_text(resp, 32 << 20)?;
+        let start = std::time::Instant::now();
+        let text = read_text(resp, 32 << 20).inspect_err(|_| {
+            crate::diagnostics::error("API", "Чтение ответа", &[("HTTP", status.as_u16() as u64)]);
+        })?;
+        crate::diagnostics::detail("API", "Получен ответ", &[
+            ("Байт", text.len() as u64), ("Чтение мс", start.elapsed().as_millis() as u64),
+        ]);
         Ok((status, text))
     }
 
@@ -425,7 +448,10 @@ impl Api {
             }
             return Err(format!("HTTP {status}"));
         }
-        let v: Value = serde_json::from_str(&text).map_err(|_| format!("неверный ответ сервера (HTTP {status})"))?;
+        let v: Value = serde_json::from_str(&text).map_err(|_| {
+            crate::diagnostics::error("API", "Некорректный JSON", &[("HTTP", status.as_u16() as u64)]);
+            format!("неверный ответ сервера (HTTP {status})")
+        })?;
         Ok(v.get("result").cloned().unwrap_or(Value::Null))
     }
 

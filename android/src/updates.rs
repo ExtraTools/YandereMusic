@@ -1,6 +1,6 @@
 //! Проверка выпуска и подготовка установки в открытом клиенте.
 //! Фоновая задача Android только уведомляет, файлы и ссылки из Intent не принимаем.
-//! Установка всегда требует действия пользователя в системном окне Android.
+//! Установку запускает пользователь. Android решает, нужно ли второе подтверждение.
 
 pub(crate) mod history;
 mod history_feed;
@@ -196,7 +196,7 @@ fn check(manual: bool) {
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let app = AppInfo {
-            name: "YandereMusic",
+            name: "YandexMusicRS",
             version: INSTALLED,
             repository: env!("CARGO_PKG_REPOSITORY"),
         };
@@ -231,11 +231,12 @@ fn check(manual: bool) {
                 }
                 report.update
             });
-            event("Обновления", match &result {
-                Ok(Some(_)) => "Есть новая версия",
-                Ok(None) => "Последняя версия",
-                Err(error) => error.label(),
-            });
+            match &result {
+                Ok(Some(release)) => yamusic_core::diagnostics::detail("Обновления", "Есть новая версия",
+                    &[("Сборка", release.build.into())]),
+                Ok(None) => event("Обновления", "Последняя версия"),
+                Err(error) => yamusic_core::diagnostics::error("Обновления", error.label(), &[]),
+            }
             p.set_update_error(result.is_err());
             match result {
                 Ok(Some(release)) if prepared > release.build => {
@@ -386,10 +387,10 @@ pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_reportUpdate
                 return;
             };
             let p = ui.global::<Prof>();
-            let busy = matches!(code, 1 | 4);
+            let busy = matches!(code, 1 | 4 | 9);
             // После возврата из системного окна автопроверка может завершиться
             // позже локальной проверки или отказа в разрешении установки.
-            if matches!(code, 4 | 8) {
+            if matches!(code, 4 | 8 | 9) {
                 STATE.with_borrow_mut(|s| {
                     s.check_id += 1;
                     s.checked = Some(Instant::now());
@@ -406,15 +407,18 @@ pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_reportUpdate
                     }
                 });
             }
-            if code != 1 {
+            if matches!(code, 0 | 3) {
+                yamusic_core::diagnostics::error("Обновления", if code == 3 { "Патч не подошёл" }
+                    else { "Сбой обновления" }, &[]);
+            } else if code != 1 {
                 event("Обновления", match code {
                     2 => "Готово к установке",
-                    3 => "Патч не подошёл",
                     4 => "Проверка файла",
                     5 => "Ждём Wi-Fi",
                     6 => "Нет сохранённого файла",
                     7 => "Отменено",
-                    8 => "Требуется разрешение установки",
+                    8 => "Установка ожидает действия",
+                    9 => "Установка через Android",
                     _ => "Ошибка обновления",
                 });
             }

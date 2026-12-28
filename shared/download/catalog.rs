@@ -1,5 +1,8 @@
 //! Индекс читаемых загрузок. Идентификатор важнее имени, в том числе в «Моей волне».
 use super::{queue::{previous_id, safe_id, PROFILES}, storage, sys};
+#[path = "device.rs"]
+mod device;
+pub(super) use device::{device_list, open_art, record_details, DeviceList};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -11,12 +14,14 @@ struct Index {
     // Сохранение соседнего трека не отменяет чтение. Смена папки отменяет.
     root_revision: u64,
     current: Option<Arc<Catalog>>,
+    partial: bool,
+    device: Option<Arc<device::Files>>,
     // Галочки новых файлов видны ещё до завершения большой очереди.
     pending: HashMap<String, Vec<PathBuf>>,
 }
 
 static INDEX: std::sync::LazyLock<Mutex<Index>> = std::sync::LazyLock::new(|| {
-    Mutex::new(Index { generation: 0, root_revision: 0, current: None, pending: HashMap::new() })
+    Mutex::new(Index { generation: 0, root_revision: 0, current: None, partial: false, device: None, pending: HashMap::new() })
 });
 
 #[derive(Default)]
@@ -24,6 +29,7 @@ struct Catalog {
     by_id: HashMap<String, Vec<PathBuf>>,
     legacy: HashMap<String, Vec<PathBuf>>,
     count: usize,
+    bytes: u64,
     incomplete: bool,
 }
 
@@ -38,7 +44,12 @@ fn audio_file(path: &Path) -> bool {
             .is_some_and(|s| !s.starts_with('.') && !s.starts_with("RS-partial-"))
 }
 
-fn files(dir: PathBuf, base: &Path, paths: &mut HashSet<PathBuf>) -> bool {
+/// Старый адаптер возвращал только путь. Новый добавляет размер из MediaStore.
+pub(super) fn published_entry(line: &str) -> (u64, &str) {
+    line.split_once('\t').and_then(|(size, path)| Some((size.parse().ok()?, path))).unwrap_or((0, line))
+}
+
+fn files(dir: PathBuf, base: &Path, paths: &mut HashSet<PathBuf>, bytes: &mut u64) -> bool {
     // Папка на ПК может содержать целую медиатеку. Не накапливаем в памяти
     // имена посторонних файлов и не держим открытыми все родительские каталоги.
     let mut pending = vec![dir];
@@ -67,7 +78,10 @@ fn files(dir: PathBuf, base: &Path, paths: &mut HashSet<PathBuf>) -> bool {
                 // MediaStore уже проверил размер. Не делаем второй stat через FUSE.
                 if paths.contains(relative) { continue; }
                 match entry.metadata() {
-                    Ok(m) if m.len() > 0 => { paths.insert(relative.into()); }
+                    Ok(m) if m.len() > 0 => {
+                        paths.insert(relative.into());
+                        *bytes = bytes.saturating_add(m.len());
+                    }
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => complete = false,
                     _ => {}
                 }
@@ -85,6 +99,7 @@ fn legacy_stems(t: &Track) -> impl Iterator<Item = String> {
 
 // Имена файлов и safe_id исключают табуляцию. Для разных версий нужен точный ID.
 pub fn local_key(t: &Track) -> String {
+    if t.kind == "rs-local" { return format!("\tdevice\t{}", t.id); }
     let mut key = safe_id(&t.id);
     if t.version.is_empty() {
         if key.starts_with('~') {
@@ -102,6 +117,9 @@ pub fn local_key(t: &Track) -> String {
 // Проверка видимых строк читает только готовый снимок без обращений к MediaStore.
 pub fn contains(key: &str) -> bool {
     let index = INDEX.lock().unwrap();
+    if let Some(id) = key.strip_prefix("\tdevice\t") {
+        return index.device.as_ref().is_some_and(|files| files.paths.contains_key(id));
+    }
     let mut keys = key.split('\t');
     let id = keys.next().unwrap_or_default();
     if index.pending.contains_key(id) { return true; }
@@ -131,9 +149,13 @@ impl Catalog {
                     None => {}
                     Some(Ok(list)) => {
                         from_provider = true;
-                        for name in list.lines() {
-                            if audio_file(Path::new(name)) && Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_))) {
-                                paths.insert(Path::new(root).join(name));
+                        for line in list.lines() {
+                            let (size, name) = published_entry(line);
+                            if audio_file(Path::new(name))
+                                && Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                                && paths.insert(Path::new(root).join(name))
+                            {
+                                index.bytes = index.bytes.saturating_add(size);
                             }
                         }
                     }
@@ -143,7 +165,7 @@ impl Catalog {
             }
             if let Some(base) = &music {
                 // При Scoped Storage прямое чтение может быть закрыто при исправном MediaStore.
-                if !files(base.join(root), base, &mut paths) && !from_provider {
+                if !files(base.join(root), base, &mut paths, &mut index.bytes) && !from_provider {
                     index.incomplete = true;
                 }
             }
@@ -161,7 +183,14 @@ impl Catalog {
             });
             let owner = folder.get(&stem).cloned().or_else(|| {
                 let quality = parent.parent()?.file_name()?.to_str()?;
-                PROFILES.contains(&quality).then(|| parent.file_name()?.to_str().map(str::to_owned))?
+                if !PROFILES.contains(&quality) { return None; }
+                let id = parent.file_name()?.to_str()?;
+                // Подпапки с произвольным именем сами по себе не доказывают
+                // совпадение ID. Принимаем только формат каталога коллизий RS.
+                let internal = id.len() <= 80 && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                    || id.starts_with('~') && (3..=178).contains(&id.len())
+                    && id[1..].bytes().all(|c| c.is_ascii_hexdigit() || c == b'-');
+                internal.then(|| id.to_owned())
             });
             index.count += 1;
             if let Some(id) = owner {
@@ -209,34 +238,51 @@ fn snapshot(force: bool) -> (Arc<Catalog>, bool) {
     // Только первый запуск может потребовать ожидания общего индекса. Повторный
     // сканер не начинает ещё один обход, пока первый читает MediaStore.
     static SCANNER: Mutex<()> = Mutex::new(());
+    // Чтение фильтра не должно ждать медленный повторный обход MediaStore.
+    let cached = || {
+        let index = INDEX.lock().unwrap();
+        index.current.as_ref().map(|c| (c.clone(), !index.partial))
+    };
+    if !force {
+        if let Some(list) = cached() { return list; }
+    }
     let _scan = SCANNER.lock().unwrap();
     let (generation, root) = {
         let index = INDEX.lock().unwrap();
         if !force {
             if let Some(current) = &index.current {
-                return (Arc::clone(current), !current.incomplete);
+                return (Arc::clone(current), !index.partial);
             }
         }
         (index.generation, index.root_revision)
     };
+    let started = std::time::Instant::now();
     let catalog = Arc::new(Catalog::scan(storage::ROOTS));
+    let metrics = [
+        ("Файлов", catalog.count as u64), ("Байт", catalog.bytes),
+        ("Время мс", started.elapsed().as_millis() as u64), ("По запросу", force as u64),
+    ];
+    if catalog.incomplete {
+        yamusic_core::diagnostics::warn("Индекс", "Часть папок недоступна", &metrics);
+    } else {
+        yamusic_core::diagnostics::detail("Индекс", "Сканирование завершено", &metrics);
+    }
     let mut index = INDEX.lock().unwrap();
     if index.root_revision != root {
         return (index.current.clone().unwrap_or_default(), false);
     }
-    if index.generation != generation {
-        let current = index.current.clone().unwrap_or(catalog);
-        let complete = !current.incomplete;
-        return (current, complete);
-    }
-    if catalog.incomplete {
+    let saved_during_scan = index.generation != generation;
+    // Первый снимок можно показать вместе с pending даже при работающей очереди.
+    // При сбое MediaStore сохраняем прежние пути и помечаем список как неполный.
+    if catalog.incomplete || saved_during_scan {
+        index.partial |= catalog.incomplete;
         if let Some(current) = &index.current {
-            // До следующей успешной проверки сохраняем галочки и текущую очередь.
-            return (Arc::clone(current), false);
+            return (Arc::clone(current), !index.partial);
         }
     } else {
         index.pending.clear();
     }
+    index.partial = catalog.incomplete;
     let previous = index.current.replace(Arc::clone(&catalog));
     drop(index);
     drop(previous);
@@ -268,8 +314,10 @@ pub(super) fn change_root(set: impl FnOnce()) {
     set();
     index.root_revision = index.root_revision.wrapping_add(1);
     index.generation = index.generation.wrapping_add(1);
-    index.current = None;
-    index.pending.clear();
+    index.partial = false;
+    let previous = (index.current.take(), index.device.take(), std::mem::take(&mut index.pending));
+    drop(index);
+    drop(previous);
 }
 
 pub(super) fn root_revision() -> u64 {
@@ -300,6 +348,9 @@ fn readable(paths: impl IntoIterator<Item = PathBuf>, root: u64) -> impl Iterato
 }
 
 pub fn open(t: &Track) -> Box<dyn Iterator<Item = (std::fs::File, String)>> {
+    if t.kind == "rs-local" {
+        return device::open_track(t);
+    }
     let id = safe_id(&t.id);
     // Опубликованный путь известен очереди. Для нового трека не сканируем всю медиатеку.
     let (current, pending, root) = {

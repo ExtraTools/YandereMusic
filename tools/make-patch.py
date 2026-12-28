@@ -36,6 +36,48 @@ def ranges(apk, data):
             yield item.filename, start, start + item.compress_size
 
 
+def copy_ranges(old, base, new, target):
+    entries = {name: (a, b) for name, a, b in ranges(old, base)}
+    for name, start, end in ranges(new, target):
+        if name not in entries:
+            continue
+        a, b = entries[name]
+        if base[a:b] == target[start:end]:
+            yield start, end, a
+            continue
+        if not name.endswith(".so"):
+            continue
+        # Восстановим также неизменившиеся участки сжатых библиотек.
+        # После Z_SYNC_FLUSH могут идти несколько байтов выравнивания.
+        # Маркер служит только подсказкой. Сравниваем все копируемые байты.
+        pos = start
+        for _ in range(1024):
+            i = pos + 8
+            if end - i < 1024:
+                break
+            j = base.find(target[i:i + 1024], a, b)
+            if j != -1:
+                size = 1024
+                limit = min(b - j, end - i)
+                while size + 65536 <= limit and (
+                    base[j + size:j + size + 65536] == target[i + size:i + size + 65536]
+                ):
+                    size += 65536
+                high = min(size + 65536, limit)
+                while size < high:
+                    k = (size + high + 1) // 2
+                    if base[j + size:j + k] == target[i + size:i + k]:
+                        size = k
+                    else:
+                        high = k - 1
+                yield i, i + size, j
+                pos = i + size
+            mark = target.find(b"\x00\x00\xff\xff", pos, end)
+            if mark == -1:
+                break
+            pos = mark + 4
+
+
 def build(old, new, output):
     if output.resolve() in (old.resolve(), new.resolve()):
         raise ValueError("Укажи отдельный файл патча")
@@ -46,7 +88,6 @@ def build(old, new, output):
     base, target = old.read_bytes(), new.read_bytes()
     if len(target) > 128 * 1024 * 1024:
         raise ValueError("Превышен предел размера APK")
-    entries = {name: (a, b) for name, a, b in ranges(old, base)}
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         path = Path(temp) / "update.ympatch"
         with path.open("wb") as out:
@@ -55,12 +96,7 @@ def build(old, new, output):
             out.write(hashlib.sha256(target).digest())
             with gzip.GzipFile(fileobj=out, mode="wb", mtime=0) as patch:
                 cursor = 0
-                for name, start, end in ranges(new, target):
-                    if name not in entries:
-                        continue
-                    a, b = entries[name]
-                    if base[a:b] != target[start:end]:
-                        continue
+                for start, end, a in copy_ranges(old, base, new, target):
                     if cursor < start:
                         patch.write(struct.pack(">ii", -1, start - cursor))
                         patch.write(target[cursor:start])

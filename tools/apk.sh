@@ -39,8 +39,10 @@ trap 'rm -rf -- "$OUT"' EXIT
 STAGE="$OUT/stage"
 mkdir -p "$STAGE/lib/$ABI"
 cp "$TARGET/$TRIPLE/release/libyamusic.so" "$STAGE/lib/$ABI/"
-# Skia собрана с c++_shared: библиотеку надо положить рядом.
-cp "$LLVM/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$STAGE/lib/$ABI/"
+# В NDK r30 библиотека для Skia содержит ~8 МБ отладочных секций.
+# Оставляем код, динамические символы и таблицы раскрутки стека. NDK не меняем.
+"$LLVM/bin/llvm-strip" --strip-unneeded -o "$STAGE/lib/$ABI/libc++_shared.so" \
+    "$LLVM/sysroot/usr/lib/$TRIPLE/libc++_shared.so"
 
 UNSIGNED="$OUT/unsigned.apk"
 "$BT/aapt2" compile --dir android/res -o "$OUT/res.zip"
@@ -51,7 +53,13 @@ find android/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 "$JAVA_HOME/bin/javac" --release 11 -nowarn -encoding UTF-8 -classpath "$PLATFORM/android.jar" -d "$OUT/classes" @"$OUT/sources.txt"
 "$BT/d8" --release --min-api "$API" --lib "$PLATFORM/android.jar" --output "$STAGE" $(find "$OUT/classes" -name '*.class')
 
-(cd "$STAGE" && zip -q -r ../unsigned.apk .)
+# В релизе стараемся сохранить неизменившиеся блоки DEFLATE из предыдущего
+# подписанного APK. Без базы сборка по-прежнему требует только обычный zip.
+if [ -n "${ANDROID_PATCH_BASE:-}" ]; then
+    python3 tools/apk-native.py "$UNSIGNED" "$ANDROID_PATCH_BASE" "$STAGE"
+else
+    (cd "$STAGE" && zip -9 -q -r ../unsigned.apk .)
+fi
 "$BT/zipalign" -P 16 -f 4 "$UNSIGNED" "$OUT/aligned.apk"
 
 APK="$OUT/yamusic-rs-$ABI.apk"

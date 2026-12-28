@@ -143,7 +143,7 @@ impl Ctx {
             st.plus_warned = false;
             st.likes_private = false;
             st.uid.clear();
-            st.track_id = None;
+            st.playing_card = None;
             st.collection = Default::default();
             st.list = Default::default();
             st.wave.liked.clear();
@@ -228,26 +228,80 @@ impl Ctx {
         if app.get_reading_log() { return; }
         app.set_reading_log(true);
         app.set_log_open(true);
+        let issues = app.get_log_issues();
         let weak = ui.as_weak();
         std::thread::spawn(move || {
-            let result = yamusic_core::diagnostics::read(clear);
+            let result = yamusic_core::diagnostics::read(clear, issues);
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let app = ui.global::<App>();
                 app.set_reading_log(false);
                 if !app.get_log_open() { return; }
                 let text = match result {
-                    Ok(text) if text.is_empty() => "Пока нет событий".to_string(),
-                    Ok(text) => text,
-                    Err(_) => "Не удалось открыть журнал".to_string(),
+                    Ok(preview) => {
+                        app.set_log_size(preview.size.into());
+                        if !preview.text.is_empty() { preview.text }
+                        else if issues { "Ошибок и предупреждений нет".to_string() }
+                        else { "Пока нет событий".to_string() }
+                    }
+                    Err(_) => {
+                        app.set_log_size(SharedString::new());
+                        "Не удалось открыть журнал".to_string()
+                    }
                 };
                 app.set_log_text(text.into());
             });
         });
     }
 
+    fn export_events(self: &Rc<Self>) {
+        use yamusic_core::diagnostics as diag;
+        let ui = self.ui();
+        let app = ui.global::<App>();
+        if app.get_exporting_log() { return; }
+        let Some(dir) = sys::pick_folder(ui.window(), "Сохранить журнал в папку", "") else { return };
+        app.set_exporting_log(true);
+        let task = std::thread::Builder::new().name("log-export".into()).spawn(move || {
+            let result = diag::export_folder(std::path::Path::new(&dir));
+            let _ = slint::invoke_from_event_loop(move || with_ctx(|c| {
+                c.ui().global::<App>().set_exporting_log(false);
+                match result {
+                    Ok(path) => {
+                        diag::event("Журнал", "Сохранён в TXT");
+                        c.toast_saved(&path);
+                    }
+                    Err(_) => {
+                        diag::error("Журнал", "Сбой экспорта в TXT", &[]);
+                        c.toast("Не удалось сохранить журнал");
+                    }
+                }
+            }));
+        });
+        if task.is_err() {
+            app.set_exporting_log(false);
+            self.toast("Не удалось запустить экспорт");
+        }
+    }
+
     fn setting(self: &Rc<Self>, id: &str) {
         let ui = self.ui();
         let app = ui.global::<App>();
+        let category = match id {
+            "clear" => Some("Очистка памяти"),
+            "mode:smooth" | "mode:lite" => Some("Производительность"),
+            "skin:modern" | "skin:wide" | "skin:classic" => Some("Интерфейс"),
+            "wave-motion" => Some("Анимация волны"),
+            "fps" => Some("Частота кадров"),
+            "preload" => Some("Предзагрузка"),
+            "system-frame" => Some("Системная рамка"),
+            "autostart" => Some("Автозапуск"),
+            "read-log" => Some("Журнал"),
+            "download-dir" => Some("Выбор папки"),
+            "update-notify-only" | "check-updates" => Some("Обновления"),
+            "nav-trends" | "nav-concerts" | "nav-nonmusic" => Some("Разделы"),
+            "news" => Some("Новости"),
+            _ => None,
+        };
+        if let Some(name) = category { yamusic_core::diagnostics::event("Настройки", name); }
         match id {
             "clear" => {
                 self.images.clear();
@@ -274,7 +328,7 @@ impl Ctx {
                 super::shell::rescale(&ui, true);
                 let mut st = self.st.borrow_mut();
                 st.wave.vibe_key = None;
-                st.track_id = None;
+                st.playing_card = None;
                 st.cfg.skin = id.trim_start_matches("skin:").into();
                 st.cfg.save();
                 drop(st);
@@ -328,6 +382,21 @@ impl Ctx {
                 self.player.send(Cmd::Crossfade(st.cfg.crossfade()));
                 st.cfg.save();
             }
+            "fps" => {
+                super::shell::apply_fps(&ui);
+                let mut st = self.st.borrow_mut();
+                st.cfg.limit_fps = app.get_limit_fps();
+                st.cfg.target_fps = app.get_target_fps().clamp(15, 1000) as u16;
+                st.cfg.save();
+            }
+            "preload" => {
+                let on = !app.get_preload();
+                app.set_preload(on);
+                yamusic_core::player::PREFETCH.store(on, Ordering::Release);
+                let mut st = self.st.borrow_mut();
+                st.cfg.preload_tracks = on;
+                st.cfg.save();
+            }
             "wave-motion" => {
                 let on = !app.get_wave_motion();
                 app.set_wave_motion(on);
@@ -370,12 +439,14 @@ impl Ctx {
                 let on = !app.get_diagnostics();
                 app.set_diagnostics(on);
                 yamusic_core::diagnostics::set_enabled(on);
+                if on { yamusic_core::diagnostics::event("Журнал", "Запись включена"); }
                 let mut st = self.st.borrow_mut();
                 st.cfg.diagnostics = on;
                 st.cfg.save();
             }
             "read-log" | "clear-log" => self.read_events(id == "clear-log"),
             "copy-log" => sys::copy_text(&app.get_log_text()),
+            "export-log" => self.export_events(),
             "update-check" => check_updates_now(&ui),
             "releases" => sys::open_url(concat!(env!("CARGO_PKG_REPOSITORY"), "/releases")),
             "discord" => {

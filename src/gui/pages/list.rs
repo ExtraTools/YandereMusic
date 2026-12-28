@@ -23,6 +23,22 @@ impl Ctx {
             let st = self.st.borrow();
             (st.net.clone(), st.list.key.clone())
         };
+        let device = key.as_deref() == Some("device");
+        app.set_device_mode(device);
+        if matches!(key.as_deref(), Some("likes" | "device")) {
+            app.set_list_kind("likes".into());
+            if app.get_list_title().is_empty() {
+                app.set_list_title(if device { "Скачанные" } else { "Мне нравится" }.into());
+                app.set_list_kind_label(if device { "На компьютере" } else { "Плейлист" }.into());
+            }
+        }
+        if device {
+            if self.list().is_none() {
+                app.set_list_loading(true);
+                self.request_device_list(false);
+            }
+            return;
+        }
         // Шапка классики выбирает вид страницы ещё до ответа.
         if let Some(kind) = key.as_deref().and_then(|k| k.split(':').next()).filter(|_| app.get_classic() && app.get_list_title().is_empty()) {
             app.set_list_kind(kind.into());
@@ -59,6 +75,17 @@ impl Ctx {
         }
     }
 
+    pub(in crate::gui) fn show_device_list(self: &Rc<Self>, list: ListData, caption: String) {
+        let ui = self.ui();
+        let app = ui.global::<App>();
+        app.set_list_loading(false);
+        app.set_list_cover(Image::default());
+        self.show_list_header(&list);
+        app.set_list_meta(caption.into());
+        self.st.borrow_mut().list.shown = Some(Arc::new(Data::List(list)));
+        self.apply_filter();
+    }
+
     fn show_list_header(self: &Rc<Self>, l: &ListData) {
         let ui = self.ui();
         let app = ui.global::<App>();
@@ -72,6 +99,11 @@ impl Ctx {
         app.set_list_artist_cover(Image::default());
         app.set_list_tint(Color::from_argb_u8(0, 0, 0, 0));
         match l.kind {
+            ListKind::Tracks if app.get_device_mode() => {
+                app.set_list_kind("likes".into());
+                app.set_list_kind_label("На компьютере".into());
+                app.set_list_tint(soft([98, 212, 169]));
+            }
             ListKind::Likes => {
                 app.set_list_kind("likes".into());
                 app.set_list_kind_label(crate::i18n::tr("Плейлист").into());
@@ -195,7 +227,7 @@ impl Ctx {
         let pos = st.list.view.partition_point(|&index| index < i);
         if added {
             for index in &mut st.list.view[pos..] { *index += 1; }
-            let q = self.ui().global::<App>().get_list_filter().to_lowercase();
+            let q = self.ui().global::<App>().get_list_filter().trim().to_lowercase();
             if long[i].matches(&q) {
                 st.list.view.insert(pos, i);
                 drop(st);
@@ -214,7 +246,10 @@ impl Ctx {
     fn apply_filter(self: &Rc<Self>) {
         let Some(data) = self.list() else { return };
         let Data::List(l) = &*data else { return };
-        let q = self.ui().global::<App>().get_list_filter().to_lowercase();
+        let ui = self.ui();
+        let app = ui.global::<App>();
+        let classic = app.get_classic();
+        let q = app.get_list_filter().trim().to_lowercase();
         let view: Vec<usize> = l
             .tracks
             .iter()
@@ -222,13 +257,28 @@ impl Ctx {
             .filter(|(_, t)| t.matches(&q))
             .map(|(i, _)| i)
             .collect();
+        if app.get_device_mode() {
+            // Для скачанных достаточно хранить индексы. Slint запросит имена
+            // и обложки только там, где они сейчас попадают в окно.
+            let px = self.size_for(40.0);
+            let order = view.clone();
+            self.st.borrow_mut().list.view = view;
+            app.set_list_disks(ModelRc::default());
+            app.set_tracks(ModelRc::from(crate::gui::covers::CoverModel::window(&self.images, order.len(), move |i| {
+                let Data::List(list) = &*data else { unreachable!() };
+                Self::covered_track(&list.tracks[order[i]], classic, px)
+            })));
+            self.sync_list_download();
+            self.update_list_current();
+            return;
+        }
         // Строка с тем же треком на прежнем месте обложку заново не попросит (#261).
         let loaded: HashMap<SharedString, Image> = self.tracks.iter().filter(|r| r.cover.size().width > 0).map(|r| (r.id, r.cover)).collect();
         let mut items: Vec<TrackItem> = view
             .iter()
             .map(|&i| {
                 let t = &l.tracks[i];
-                let mut item = self.track_item(t);
+                let mut item = Self::make_track_item(t, classic);
                 if let Some(cover) = loaded.get(&item.id) {
                     item.cover = cover.clone();
                 }
@@ -352,7 +402,8 @@ impl Ctx {
             self.player.send(Cmd::PlayPause);
             return;
         }
-        let start = self.st.borrow().list.view.get(i).copied().unwrap_or(0);
+        let Some(start) = self.st.borrow().list.view.get(i).copied() else { return };
+        let local = self.st.borrow().list.key.as_deref() == Some("device");
         let wave = match (&l.playlist, &l.album, &l.artist) {
             (Some(p), _, _) => Source::Seed { station: p.seed(), header: "Моя волна по плейлисту".into(), title: p.title.clone() },
             (_, Some(a), _) => Source::Seed { station: target::album(&a.id), header: "Моя волна по альбому".into(), title: a.title.clone() },
@@ -361,9 +412,11 @@ impl Ctx {
         };
         self.player.send(Cmd::PlayList {
             source: Source::List { kind: l.kind, id: self.shown_list_id(l), title: l.title.clone() },
-            tracks: l.tracks.clone(),
-            start,
-            after: After::Wave(wave),
+            tracks: if local {
+                self.st.borrow().list.view.iter().map(|&j| l.tracks[j].clone()).collect()
+            } else { l.tracks.clone() },
+            start: if local { i } else { start },
+            after: if local { After::Loop } else { After::Wave(wave) },
         });
         self.start();
     }
@@ -372,6 +425,7 @@ impl Ctx {
     pub(in crate::gui) fn list_target(&self) -> Option<String> {
         let st = self.st.borrow();
         match st.list.key.as_deref()? {
+            "device" => None,
             "likes" => Some(target::playlist(&st.uid, 3)),
             k => Some(
                 k.strip_prefix("artist-tracks:")

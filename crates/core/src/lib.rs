@@ -1,4 +1,4 @@
-//! Общее ядро YandereMusic: клиент API, звук, плеер, кэш и настройки без UI.
+//! Общее ядро YandexMusicRS: клиент API, звук, плеер, кэш и настройки без UI.
 
 pub mod announcements;
 pub mod api;

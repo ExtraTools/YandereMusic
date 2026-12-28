@@ -15,7 +15,7 @@ import { SearchPage } from "search.slint";
 import { ArtistPage } from "artist.slint";
 import { MyArtistsPage } from "artists.slint";
 import { GridPage } from "grid.slint";
-import { AccountMenu, SettingsPage, LoginScreen } from "account.slint";
+import { AccountMenu, SettingsPage, OptimizationPage, LoginScreen } from "account.slint";
 import { FullscreenPlayer } from "fullscreen.slint";
 import { TrackMenu, SoundSettings } from "popups.slint";
 import { ShortcutsModal, OverviewModal, AboutModal, VibeInviteModal } from "modals.slint";
@@ -101,7 +101,7 @@ export component AppWindow inherits Window {
     // или стандартное окно Windows. В мини-плеере рамка всегда своя.
     property <bool> own-frame: !App.system-frame || App.mini;
     no-frame: own-frame;
-    always-on-top: App.mini;
+    always-on-top: App.mini && App.mini-pinned;
     preferred-width: 1280px;
     preferred-height: 800px;
     min-width: App.mini ? (App.classic ? 150px : 320px) : 960px;
@@ -137,7 +137,7 @@ export component AppWindow inherits Window {
     property <bool> classic-over: App.classic && (App.fullscreen
         || (classic-header && !Classic.page-open && !(App.page == Page.list && classic-plain)));
     // Списки без шапки: те же, что в ClassicList.
-    property <bool> classic-plain: (Classic.tracks-page && App.list-kind == "likes") || App.list-kind == "plain" || App.list-kind == "dislikes" || App.list-kind == "artist";
+    property <bool> classic-plain: App.list-kind == "likes" || App.list-kind == "plain" || App.list-kind == "dislikes" || App.list-kind == "artist";
     property <length> classic-top: classic-header ? 0px : Classic.top;
 
     // Фон «Моей волны»: 16 ступеней палитры трека справа налево, как у оригинала.
@@ -152,14 +152,14 @@ export component AppWindow inherits Window {
             App.vibe-stops[12] 54%, App.vibe-stops[13] 60%, App.vibe-stops[14] 67%, App.vibe-stops[15] 75%);
     }
 
-    if App.classic: ClassicShell {
+    if App.classic && !App.mini: ClassicShell {
         x: 0;
         y: 0;
         width: parent.width;
         height: parent.height;
     }
 
-    if !App.classic: Navbar {
+    if !App.classic && !App.mini: Navbar {
         x: pad;
         y: top - 16px;
         width: navbar-w;
@@ -167,6 +167,7 @@ export component AppWindow inherits Window {
     }
 
     content := Rectangle {
+        visible: !App.mini;
         x: App.classic ? classic-pane : pad + navbar-w + gap;
         y: App.classic ? classic-top : new-vibe ? 20px : top;
         width: parent.width - self.x - (App.classic ? 0 : pad-r);
@@ -201,8 +202,17 @@ export component AppWindow inherits Window {
         if App.page == Page.search && !App.classic: Fade { rise: 8px; SearchPage { } }
         if App.page == Page.artist && !App.classic: Fade { rise: 8px; ArtistPage { } }
         if App.page == Page.artists && !App.classic: Fade { rise: 8px; MyArtistsPage { } }
-        if App.page == Page.settings && App.classic: ClassicSettings { }
-        if App.page == Page.settings && !App.classic: Fade { rise: 8px; SettingsPage { } }
+        // При возврате не пересоздаём настройки и не теряем позицию списка.
+        if App.page == Page.settings && App.classic: ClassicSettings { visible: !App.optimization-open; }
+        if App.page == Page.settings && !App.classic: Fade {
+            visible: !App.optimization-open;
+            rise: 8px;
+            SettingsPage { }
+        }
+        if App.page == Page.settings && App.optimization-open: Fade {
+            rise: 8px;
+            OptimizationPage { }
+        }
         if App.page == Page.grid && (!App.classic || App.grid-label): Fade { rise: 8px; GridPage { } }
         property <bool> landing: App.page == Page.trends || App.page == Page.concerts || App.page == Page.nonmusic || App.page == Page.landing;
         if landing && App.classic: ClassicHome { window-width: root.width; }

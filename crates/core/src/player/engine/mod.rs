@@ -2,6 +2,7 @@
 
 mod flow;
 mod loading;
+pub(super) mod local;
 mod output;
 mod progress;
 mod reactions;
@@ -73,6 +74,7 @@ pub(super) struct Engine {
     api: Option<Api>,
     uid: String,
     q: QueueState,
+    local: local::Local,
     wave: WaveTracker,
     current_buf: Option<Arc<Buf>>,
     resume_at: Option<(String, f32)>,
@@ -111,6 +113,7 @@ impl Engine {
             })
             .expect("bg thread");
         Engine {
+            local: local::Local::default(),
             tx,
             bg,
             shared,
@@ -187,7 +190,7 @@ impl Engine {
 
     pub(super) fn error(&self, e: impl Into<String>) {
         let e = e.into();
-        log(format!("error: {e}"));
+        crate::diagnostics::error("Плеер", crate::diagnostics::reason(&e), &[]);
         self.sh().error = Some((e, Instant::now()));
         (self.notify)();
     }
@@ -269,6 +272,7 @@ impl Engine {
         s.format.clear();
         s.signal = None;
         s.resumed = false;
+        s.restore_device_page = false;
         s.source = Source::Wave;
         s.loading = !self.paused;
         if matches!(s.sleep_timer, Some(SleepTimer::AfterTrack(_))) {
@@ -308,6 +312,8 @@ impl Engine {
         s.repeat = self.q.repeat;
         s.shuffle = self.q.shuffle;
         s.upcoming = upcoming;
+        drop(s);
+        self.checkpoint(pos, false);
     }
 
     fn next_tick(&self) -> Duration {
@@ -431,10 +437,13 @@ impl Engine {
                 s.position = pos;
             }
             drop(s);
+            if self.local.due() { self.checkpoint(pos, false); }
             self.prefetch_next();
         }
         let buffering = playing && self.clock.as_ref().is_some_and(|c| c.buffering());
         if playing != self.was_playing || self.sh().buffering != buffering {
+            crate::diagnostics::event("Состояние", if buffering { "Буферизация" }
+                else if playing { "Воспроизведение" } else { "Остановлено" });
             self.was_playing = playing;
             self.sync();
             (self.notify)();
@@ -442,6 +451,7 @@ impl Engine {
     }
 
     pub(super) fn finish_track(&mut self) {
+        crate::diagnostics::event("Плеер", "Конец потока");
         if let Some(error) = self.current_buf.as_ref().and_then(|buf| buf.error()) {
             if let Some(track) = &self.q.current {
                 self.resume_at = Some((track.id.clone(), self.pos()));
@@ -570,6 +580,9 @@ impl Engine {
                 }
             },
             Msg::PlaySent => self.sh().plays_sent += 1,
+            Msg::DeviceResume(gen, data) => {
+                if gen == self.gen { self.restore_device(data); }
+            }
             Msg::Resume(gen, _) if gen != self.gen => {}
             Msg::Resume(_, res) => match res {
                 Ok(Some(r)) if self.paused && self.q.current.is_none() => self.apply_resume(r),
@@ -638,7 +651,7 @@ impl Engine {
                 }
                 self.prefetching = None;
                 let id = &key.id;
-                let waiting = !self.loaded && self.q.current.as_ref().is_some_and(|t| t.id == *id);
+                let waiting = !self.loaded && self.q.current.as_ref().is_some_and(|t| key.same_source(t));
                 if !waiting && !crate::player::PREFETCH.load(std::sync::atomic::Ordering::Acquire) {
                     return;
                 }
@@ -732,12 +745,20 @@ impl Engine {
                     s.status = Status::Connecting;
                     s.error = None;
                 }
-                let (tx, session) = (self.tx.clone(), self.session);
+                let (tx, session, generation) = (self.tx.clone(), self.session, self.gen);
+                let owner = super::DEVICE_LIBRARY.get().and_then(|_| api.download_scope());
+                self.local = local::Local::default();
+                self.local.owner.clone_from(&owner);
                 thread::spawn(move || {
+                    // Возвращаем последнее локальное прослушивание даже без интернета.
+                    if let Some(data) = owner.as_deref().and_then(local::read) {
+                        let _ = tx.send(Msg::DeviceResume(generation, data));
+                    }
                     let _ = tx.send(Msg::Account(session, api.account()));
                 });
             }
             Cmd::Logout => {
+                if self.local.owner.take().is_some() { self.clear_device(); }
                 self.account_retry = None;
                 self.reset();
                 self.api = None;
@@ -754,10 +775,16 @@ impl Engine {
                 s.uid.clear();
             }
             Cmd::SetSleepTimer(timer) => self.sh().sleep_timer = timer,
-            Cmd::Visible(visible) => self.visible = visible,
+            Cmd::Visible(visible) => {
+                self.visible = visible;
+                if !visible { self.flush_device(false); }
+            }
             Cmd::Pause if self.paused => {}
             Cmd::Resume => self.resume(),
-            Cmd::Leave(done) => self.leave(done),
+            Cmd::Leave(done) => {
+                self.flush_device(true);
+                self.leave(done);
+            }
             Cmd::TransferDevice(target, done) => self.transfer_device(target, done),
             Cmd::PlayPause if self.paused => self.resume(),
             Cmd::PlayPause | Cmd::Pause => {

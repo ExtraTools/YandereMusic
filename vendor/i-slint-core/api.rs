@@ -801,6 +801,12 @@ impl Window {
         Ok(dispatch_result)
     }
 
+    /// Limit Skia presentation for this window. Zero restores system timing.
+    #[cfg(feature = "std")]
+    pub fn set_frame_rate_limit(&self, fps: u16) {
+        self.0.set_frame_rate_limit(fps)
+    }
+
     /// Returns true if an active animation may change what this window renders.
     pub fn has_active_animations(&self) -> bool {
         self.0.has_active_animations()

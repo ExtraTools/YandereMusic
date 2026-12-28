@@ -72,7 +72,8 @@ public final class TestAndroidStorage extends Instrumentation {
             MusicStore first = MusicStore.create(ctx, folder, name);
             write(first, source);
             require(first.commit(), "Не удалось опубликовать трек");
-            require(MusicStore.existing(ctx, folder).equals(name + "\n"), "Повторная загрузка пропустила готовый файл");
+            require(MusicStore.existing(ctx, folder).equals(source.length + "\t" + name + "\n"),
+                    "Неверный размер или имя опубликованного файла");
             ArrayList<Uri> saved = rows(resolver, folder);
             require(saved.size() == 1, "Неверное количество записей");
             Uri uri = saved.get(0);

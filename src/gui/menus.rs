@@ -96,9 +96,14 @@ impl Ctx {
             let place = if below { classic::Place::Row } else { classic::Place::Player };
             classic::track_menu(&mut items, &t, place, liked, removable);
         }
+        let device = t.from_device();
+        if device {
+            items.retain(|entry| matches!(entry.id.as_str(), "queue" | "next" | "last")
+                || (!t.file_only() && matches!(entry.id.as_str(), "like" | "unlike" | "dislike")));
+        }
         self.st.borrow_mut().menu.track = Some(t);
         self.show_menu(items, x, y, below);
-        self.load_menu_playlists();
+        if !device { self.load_menu_playlists(); }
     }
 
     /// Меню «…» под волной (`VibeContextMenu` оригинала): закреп, повтор, звук и переходы.
@@ -139,9 +144,14 @@ impl Ctx {
         } else if !artists.is_empty() {
             items.push(self.menu_entry("artist", "Перейти к исполнителю", icons.get_m_artist(), false));
         }
+        let device = t.from_device();
+        if device {
+            items.retain(|entry| matches!(entry.id.as_str(), "wave-repeat" | "queue" | "wave-sound"));
+            if let Some(first) = items.first_mut() { first.divider = false; }
+        }
         self.st.borrow_mut().menu.track = Some(t);
         self.show_menu(items, x, y, false);
-        self.load_menu_playlists();
+        if !device { self.load_menu_playlists(); }
     }
 
     /// Подменю «Перейти к исполнителям»: имена и круглые аватарки 24 px (ArtistItem оригинала).

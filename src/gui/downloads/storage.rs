@@ -11,7 +11,7 @@ use yamusic_core::config;
 
 pub const ROOT: &str = "";
 pub const ROOTS: &[&str] = &[ROOT];
-pub const VENDOR: &str = concat!("YandereMusic ", env!("CARGO_PKG_VERSION"));
+pub const VENDOR: &str = concat!("YandexMusicRS ", env!("CARGO_PKG_VERSION"));
 static DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 // Перед каждой партией очередь удаляет staging целиком. Внутри него нельзя

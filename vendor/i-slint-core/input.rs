@@ -1833,7 +1833,10 @@ pub fn process_mouse_input(
     let accepted_by_other_item = Option::zip(result.item_stack.last(), delaying_item)
         .is_none_or(|((accepting_item, _), delaying_item)| accepting_item != delaying_item);
     let delaying_item_still_undecided = is_move && !result.grabbed;
+    // Finger cancellation (including before Flickable's press timeout) is
+    // terminal. Drop the pending press instead of replaying it on the next tap.
     if mouse_input_state.delayed.is_some()
+        && !matches!(mouse_event, MouseEvent::Exit)
         && !moved_outside_delaying_item
         && (!accepted || accepted_by_other_item || delaying_item_still_undecided)
     {
@@ -2380,6 +2383,8 @@ enum GestureRecognitionState {
 /// that platform gesture recognition (e.g. macOS trackpad) produces.
 pub(crate) struct TouchState {
     active_touches: TouchMap,
+    /// Maximum excursion matters even when a delayed press is replayed at UP.
+    tap_origin: Option<LogicalPoint>,
     /// The finger forwarded as mouse events during single-touch.
     primary_touch_id: Option<i32>,
     gesture_state: GestureRecognitionState,
@@ -2389,6 +2394,7 @@ impl Default for TouchState {
     fn default() -> Self {
         Self {
             active_touches: TouchMap::default(),
+            tap_origin: None,
             primary_touch_id: None,
             gesture_state: GestureRecognitionState::Idle,
         }
@@ -2396,6 +2402,10 @@ impl Default for TouchState {
 }
 
 impl TouchState {
+    pub(crate) fn is_tap(&self) -> bool {
+        self.tap_origin.is_some()
+    }
+
     /// Minimum movement (in logical pixels) before two fingers are recognized as a pinch.
     const PINCH_THRESHOLD: f32 = 8.0;
 
@@ -2460,6 +2470,20 @@ impl TouchState {
         event_time: Option<crate::animations::Instant>,
         history: TouchHistory,
     ) -> TouchEventBuffer {
+        // Observe the raw path before Flickable or a gesture handler delays the
+        // down event. Dropping click eligibility must not drop the drag's UP.
+        if phase == TouchPhase::Started {
+            self.tap_origin = (self.active_touches.len() == 0).then_some(position);
+        } else if let Some(start) = self.tap_origin {
+            let exceeds_slop = |p: LogicalPoint| {
+                (p.x - start.x).abs() > 8 as Coord || (p.y - start.y).abs() > 8 as Coord
+            };
+            if phase == TouchPhase::Cancelled || exceeds_slop(position)
+                || history.history.iter().any(|(p, _)| exceeds_slop(*p))
+            {
+                self.tap_origin = None;
+            }
+        }
         let mut events = TouchEventBuffer::new();
         match phase {
             TouchPhase::Started => self.process_started(id, position, &mut events),
@@ -2643,13 +2667,18 @@ impl TouchState {
             GestureRecognitionState::Idle => {
                 if self.primary_touch_id == Some(id) {
                     self.primary_touch_id = None;
-                    events.push(MouseEvent::Released {
-                        position,
-                        button: PointerEventButton::Left,
-                        click_count: 0,
-                        touch_finger_id: id + 1,
-                        event_time: None,
-                    });
+                    // Android may take ownership of a bottom or back gesture
+                    // without delivering a single move. Released would click
+                    // the target. Exit alone cancels the grab and the press.
+                    if !is_cancelled {
+                        events.push(MouseEvent::Released {
+                            position,
+                            button: PointerEventButton::Left,
+                            click_count: 0,
+                            touch_finger_id: id + 1,
+                            event_time: None,
+                        });
+                    }
                     events.push(MouseEvent::Exit);
                 }
             }
@@ -2926,7 +2955,11 @@ mod touch_tests {
 
         let evs =
             state.process(1, pt(100.0, 200.0), TouchPhase::Cancelled, None, Default::default());
-        assert_eq!(classify(&evs), vec![Ev::Released(100.0, 200.0), Ev::Exit]);
+        assert_eq!(classify(&evs), vec![Ev::Exit]);
+        let evs = state.process(1, pt(100., 200.), TouchPhase::Started, None, Default::default());
+        assert_eq!(classify(&evs), vec![Ev::Pressed(100., 200.)]);
+        let evs = state.process(1, pt(100., 200.), TouchPhase::Ended, None, Default::default());
+        assert_eq!(classify(&evs), vec![Ev::Released(100., 200.), Ev::Exit]);
     }
 
     #[test]

@@ -18,7 +18,7 @@ use super::Res;
 mod session;
 pub(crate) use session::{Change, Event, Session, Update};
 
-const APP: &str = "YandereMusic";
+const APP: &str = "YandexMusicRS";
 const TITLE: &str = "Музыка";
 const DEVICE: (&str, u8) = if cfg!(target_os = "android") { ("ANDROID", 2) } else { ("WEB_DESKTOP", 9) };
 

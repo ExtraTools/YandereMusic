@@ -1,8 +1,8 @@
 // Каталог и коллекция: каждая — список блоков, вид блока задаёт kind.
 
 import { ListView } from "std-widgets.slint";
-import { Icons, Now, Cover, T, WaveGlow, WaveAction } from "common.slint";
-import { Prof } from "profile.slint";
+import { Icons, IconButton, Now, Cover, T, WaveGlow, WaveAction } from "common.slint";
+import { Prof, BackArrow } from "profile.slint";
 
 export struct PCard {
     title: string,
@@ -20,6 +20,7 @@ export struct PCard {
 }
 
 export struct PRow {
+    sleeve: int,
     local-key: string,
     id: string,
     title: string,
@@ -66,6 +67,12 @@ export struct PPage {
 export struct ScrollPosition { block: int, offset: length }
 
 export global Pages {
+    in property <bool> device-mode;
+    in property <bool> device-scanning;
+    in-out property <string> device-query;
+    callback select-device(bool);
+    callback scan-device();
+    callback find-device();
     in property <bool> saving-likes;
     in property <bool> download-paused;
     in property <string> likes-status;
@@ -84,7 +91,7 @@ export global Pages {
     out property <bool> fixed-likes: self.page.blocks.length >= 2 && self.page.blocks[0].kind == K.play
         && self.page.blocks[0].text.starts-with("likes") && self.page.blocks[1].kind == K.tracks;
     out property <length> like-row: 76px;
-    out property <length> like-header: !Pages.saving-likes && Prof.queue-likes != "" ? 152px : 100px;
+    out property <length> like-header: self.device-mode ? 0px : !Pages.saving-likes && Prof.queue-likes != "" ? 152px : 100px;
     out property <int> like-size: self.fixed-likes ? max(1, self.page.blocks[1].rows.length) : 1;
     out property <int> like-count: self.fixed-likes
         ? (self.page.blocks.length - 2) * self.like-size + self.page.blocks[self.page.blocks.length - 1].rows.length : 0;
@@ -304,7 +311,8 @@ component TrackLine inherits Rectangle {
     height: Pages.like-row;
     property <bool> current: root.item.id != "" && root.item.id == Now.track-id;
     accessible-role: button;
-    accessible-label: root.item.title + ", " + root.item.subtitle + (root.saved ? ", скачан" : "");
+    accessible-label: (root.current && Now.playing ? "Приостановить. " : root.current ? "Продолжить. " : "Воспроизвести. ")
+        + root.item.title + ", " + root.item.subtitle + (root.saved ? ", скачан" : "");
     accessible-action-default => { root.clicked(); }
     property <bool> saved: Now.saved(root.item.local-key, Now.catalog-revision);
     if root.current || tap.pressed: Rectangle {
@@ -341,6 +349,7 @@ component TrackLine inherits Rectangle {
         width: 52px;
         height: 52px;
         source: root.item.cover;
+        sleeve: root.item.sleeve;
     }
     if root.current: Rectangle {
         property <bool> overlay: !root.plain && Now.artwork;
@@ -348,11 +357,11 @@ component TrackLine inherits Rectangle {
         width: self.overlay ? 52px : root.plain ? 32px : 20px;
         height: 52px;
         border-radius: 10px;
-        background: self.overlay ? (root.item.cover.width == 0 ? #333336 : #0009) : transparent;
+        background: self.overlay ? (root.item.cover.width == 0 && root.item.sleeve <= 0 ? #333336 : #0008) : transparent;
         Image {
             width: parent.overlay ? 24px : 16px;
             height: self.width;
-            source: Now.playing ? root.icons.tab-wave : root.icons.pause;
+            source: Now.playing ? root.icons.tab-wave : root.icons.play;
             colorize: parent.overlay ? T.accent : T.mark;
         }
     }
@@ -366,12 +375,13 @@ component TrackLine inherits Rectangle {
     }
     title := Text {
         x: root.text-left + (root.saved ? 22px : 0px);
-        y: root.title-y;
+        y: root.title-y - 2px;
         width: max(0px, root.width - self.x - (root.item.explicit ? 72px : 52px));
-        height: 22px;
+        height: 26px;
+        vertical-alignment: center;
         text: root.item.title;
         color: T.fg;
-        font-size: 17px;
+        font-size: 17px * min(T.text-scale, 1.18);
         font-weight: root.current ? 700 : 500;
         overflow: elide;
     }
@@ -384,11 +394,12 @@ component TrackLine inherits Rectangle {
     }
     Text {
         x: root.text-left;
-        y: 40px;
+        y: 39px; height: 23px;
+        vertical-alignment: center;
         width: root.width - self.x - 52px;
         text: root.item.subtitle;
         color: T.secondary;
-        font-size: 14px;
+        font-size: T.caption;
         overflow: elide;
     }
     tap := TouchArea {
@@ -400,13 +411,18 @@ component TrackLine inherits Rectangle {
         accessible-action-default => { root.menu(); }
         x: root.width - 52px;
         width: 48px;
+        Rectangle {
+            width: 40px; height: 40px; border-radius: 20px;
+            background: more-tap.pressed ? T.pressed : transparent;
+            animate background { duration: T.quick; }
+        }
         Image {
             width: 24px;
             height: 24px;
             source: root.icons.more;
             colorize: T.secondary;
         }
-        TouchArea {
+        more-tap := TouchArea {
             clicked => { root.menu(); }
         }
     }
@@ -1556,7 +1572,7 @@ component BlockView inherits Rectangle {
         icons: root.icons;
         action(n) => { Pages.action(root.index, n); }
     }
-    if root.favorites: Rectangle {
+    if root.favorites && !Pages.device-mode: Rectangle {
         y: root.top;
         height: Pages.like-header;
         if root.saved-queue: Rectangle {
@@ -1824,16 +1840,203 @@ component BlockView inherits Rectangle {
     }
 }
 
+// Список на диске доступен даже во время входа в аккаунт и при ошибке сети.
+component LibraryTabs inherits Rectangle {
+    in property <Icons> icons;
+    in property <bool> shortcut;
+    height: 48px;
+    background: T.card;
+    border-radius: 24px;
+    if !root.shortcut: Rectangle {
+        width: (parent.width - 8px) / 2;
+        height: 40px;
+        x: 4px + (Pages.device-mode ? self.width : 0px);
+        border-radius: 20px;
+        background: T.fg.with-alpha(0.11);
+        animate x { duration: T.quick; easing: ease-out; }
+    }
+    for i in (root.shortcut ? 1 : 2): Rectangle {
+        private property <bool> local: i == 1 || root.shortcut;
+        private property <bool> picked: root.shortcut || Pages.device-mode == self.local;
+        x: 4px + self.width * i;
+        width: (root.width - 8px) / (root.shortcut ? 1 : 2);
+        border-radius: 24px;
+        background: tab.pressed ? T.pressed : transparent;
+        accessible-role: button;
+        accessible-label: caption.text;
+        accessible-action-default => { Pages.select-device(self.local); }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 7px;
+            Image {
+                y: (parent.height - self.height) / 2;
+                width: 18px; height: 18px;
+                source: local ? root.icons.download : root.icons.liked;
+                colorize: picked ? T.mark : T.secondary;
+            }
+            caption := Text {
+                text: root.shortcut ? "Слушать скачанные" : local ? "Скачанные" : "Все лайки";
+                font-size: root.width < 330px ? 14px : 15px;
+                font-weight: 700;
+                color: picked ? T.fg : T.secondary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        tab := TouchArea { clicked => { Pages.select-device(parent.local); } }
+    }
+}
+
+component DeviceTools inherits Rectangle {
+    callback dismiss-input();
+    in property <bool> compact;
+    in property <bool> wide;
+    private property <length> summary-width: root.wide ? min(296px, self.width * 0.39) : 0px;
+    in property <Icons> icons;
+    height: 88px;
+    private property <bool> can-play: Pages.fixed-likes && Pages.like-count > 0;
+    Rectangle {
+        x: 0; y: 7px;
+        width: 48px; height: 48px;
+        border-radius: 24px;
+        background: !root.can-play ? T.card : listen.pressed ? T.accent-down : T.accent;
+        accessible-role: button;
+        accessible-label: Pages.here && Now.playing ? "Пауза" : "Слушать скачанные";
+        accessible-enabled: root.can-play;
+        accessible-action-default => { if root.can-play { root.dismiss-input(); Pages.action(0, 2); } }
+        Image {
+            width: 24px; height: 24px;
+            source: Pages.here && Now.playing ? root.icons.pause : root.icons.play;
+            colorize: root.can-play ? #121212 : T.secondary;
+        }
+        listen := TouchArea { enabled: root.can-play; clicked => { root.dismiss-input(); Pages.action(0, 2); } }
+    }
+    Rectangle {
+        x: 56px; y: 7px; height: 48px;
+        width: parent.width - 112px - root.summary-width;
+        background: T.card;
+        border-radius: 24px;
+        border-width: input.has-focus ? 1.5px : 0;
+        border-color: T.mark;
+        TouchArea { clicked => { input.focus(); } }
+        Image {
+            x: 14px;
+            width: 19px; height: 19px;
+            source: root.icons.search;
+            colorize: T.secondary;
+        }
+        if Pages.device-query == "" && input.preedit-text == "": Text {
+            x: 41px;
+            width: parent.width - 50px;
+            text: parent.width < 222px ? "Поиск" : "Поиск по скачанным";
+            font-size: 15px;
+            color: T.secondary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        FocusScope {
+            x: 41px;
+            width: max(1px, parent.width - (Pages.device-query == "" ? 54px : 89px));
+            height: parent.height;
+            capture-key-pressed(e) => {
+                if e.text == Key.Back || e.text == Key.Escape {
+                    root.dismiss-input();
+                    return accept;
+                }
+                reject
+            }
+            input := TextInput {
+                accessible-label: "Поиск по скачанным";
+                width: parent.width;
+                height: parent.height;
+                single-line: true;
+                color: T.fg;
+                font-size: 15px;
+                vertical-alignment: center;
+                text <=> Pages.device-query;
+                edited => { Pages.find-device(); }
+                accepted => { root.dismiss-input(); }
+            }
+        }
+        if Pages.device-query != "": Rectangle {
+            x: parent.width - self.width;
+            width: 48px;
+            accessible-role: button;
+            accessible-label: "Очистить поиск";
+            accessible-action-default => { Pages.device-query = ""; Pages.find-device(); }
+            Text {
+                text: "×"; color: T.secondary; font-size: 24px;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            TouchArea { clicked => { Pages.device-query = ""; Pages.find-device(); input.focus(); } }
+        }
+    }
+    Rectangle {
+        x: parent.width - self.width; y: 7px;
+        width: 48px; height: 48px;
+        border-radius: 24px;
+        accessible-role: button;
+        accessible-label: "Обновить список скачанных";
+        accessible-enabled: !Pages.device-scanning;
+        accessible-action-default => { if !Pages.device-scanning { root.dismiss-input(); Pages.scan-device(); } }
+        background: refresh.pressed ? T.pressed : T.card;
+        Path {
+            width: 24px; height: 24px;
+            viewbox-width: 24; viewbox-height: 24;
+            stroke: Pages.device-scanning ? T.mark : T.fg;
+            stroke-width: 2px; stroke-line-cap: round;
+            commands: "M20 5V10H15 M4 19V14H9 M20 10A8.3 8.3 0 0 0 5.2 7.5 M4 14A8.3 8.3 0 0 0 18.8 16.5";
+        }
+        refresh := TouchArea { enabled: !Pages.device-scanning; clicked => { root.dismiss-input(); Pages.scan-device(); } }
+    }
+    if !root.compact || root.wide: Text {
+        width: root.wide ? root.summary-width - 12px : root.width;
+        x: root.wide ? root.width - root.summary-width - 50px : 0px;
+        y: root.wide ? 7px : 60px;
+        height: root.wide ? 48px : 24px;
+        text: Pages.device-scanning ? "Проверяем файлы…" : Pages.page.blocks.length > 0 ? Pages.page.blocks[0].subtitle : "";
+        color: T.secondary;
+        font-size: T.caption;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
 export component PageView inherits Rectangle {
+    callback dismiss-input();
     in property <Icons> icons;
     in property <length> bottom: 160px;
+    in property <bool> typing;
+    private property <bool> short-input: root.typing && Pages.device-mode && root.height - root.bottom - T.top < 252px;
     background: T.bg;
     property <PPage> page: Pages.page;
     property <length> bar-y: T.top;
-    property <length> bar-h: 56px;
+    property <length> bar-h: root.short-input ? 0px : 56px;
     TouchArea { }
 
-    property <length> list-y: root.page.overlay ? 0px : root.bar-y + root.bar-h;
+    private property <bool> collection-shortcut: root.page.title == "Коллекция" && (root.page.loading || root.page.error != "");
+    private property <bool> filters: root.page.title == "Мне нравится" || root.collection-shortcut;
+    private property <length> tools-y: root.bar-y + root.bar-h;
+    // На магнитоле и планшете переключатель помещается справа от заголовка.
+    // Высота кнопок остаётся 48 dp, список получает ещё одну строку.
+    private property <bool> inline-tabs: root.width >= (root.page.root ? 512px : 552px) && root.filters && !root.collection-shortcut
+        && !root.page.has-search && !root.page.has-sort && !root.page.search;
+    private property <length> tabs-width: root.inline-tabs ? min(root.width * 0.53, 360px) : min(root.width - 32px, 640px);
+    private property <length> library-inset: max(16px, (root.width - 1088px) / 2);
+    private property <length> filter-bottom: root.tools-y + (root.filters && !root.inline-tabs && !root.short-input ? 56px : 0px);
+    private property <bool> compact-tools: root.height - root.bottom - root.tools-y < 220px;
+    private property <length> tools-h: root.inline-tabs ? 64px : root.compact-tools ? 60px : 88px;
+    property <length> list-y: root.page.overlay ? 0px : root.filter-bottom + (Pages.device-mode ? root.tools-h : 0px);
+    if Pages.device-mode: DeviceTools {
+        dismiss-input => { root.dismiss-input(); }
+        compact: root.compact-tools;
+        wide: root.inline-tabs;
+        height: root.tools-h;
+        y: root.filter-bottom;
+        width: min(parent.width - 32px, root.inline-tabs ? 1088px : 640px);
+        icons: root.icons;
+    }
     property <length> list-height: max(0px, root.height - root.list-y - root.bottom);
     if Pages.collection: Flickable {
         y: root.list-y;
@@ -1883,7 +2086,7 @@ export component PageView inherits Rectangle {
             self.previous-header = self.header;
         }
         changed limit => { if self.content-y < self.limit { self.content-y = self.limit; } }
-        BlockView {
+        if !Pages.device-mode: BlockView {
             x: (parent.width - self.width) / 2;
             y: 0px;
             width: min(parent.width, 1120px);
@@ -2093,42 +2296,55 @@ export component PageView inherits Rectangle {
             background: T.line;
         }
     }
-    if !root.page.search: Text {
-        x: root.page.root ? 16px : 64px;
+    if root.filters && !root.short-input: LibraryTabs {
+        x: root.inline-tabs ? root.width - self.width - root.library-inset : (root.width - self.width) / 2;
+        y: (root.inline-tabs ? root.bar-y : root.tools-y) + 4px;
+        width: root.tabs-width;
+        icons: root.icons;
+        shortcut: root.collection-shortcut;
+    }
+    // Вложенные альбомы и плейлисты иногда оставляют заголовку меньше
+    // половины экрана. На вторую строку отводим место внутри той же панели.
+    measure-title := Text {
+        visible: false;
+        text: root.page.title;
+        font-family: T.display-font;
+        font-weight: 800;
+        font-size: T.heading;
+    }
+    if !root.page.search && !root.short-input: Text {
+        property <bool> multiline: !root.page.root && !root.inline-tabs && measure-title.preferred-width > self.width;
+        x: root.page.root ? (root.inline-tabs ? root.library-inset : 16px) : 56px;
         y: root.bar-y;
-        width: max(0px, root.width - self.x - ((root.page.root && root.page.title == "Коллекция") ||
-            (root.page.has-sort && root.page.has-search) ? 108px : 56px));
+        width: max(0px, root.width - self.x - (root.inline-tabs ? root.tabs-width + root.library-inset + 8px :
+            (root.page.root && root.page.title == "Коллекция") || (root.page.has-sort && root.page.has-search) ? 108px : 56px));
         height: root.bar-h;
         text: root.page.title;
         visible: root.solid;
         color: T.fg;
         font-family: T.display-font;
         font-weight: 800;
-        font-size: root.page.root ? clamp(root.width / 12, 23px, T.title) : T.heading;
-        horizontal-alignment: root.page.root ? left : center;
+        font-size: root.inline-tabs ? min(root.page.root ? T.title : T.heading, self.width / 7.7)
+            : root.page.root ? clamp(root.width / 12, 23px, T.title)
+            : self.multiline ? clamp(T.body, 16px, 18px) : T.heading;
+        wrap: self.multiline ? word-wrap : no-wrap;
+        max-lines: self.multiline ? 2 : 1;
+        horizontal-alignment: root.page.root || root.inline-tabs ? left : center;
         vertical-alignment: center;
         overflow: elide;
     }
-    if !root.page.root && !root.page.search: Rectangle {
-        x: 4px;
-        y: root.bar-y + 4px;
-        width: 48px;
-        height: 48px;
-        Path {
-            width: 24px;
-            height: 24px;
-            viewbox-width: 24;
-            viewbox-height: 24;
-            stroke: root.solid ? T.fg : #fff;
-            stroke-width: 2px;
-            commands: "M20 12H4 M10 5l-7 7 7 7";
-        }
-        TouchArea {
-            clicked => { Pages.back(); }
-        }
+    if !root.page.root && !root.page.search && !root.short-input: BackArrow {
+        x: 4px; y: root.bar-y + 4px;
+        ink: root.solid ? T.fg : #fff;
+        clicked => { Pages.back(); }
     }
     if root.page.root && root.page.title == "Коллекция": Rectangle {
-        x: root.width - 100px;
+        accessible-role: button;
+        accessible-label: "Профиль" + (Prof.apk-size != "" || Prof.update-ready ? ". Доступно обновление" : "");
+        accessible-action-default => { Prof.screen = 1; }
+        border-radius: 24px;
+        background: profile-tap.pressed ? T.pressed : transparent;
+        x: root.width - 104px;
         y: root.bar-y + 4px;
         width: 48px;
         height: 48px;
@@ -2146,39 +2362,22 @@ export component PageView inherits Rectangle {
             border-color: T.bg;
             background: T.accent;
         }
-        TouchArea {
-            clicked => { Prof.screen = 1; }
-        }
+        profile-tap := TouchArea { clicked => { Prof.screen = 1; } }
     }
-    if root.page.has-sort && !root.page.search: Rectangle {
+    if root.page.has-sort && !root.page.search && !root.short-input: IconButton {
         x: root.width - (root.page.has-search ? 104px : 56px);
         y: root.bar-y + 4px;
-        width: 48px;
-        height: 48px;
-        Image {
-            width: 24px;
-            height: 24px;
-            source: root.icons.sort;
-            colorize: root.solid ? T.fg : #fff;
-        }
-        TouchArea {
-            clicked => { Pages.sort-open = true; }
-        }
+        icon: root.icons.sort;
+        label: "Сортировка треков";
+        tint: root.solid ? T.fg : #fff;
+        clicked => { Pages.sort-open = true; }
     }
-    if root.page.has-search && !root.page.search: Rectangle {
-        x: root.width - 56px;
-        y: root.bar-y + 4px;
-        width: 48px;
-        height: 48px;
-        Image {
-            width: 24px;
-            height: 24px;
-            source: root.icons.search;
-            colorize: root.solid ? T.fg : #fff;
-        }
-        TouchArea {
-            clicked => { Pages.open-search(); }
-        }
+    if root.page.has-search && !root.page.search && !root.short-input: IconButton {
+        x: root.width - 56px; y: root.bar-y + 4px;
+        icon: root.icons.search;
+        label: "Поиск";
+        tint: root.solid ? T.fg : #fff;
+        clicked => { Pages.open-search(); }
     }
     if root.page.search: Rectangle {
         x: 12px;
@@ -2215,6 +2414,9 @@ export component PageView inherits Rectangle {
                 stroke-width: 2px;
                 commands: "M15 4l-8 8 8 8";
             }
+            accessible-role: button;
+            accessible-label: "Назад";
+            accessible-action-default => { query-input.clear-focus(); Pages.back(); }
             TouchArea {
                 clicked => { query-input.clear-focus(); Pages.back(); }
             }
@@ -2246,6 +2448,7 @@ export component PageView inherits Rectangle {
                 reject
             }
             query-input := TextInput {
+                accessible-label: "Трек, артист или альбом";
                 x: 0;
                 y: 0;
                 width: parent.width;

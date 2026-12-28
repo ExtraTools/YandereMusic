@@ -43,6 +43,7 @@ impl Ynison {
 impl Engine {
     pub(super) fn playback(&self) -> Option<Playback> {
         let current = self.q.current.as_ref()?;
+        if current.from_device() { return None; }
         let pos = if self.loaded {
             self.pos()
         } else {
@@ -60,6 +61,7 @@ impl Engine {
     }
 
     pub(super) fn publish_start(&mut self) {
+        if self.q.current.as_ref().is_some_and(|t| t.from_device()) { return; }
         if self.ynison.session.is_none() {
             if self.paused || !self.loaded {
                 return;
@@ -147,6 +149,10 @@ impl Engine {
             done(Err("нет входа".into()));
             return;
         };
+        if target.is_some() && self.q.current.as_ref().is_some_and(|t| t.from_device()) {
+            done(Err("Скачанный файл доступен только на этом устройстве".into()));
+            return;
+        }
         let session = self.session;
         let request = self.ynison.remote_request;
         if let Some(target_id) = target {

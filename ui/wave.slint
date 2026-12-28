@@ -1,5 +1,6 @@
 // «Моя волна»: колесо вайбов, кнопка запуска и фоновое пятно в цветах трека.
 
+import { TitleShade } from "../shared/ui/title_shade.slint";
 import { Theme } from "theme.slint";
 import { Icons, Icon, HoverIcon, BarButton, Cover, ScrollBar, FadeOnKey, LikePop, Label } from "widgets.slint";
 import { T, App } from "state.slint";
@@ -201,6 +202,10 @@ component FitTitle inherits Rectangle {
         : fits(w32.preferred-width, p32.preferred-height, 32px) ? 32px
         : bottom;
 
+    if !root.hit-only: TitleShade {
+        width: min(root.w, max(132px, line.preferred-width)) * 1.68;
+        height: min(root.h, max(root.size, shown.preferred-height)) * 2.64;
+    }
     // Кликабельна только сама надпись, а не пустое место вокруг.
     if root.link: TouchArea {
         width: min(w, line.preferred-width);
@@ -663,6 +668,10 @@ export component WavePage inherits Rectangle {
             font-size: 103px / App.ui-scale;
             font-weight: 700;
         }
+        TitleShade {
+            width: min(parent.width, title-metrics.preferred-width) * 1.7;
+            height: title.preferred-height * 2.9;
+        }
         title := Label {
             width: parent.width;
             text: title-metrics.text;
@@ -1118,6 +1127,11 @@ export component RadioHome inherits Rectangle {
         height: root.height;
         background: @linear-gradient(180deg, #000 0%, #0002 15%, #0003 29%, #0000 46%, #0006 63%, #000 78%);
     }
+    if !context && !active: TitleShade {
+        width: min(root.width * 1.64, root.unit * 11.6);
+        height: root.unit * 4.2;
+        y: root.center-y - root.unit * 1.21 - self.height / 2;
+    }
     if !context && active: Text {
         y: 20px;
         text: "Моя волна";
@@ -1142,7 +1156,11 @@ export component RadioHome inherits Rectangle {
         y: root.center-y - root.unit * 2.38;
         height: root.unit * 1.26;
         width: root.width * 0.89;
-        Text {
+        TitleShade {
+            width: min(parent.width, max(168px, artist.preferred-width)) * 1.66;
+            height: parent.height * 2.86;
+        }
+        artist := Text {
             text: App.artists;
             overflow: elide;
             font-size: clamp(root.unit * 1.05, 34px, parent.width / max(10, App.artists.character-count * 0.55));

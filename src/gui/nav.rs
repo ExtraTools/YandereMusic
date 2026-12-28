@@ -24,6 +24,7 @@ impl Ctx {
         let ui = self.ui();
         let app = ui.global::<App>();
         self.check_pins();
+        app.set_optimization_open(false);
         // Поле ввода старой страницы исчезает вместе с ней и о потере фокуса не сообщает.
         app.set_text_focused(false);
         let from = app.get_page();
@@ -40,6 +41,27 @@ impl Ctx {
             st.nav.forward.clear();
         }
         if moved {
+            let name = match page {
+                Page::Wave => "Моя волна",
+                Page::Search => "Поиск",
+                Page::Collection => "Коллекция",
+                Page::Settings => "Настройки",
+                Page::Artist => "Исполнитель",
+                Page::Artists => "Исполнители",
+                Page::Trends => "Тренды",
+                Page::Concerts => "Концерты",
+                Page::Nonmusic => "Книги и подкасты",
+                Page::Grid => "Подборка",
+                Page::Chart => "Чарт",
+                Page::History => "История",
+                Page::Landing => "Рекомендации",
+                Page::List => match key.as_deref() {
+                    Some("likes") => "Мне нравится",
+                    Some("device") => "Скачанные",
+                    _ => "Список треков",
+                },
+            };
+            yamusic_core::diagnostics::detail("Экран", name, &[("Из истории", back.is_some() as u64)]);
             app.set_track_card_open(false);
             app.set_track_about_open(false);
             app.set_eq_open(false);
@@ -56,6 +78,9 @@ impl Ctx {
         let size = ui.window().size();
         self.images.set_screen(size.width, size.height);
         app.set_menu_open(false);
+        yamusic_core::player::DEVICE_PAGE.store(
+            page == Page::List && key.as_deref() == Some("device"), std::sync::atomic::Ordering::Relaxed,
+        );
         app.set_page(page);
         app.set_hint_open(false);
         app.set_cover_open(false);
@@ -74,15 +99,21 @@ impl Ctx {
                     if !same {
                         self.images.cancel_pending();
                         let mut st = self.st.borrow_mut();
+                        st.list.device_request = st.list.device_request.wrapping_add(1);
+                        st.list.device_pending = false;
                         st.list.key = Some(k);
                         st.list.shown = None;
                         st.list.view.clear();
                         drop(st);
                         self.tracks.set_vec(Vec::new());
+                        if app.get_device_mode() { app.set_tracks(ModelRc::from(self.tracks.clone())); }
                         app.set_list_disks(ModelRc::default());
                         app.set_list_filter(SharedString::new());
                         app.set_list_edit(0);
                         app.set_list_desc_raw(SharedString::new());
+                        app.set_list_kind(SharedString::new());
+                        app.set_list_kind_label(SharedString::new());
+                        app.set_list_tint(slint::Color::default());
                         app.set_list_title(SharedString::new());
                         app.set_list_desc(SharedString::new());
                         app.set_list_meta(SharedString::new());
@@ -261,6 +292,10 @@ impl Ctx {
             classic.invoke_close_pages();
             return;
         }
+        if ui.global::<App>().get_optimization_open() {
+            ui.global::<App>().set_optimization_open(false);
+            return;
+        }
         let Some((prev, spot)) = self.st.borrow_mut().nav.history.pop() else { return };
         let cur = (self.here(), scroll_memory::take(&ui.global::<App>()));
         self.st.borrow_mut().nav.forward.push(cur);
@@ -290,6 +325,10 @@ impl Ctx {
                 st.list.view.clear();
                 drop(st);
                 self.tracks.set_vec(Vec::new());
+                if app.get_device_mode() {
+                    app.set_tracks(ModelRc::from(self.tracks.clone()));
+                    app.set_device_mode(false);
+                }
                 app.set_list_disks(ModelRc::default());
                 app.set_list_cover(Image::default());
                 app.set_list_artist_cover(Image::default());

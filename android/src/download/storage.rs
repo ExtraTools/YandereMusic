@@ -6,7 +6,7 @@ use yamusic_core::api::STOPPED;
 
 pub const ROOT: &str = "YandexMusic";
 pub const ROOTS: &[&str] = &[ROOT, "Яндекс Музыка"];
-pub const VENDOR: &str = concat!("YandereMusic ", env!("ANDROID_VERSION_NAME"));
+pub const VENDOR: &str = concat!("YandexMusicRS ", env!("ANDROID_VERSION_NAME"));
 
 pub fn notice(job: u64, revision: u64, progress: &Progress, finished: bool) {
     sys::download_notice(job, revision, progress);

@@ -34,6 +34,7 @@ component QueueRow inherits Rectangle {
         height: 40px;
         radius: Theme.radius-size-s;
         source: item.cover;
+        sleeve: item.sleeve;
         if current || ta.has-hover: Rectangle {
             Rectangle {
                 width: 24px;
@@ -83,7 +84,7 @@ component QueueRow inherits Rectangle {
         color: #ffffffaa;
         clicked => { root.clicked(); }
     }
-    if current: Icon {
+    if current && !App.file-only: Icon {
         x: parent.width - 92px;
         y: 18px;
         source: App.liked ? Icons.liked-small : Icons.like-small;
@@ -115,6 +116,7 @@ component Poster inherits Rectangle {
         radius: 24px;
         background: #ffffff10;
         source: App.cover-big.width > 0 ? App.cover-big : App.cover;
+        sleeve: App.sleeve;
         Rectangle { border-radius: 24px; border-width: 1px; border-color: #ffffff16; }
     }
 
@@ -161,6 +163,7 @@ component Poster inherits Rectangle {
     }
     PlayerAction {
         x: parent.width - 84px; y: root.width + 18px;
+        visible: !App.file-only;
         icon: App.liked ? Icons.liked-m : Icons.like-m;
         tip: T.t("Нравится"); active: App.liked; animate-like: true;
         clicked => { App.like(); }
@@ -235,6 +238,7 @@ component Poster inherits Rectangle {
             active: App.shuffle; clicked => { App.toggle-shuffle(); }
         }
         if !App.nonmusic && App.is-wave: PlayerAction {
+            visible: !App.file-only;
             x: 0; icon: App.disliked ? Icons.disliked : Icons.dislike; tip: T.t("Не нравится");
             active: App.disliked; ink-active: #ff8782; clicked => { App.dislike(); }
         }

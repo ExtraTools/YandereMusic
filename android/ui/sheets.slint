@@ -75,7 +75,9 @@ component RoundItem inherits Rectangle {
 /// Меню «⋮» трека из списка.
 export component TrackSheet inherits Sheet {
     open <=> Pages.menu-open;
-    panel-height: 728px;
+    private property <bool> local: Pages.device-mode;
+    private property <bool> anonymous: Pages.menu-track.id.starts-with("rs-file:");
+    panel-height: root.local ? 274px : 728px;
     Cover {
         x: 16px;
         y: 38.4px;
@@ -104,23 +106,23 @@ export component TrackSheet inherits Sheet {
         font-size: 15px;
         overflow: elide;
     }
-    WaveAction {
+    if !root.local: WaveAction {
         x: T.gutter; y: 136px;
         width: parent.width - 2 * T.gutter;
         title: Pages.menu-track.title;
         clicked => { root.open = false; Pages.menu-action(0); }
     }
-    RoundItem {
+    if !root.anonymous: RoundItem {
         x: parent.width / 2 - 144px;
-        y: 232px;
+        y: root.local ? 146px : 232px;
         icon: Pages.menu-liked ? Now.icons.liked : Now.icons.like;
         tint: Pages.menu-liked ? T.mark : T.fg.with-alpha(0.90);
         text: "Нравится";
         clicked => { Pages.menu-action(1); }
     }
     RoundItem {
-        x: parent.width / 2 - 48px;
-        y: 232px;
+        x: parent.width / 2 - (root.anonymous ? 96px : 48px);
+        y: root.local ? 146px : 232px;
         icon: Now.icons.play-small;
         text: "Следующим";
         clicked => {
@@ -129,8 +131,8 @@ export component TrackSheet inherits Sheet {
         }
     }
     RoundItem {
-        x: parent.width / 2 + 48px;
-        y: 232px;
+        x: parent.width / 2 + (root.anonymous ? 0px : 48px);
+        y: root.local ? 146px : 232px;
         icon: Now.icons.queue;
         text: "В очередь";
         clicked => {
@@ -138,7 +140,7 @@ export component TrackSheet inherits Sheet {
             Pages.menu-action(3);
         }
     }
-    MenuItem {
+    if !root.local: MenuItem {
         y: 352px;
         icon: Now.icons.share;
         text: "Поделиться";
@@ -147,7 +149,7 @@ export component TrackSheet inherits Sheet {
             Pages.menu-action(4);
         }
     }
-    MenuItem {
+    if !root.local: MenuItem {
         y: 400px;
         icon: Now.icons.download;
         text: "Скачать";
@@ -156,7 +158,7 @@ export component TrackSheet inherits Sheet {
             Pages.menu-action(9);
         }
     }
-    MenuItem {
+    if !root.local: MenuItem {
         y: 448px;
         icon: Now.icons.add;
         text: "Добавить в плейлист";
@@ -165,7 +167,7 @@ export component TrackSheet inherits Sheet {
             Pages.pick-open = true;
         }
     }
-    MenuItem {
+    if !root.local: MenuItem {
         y: 496px;
         icon: Now.icons.album;
         text: "Перейти к альбому";
@@ -174,7 +176,7 @@ export component TrackSheet inherits Sheet {
             Pages.menu-action(6);
         }
     }
-    MenuItem {
+    if !root.local: MenuItem {
         y: 544px;
         icon: Now.icons.listeners;
         text: "Перейти к исполнителю";
@@ -183,7 +185,7 @@ export component TrackSheet inherits Sheet {
             Pages.menu-action(7);
         }
     }
-    MenuItem {
+    if !root.local: MenuItem {
         y: 592px;
         icon: Now.icons.info;
         text: "О треке";
@@ -192,14 +194,14 @@ export component TrackSheet inherits Sheet {
             Pages.menu-action(10);
         }
     }
-    Rectangle {
+    if !root.local: Rectangle {
         x: 16px;
         y: 652px;
         width: parent.width - 32px;
         height: 1px;
         background: T.fg.with-alpha(0.10);
     }
-    MenuItem {
+    if !root.local: MenuItem {
         y: 660px;
         icon: Now.icons.dislike;
         text: Pages.menu-disliked ? "Убрать из «Не нравится»" : "Не нравится";
@@ -372,7 +374,9 @@ export component ArtistsSheet inherits Sheet {
 
 export component MenuSheet inherits Sheet {
     callback lyrics();
-    panel-height: Now.has-lyrics ? 744px : 696px;
+    callback quality();
+    callback timer();
+    panel-height: Now.device-file ? (Now.file-only ? 308px : 404px) : Now.has-lyrics ? 744px : 696px;
 
     Cover {
         x: 16px;
@@ -418,13 +422,37 @@ export component MenuSheet inherits Sheet {
         font-size: 17px;
         overflow: elide;
     }
-    WaveAction {
+    if Now.device-file: MenuItem {
+        y: 192px;
+        icon: Now.icons.info;
+        text: Now.audio-format != "" ? "На устройстве · " + Now.audio-format : "Качество звука";
+        clicked => { root.open = false; root.quality(); }
+    }
+    if Now.device-file: MenuItem {
+        y: 240px;
+        icon: Now.icons.timer;
+        text: "Таймер сна";
+        clicked => { root.open = false; root.timer(); }
+    }
+    if Now.device-file && !Now.file-only: MenuItem {
+        y: 288px;
+        icon: Now.liked ? Now.icons.liked : Now.icons.like;
+        text: Now.liked ? "Убрать из «Мне нравится»" : "Мне нравится";
+        clicked => { root.open = false; Now.like(); }
+    }
+    if Now.device-file && !Now.file-only: MenuItem {
+        y: 336px;
+        icon: Now.icons.share;
+        text: "Поделиться";
+        clicked => { root.open = false; Now.share(); }
+    }
+    if !Now.device-file: WaveAction {
         x: T.gutter; y: 194px;
         width: parent.width - 2 * T.gutter;
         title: Now.title;
         clicked => { root.open = false; Now.track-wave(); }
     }
-    RoundItem {
+    if !Now.device-file: RoundItem {
         x: parent.width / 2 - 96px;
         y: 307.4px;
         icon: Now.liked ? Now.icons.liked : Now.icons.like;
@@ -432,7 +460,7 @@ export component MenuSheet inherits Sheet {
         text: "Нравится";
         clicked => { Now.like(); }
     }
-    RoundItem {
+    if !Now.device-file: RoundItem {
         x: parent.width / 2;
         y: 307.4px;
         icon: Now.icons.trailer;
@@ -442,7 +470,7 @@ export component MenuSheet inherits Sheet {
             Now.trailer();
         }
     }
-    MenuItem {
+    if !Now.device-file: MenuItem {
         y: 411.4px;
         icon: Now.icons.share;
         text: "Поделиться";
@@ -451,7 +479,7 @@ export component MenuSheet inherits Sheet {
             Now.share();
         }
     }
-    MenuItem {
+    if !Now.device-file: MenuItem {
         y: 459.4px;
         icon: Now.icons.download;
         text: "Скачать";
@@ -460,7 +488,7 @@ export component MenuSheet inherits Sheet {
             Now.download();
         }
     }
-    MenuItem {
+    if !Now.device-file: MenuItem {
         y: 507.4px;
         icon: Now.icons.add;
         text: "Добавить в плейлист";
@@ -469,7 +497,7 @@ export component MenuSheet inherits Sheet {
             Pages.pick-current();
         }
     }
-    if Now.has-lyrics: MenuItem {
+    if !Now.device-file && Now.has-lyrics: MenuItem {
         y: 555.4px;
         icon: Now.icons.text;
         text: "Показать текст песни";
@@ -478,7 +506,7 @@ export component MenuSheet inherits Sheet {
             root.lyrics();
         }
     }
-    MenuItem {
+    if !Now.device-file: MenuItem {
         y: Now.has-lyrics ? 603.4px : 555.4px;
         icon: Now.icons.info;
         text: "О треке";
@@ -487,14 +515,14 @@ export component MenuSheet inherits Sheet {
             Pages.about-current();
         }
     }
-    Rectangle {
+    if !Now.device-file: Rectangle {
         x: 16px;
         y: Now.has-lyrics ? 668px : 620px;
         width: parent.width - 32px;
         height: 1px;
         background: T.fg.with-alpha(0.10);
     }
-    MenuItem {
+    if !Now.device-file: MenuItem {
         y: Now.has-lyrics ? 676px : 628px;
         icon: Now.icons.dislike;
         text: "Не нравится";

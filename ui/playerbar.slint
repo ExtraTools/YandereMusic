@@ -87,6 +87,7 @@ export component PlayerBar inherits Rectangle {
                 radius: Theme.radius-size-s;
                 background: #ffffff14;
                 source: App.cover;
+                sleeve: App.sleeve;
                 property <float> reveal: cover-ta.has-hover ? 1 : 0;
                 animate reveal { duration: App.motion ? Theme.duration-transition : 0ms; easing: ease; }
                 if reveal > 0: Rectangle {
@@ -182,13 +183,13 @@ export component PlayerBar inherits Rectangle {
                 color: #ffffff80;
             }
 
-            BarButton { x: c - root.outer - 18px; y: 22px; width: 36px; height: 36px; icon: App.disliked ? Icons.disliked : Icons.dislike; active: App.disliked; ink-active: #ff7770; tip: T.t("Не нравится"); enabled: on; clicked => { App.dislike(); } }
+            BarButton { visible: !App.file-only; x: c - root.outer - 18px; y: 22px; width: 36px; height: 36px; icon: App.disliked ? Icons.disliked : Icons.dislike; active: App.disliked; ink-active: #ff7770; tip: T.t("Не нравится"); enabled: on; clicked => { App.dislike(); } }
             TransportButton { x: c - 46px - root.step - 16px; y: 24px; icon: Icons.shuffle; tip: T.t("Перемешать"); enabled: on && !App.is-wave && !App.nonmusic; active: App.shuffle; ink-hover: self.ink; clicked => { App.toggle-shuffle(); } }
             TransportButton { x: c - 66px; y: 20px; width: 40px; height: 40px; icon: Icons.prev-small; icon-size: 20px; tip: T.t("Предыдущая песня"); enabled: on && App.can-prev; clicked => { App.prev(); } }
             BarPlayButton { x: c - 23px; y: 17px; width: 46px; height: 46px; icon-size: 26px; }
             TransportButton { x: c + 26px; y: 20px; width: 40px; height: 40px; icon: Icons.next-small; icon-size: 20px; tip: T.t("Следующая песня"); enabled: on; clicked => { App.next(); } }
             TransportButton { x: c + 46px + root.step - 16px; y: 24px; icon: App.repeat == 2 ? Icons.repeat-one : Icons.repeat; tip: App.repeat == 2 ? T.t("Повтор трека") : T.t("Повтор"); enabled: on && !App.nonmusic; active: App.repeat > 0; ink-hover: self.ink; clicked => { App.cycle-repeat(); } }
-            BarButton { x: c + root.outer - 18px; y: 22px; width: 36px; height: 36px; icon: App.liked ? Icons.liked : Icons.like; active: App.liked; ink-active: #ffe000; tip: T.t("Нравится"); animate-like: true; enabled: on; clicked => { App.like(); } }
+            BarButton { visible: !App.file-only; x: c + root.outer - 18px; y: 22px; width: 36px; height: 36px; icon: App.liked ? Icons.liked : Icons.like; active: App.liked; ink-active: #ffe000; tip: T.t("Нравится"); animate-like: true; enabled: on; clicked => { App.like(); } }
 
             if on && App.track-format != "": Rectangle {
                 x: root.tools-left - 8px - self.width;
@@ -327,11 +328,12 @@ export component MiniPlayer inherits Rectangle {
             radius: Theme.radius-size-s;
             background: #ffffff14;
             source: App.cover;
+            sleeve: App.sleeve;
             alpha: cover-fade.k;
         }
         VerticalLayout {
             x: on ? 88px : 16px;
-            width: parent.width - self.x - 184px;
+            width: max(0px, parent.width - self.x - 184px);
             alignment: center;
             spacing: 2px;
             Text {
@@ -351,7 +353,7 @@ export component MiniPlayer inherits Rectangle {
             }
         }
 
-        BarButton { x: parent.width - 180px; y: 26px; width: 36px; height: 36px; icon: App.liked ? Icons.liked : Icons.like; active: App.liked; ink-active: #ffe000; tip: T.t("Нравится"); animate-like: true; icon-size: 20px; enabled: on; clicked => { App.like(); } }
+        BarButton { visible: !App.file-only; x: parent.width - 180px; y: 26px; width: 36px; height: 36px; icon: App.liked ? Icons.liked : Icons.like; active: App.liked; ink-active: #ffe000; tip: T.t("Нравится"); animate-like: true; icon-size: 20px; enabled: on; clicked => { App.like(); } }
         TransportButton { x: parent.width - 136px; y: 28px; icon: Icons.prev-small; icon-size: 20px; enabled: on && App.can-prev; clicked => { App.prev(); } }
         BarPlayButton { x: parent.width - 96px; y: 24px; enabled: on; }
         TransportButton { x: parent.width - 48px; y: 28px; icon: Icons.next-small; icon-size: 20px; enabled: on; clicked => { App.next(); } }
@@ -397,6 +399,15 @@ export component MiniPlayer inherits Rectangle {
                     }
                 }
             }
+        }
+        if ta.has-hover: BarButton {
+            x: parent.width - 204px; y: 2px;
+            width: 24px; height: 24px; icon-size: 16px;
+            icon: App.mini-pinned ? Icons.pin-filled-small : Icons.pin-small;
+            active: App.mini-pinned;
+            ink-active: #ffe000;
+            tip: App.mini-pinned ? "Открепить окно" : "Поверх окон";
+            clicked => { App.toggle-mini-pin(); }
         }
         if ta.has-hover: BarButton { x: parent.width - 52px; y: 2px; width: 24px; height: 24px; icon: Icons.fullscreen; icon-size: 16px; clicked => { App.toggle-mini(); } }
         if ta.has-hover: BarButton { x: parent.width - 28px; y: 2px; width: 24px; height: 24px; icon: Icons.close-xs; icon-size: 16px; clicked => { App.close(); } }

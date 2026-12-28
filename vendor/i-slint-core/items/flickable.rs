@@ -364,6 +364,14 @@ impl Flickable {
     /// Whether the event may pan this Flickable, given that `interactive` and
     /// `mouse-drag-pan-enabled` can disable it.
     fn accepts_pan_event(self: Pin<&Self>, event: &MouseEvent) -> bool {
+        // A child slider can disable panning from its delayed Down handler.
+        // Still finish an already observed press. Otherwise the next hover
+        // or tap scrolls the page as if the finger had never been released.
+        if matches!(event, MouseEvent::Released { .. } | MouseEvent::Exit)
+            && self.data.inner.try_borrow().is_ok_and(|i| i.pressed_mouse_state.is_some())
+        {
+            return true;
+        }
         match event {
             MouseEvent::Wheel { .. } => true,
             MouseEvent::Pressed { .. } | MouseEvent::Moved { .. } | MouseEvent::Released { .. } => {

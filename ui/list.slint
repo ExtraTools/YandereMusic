@@ -1,5 +1,6 @@
 // Альбом, плейлист и «Мне нравится»: шапка, список треков, редактирование плейлиста.
 
+import { LibraryTabs } from "library_tabs.slint";
 import { Theme } from "theme.slint";
 import { Icons, Icon, Cover, Shimmer, NavArrows, Field, ArtistLinks, ScrollBar, Label } from "widgets.slint";
 import { T, App } from "state.slint";
@@ -126,6 +127,9 @@ component ListContent inherits TouchArea {
     property <length> edit-shift: App.list-edit == 1 ? 8px : 0px;
     property <length> buttons-y: album ? 219px : short-head ? 214px : App.list-edit == 2 ? 426px : 242px + desc-extra + edit-shift;
     property <length> search-y: buttons-y + (short-head ? 90px : 79px);
+    property <length> filters-width: root.likes ? min(292px, root.width * 0.5) + 14px : 0px;
+    property <bool> local: App.device-mode;
+    changed local => { flick.content-y = 0; }
     // Подкаст, книга, сказка (`NonMusicContent` оригинала): под шапкой вкладки «О …» и списка.
     // Шапка кончается на 32 ниже обложки (`CommonAlbumPage_header`), у вкладки сверху 4, высота
     // 40 (по 10 сверху и снизу, `NonMusicContent_tab`), под полосой вкладок 16.
@@ -196,7 +200,7 @@ component ListContent inherits TouchArea {
             radius: Theme.radius-size-m;
             round: artist;
             source: App.list-cover;
-            if root.likes && App.list-cover.width == 0: Rectangle {
+            if root.likes && App.list-cover.width == 0 && !App.device-mode: Rectangle {
                 background: black;
                 Image {
                     source: App.aura;
@@ -205,6 +209,18 @@ component ListContent inherits TouchArea {
                     image-fit: fill;
                 }
                 Icon { source: Icons.nav-wave; size: 86px; colorize: #161119; }
+            }
+            if App.device-mode && App.list-cover.width == 0: Rectangle {
+                border-radius: Theme.radius-size-m;
+                background: @linear-gradient(145deg, #133e3b 0%, #216158 44%, #193331 100%);
+                for i in 3: Rectangle {
+                    width: 108px + i * 36px;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    border-width: 1px;
+                    border-color: #b2ffe620;
+                }
+                Icon { source: Icons.download-small; size: 62px; colorize: #a0ffdd; }
             }
             cover-ta := TouchArea {
                 enabled: App.list-cover.width > 0;
@@ -470,13 +486,18 @@ component ListContent inherits TouchArea {
                     play-btn := HeaderButton { primary: true; icon: App.list-source && App.playing ? Icons.pause-small : Icons.play-small; text: T.t("Слушать"); clicked => { App.play-header(); } }
                     if playlist: HeaderButton { icon: Icons.trailer-small; text: actions.compact ? "" : trailer-label.text; clicked => { App.list-trailer(); } }
                     if album || playlist: HeaderButton { icon: App.list-liked ? Icons.liked-small : Icons.like-small; text: actions.compact-like ? "" : App.list-likes; clicked => { App.list-like(); } }
-                    HeaderButton { icon: App.pinned ? Icons.pin-filled-small : Icons.pin-small; clicked => { App.list-pin(); } }
-                    if !artist: HeaderButton {
+                    if !App.device-mode: HeaderButton { icon: App.pinned ? Icons.pin-filled-small : Icons.pin-small; clicked => { App.list-pin(); } }
+                    if !artist && !App.device-mode: HeaderButton {
                         icon: Icons.more-small;
                         clicked => { App.open-list-menu(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height); }
                     }
-                    if App.list-downloading: DownloadPill { pct: App.list-download-pct; clicked => { App.list-download(); } }
-                    if !App.list-downloading && likes: HeaderButton { text: actions.width >= 424px ? "Скачать всё" : ""; icon: Icons.download-small; clicked => { App.list-download(); } }
+                    if App.device-mode: HeaderButton {
+                        icon: @image-url("../icons/classic/refresh.svg");
+                        text: App.device-scanning ? "Проверяем…" : "Обновить";
+                        clicked => { if !App.device-scanning { App.storage-action("rescan"); } }
+                    }
+                    if !App.device-mode && App.list-downloading: DownloadPill { pct: App.list-download-pct; clicked => { App.list-download(); } }
+                    if !App.device-mode && !App.list-downloading && likes: HeaderButton { text: actions.width >= 424px ? "Скачать всё" : ""; icon: Icons.download-small; clicked => { App.list-download(); } }
                 }
                 // Не левее ряда кнопок, даже если замер подписей ошибся (#233).
                 Rectangle {
@@ -501,10 +522,15 @@ component ListContent inherits TouchArea {
             }
         }
 
-        if !album && !plain: Rectangle {
+        if likes: LibraryTabs {
             x: pad;
+            y: search-y - 2px;
+            width: root.filters-width - 14px;
+        }
+        if !album && !plain: Rectangle {
+            x: pad + root.filters-width;
             y: search-y;
-            width: parent.width - pad - 47px;
+            width: parent.width - self.x - 47px;
             height: 34px;
             border-radius: 17px;
             border-width: 1px;
@@ -512,7 +538,9 @@ component ListContent inherits TouchArea {
             Icon { x: 12px; source: Icons.search; size: 24px; colorize: Theme.controls-color-secondary-outline-enabled-stroke; }
             if App.list-filter == "": Label {
                 x: 44px;
-                text: T.t("Поиск трека");
+                width: parent.width - 54px;
+                overflow: elide;
+                text: App.device-mode && parent.width > 261px ? "Поиск по скачанным" : T.t("Поиск трека");
                 font-size: Theme.font-size-label-m;
                 font-weight: 500;
                 color: Theme.controls-color-primary-text-enabled;
@@ -644,6 +672,17 @@ component ListContent inherits TouchArea {
             }
         }
 
+        if root.likes && !App.list-loading && App.tracks.length == 0: Label {
+            x: root.pad;
+            y: root.rows-y + 8px;
+            width: parent.width - root.pad * 2;
+            text: App.list-filter != "" ? "Ничего не найдено. Проверь название или имя исполнителя."
+                : App.device-mode ? "Скачай трек, альбом или плейлист. Здесь их можно слушать без интернета."
+                : "Отметь трек сердечком, чтобы добавить его сюда.";
+            color: Theme.controls-color-primary-text-enabled-variant;
+            font-size: 15px;
+            wrap: word-wrap;
+        }
         if App.list-loading: Rectangle {
             x: row-x;
             y: rows-y;

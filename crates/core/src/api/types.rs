@@ -12,6 +12,7 @@ pub type Res<T> = Result<T, String>;
 
 /// Ссылка на картинку Яндекса: `uri` содержит `%%` вместо размера.
 pub fn pic(uri: &str, size: u32) -> String {
+    if uri.starts_with("rs-art:") { return uri.to_owned(); }
     let uri = uri.trim_start_matches("https://").trim_start_matches("http://");
     // get-music-misc отдаёт только эти размеры, на остальные — 404.
     let size = if uri.contains("/get-music-misc/") {
@@ -65,7 +66,7 @@ pub(super) struct PlaylistSlot {
     pub(super) album: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Track {
     /// Позиция в исходном списке плеера до перемешивания. У добавленных вручную — `usize::MAX`.
@@ -121,9 +122,24 @@ pub struct Mood {
 }
 
 impl Track {
+    /// Очередь из фильтра «Скачанные» никогда не подменяет файл сетевым потоком.
+    pub fn from_device(&self) -> bool { self.kind == "rs-local" }
+
+    /// Старые файлы без индекса не имеют идентификатора на сервисе.
+    pub fn file_only(&self) -> bool { self.id.starts_with("rs-file:") }
+
+    /// Оттенок для скачанного трека без встроенной картинки. Не зависит от
+    /// порядка строк, поискового запроса и пути к каталогу на другом экране.
+    pub fn sleeve(&self) -> i32 {
+        if !self.from_device() { return 0; }
+        let hash = self.id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into()));
+        1 + (hash % 6) as i32
+    }
+
     /// Проверить трек фильтром списка; `query` уже в нижнем регистре.
     pub fn matches(&self, query: &str) -> bool {
         query.is_empty() || self.title.to_lowercase().contains(query) || self.artists.to_lowercase().contains(query)
+            || self.version.to_lowercase().contains(query)
     }
 
     /// Тот же трек, но не привязанный к строке показанного плейлиста.

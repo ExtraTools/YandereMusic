@@ -31,9 +31,9 @@ import org.json.JSONException;
 /** Планировщик запускает проверку без Activity, аудиосервиса и загрузки libyamusic.so. */
 public final class ReleaseJob extends JobService {
     static final String OPEN = "app.local.yamusicrs.likes.SHOW_UPDATES";
-    private static final String CHANNEL = "releases";
+    static final String CHANNEL = "releases";
     private static final int NOTICE = 3, JOB = 103;
-    private static final String API = "https://api.github.com/repos/ExtraTools/YandereMusic/releases/latest";
+    private static final String API = "https://api.github.com/repositories/1511225233/releases/latest";
     private static final int LIMIT = 256 * 1024;
     private static final long HOUR = 3_600_000L;
 
@@ -197,7 +197,7 @@ public final class ReleaseJob extends JobService {
                 http.setReadTimeout(8000);
                 http.setInstanceFollowRedirects(false);
                 http.setRequestProperty("Accept", "application/vnd.github+json");
-                http.setRequestProperty("User-Agent", "YandereMusic-Android");
+                http.setRequestProperty("User-Agent", "YandexMusicRS-Android");
                 String saved = prefs(ReleaseJob.this).getString("etag", null);
                 if (saved != null) http.setRequestProperty("If-None-Match", saved);
                 long deadline = SystemClock.elapsedRealtime() + 18000;

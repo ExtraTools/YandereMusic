@@ -215,6 +215,23 @@ pub fn save_band(config: Config) {
 fn write(config: Config, delay: bool) {
     let store = store();
     let previous = std::mem::replace(&mut *store.current.lock().unwrap(), config.clone());
+    if !delay && config.diagnostics && config.diagnostics == previous.diagnostics {
+        let changes = [
+            (config.theme != previous.theme, "Тема"),
+            (config.quality != previous.quality, "Качество воспроизведения"),
+            (config.cache_audio != previous.cache_audio || audio_limit(&config) != audio_limit(&previous), "Аудиокэш"),
+            (config.cover_cache_mb != previous.cover_cache_mb, "Кэш обложек"),
+            (config.check_updates != previous.check_updates || config.update_on_wifi != previous.update_on_wifi, "Обновления"),
+            (config.wave_motion != previous.wave_motion, "Анимация волны"),
+            (config.limit_fps != previous.limit_fps || config.target_fps != previous.target_fps, "Частота кадров"),
+            (config.power_saving != previous.power_saving, "Энергосбережение"),
+            (config.save_allow_prefetch != previous.save_allow_prefetch, "Предзагрузка"),
+            (config.eq_on != previous.eq_on, "Эквалайзер"),
+        ];
+        for (changed, name) in changes {
+            if changed { yamusic_core::diagnostics::event("Настройки", name); }
+        }
+    }
     if audio_limit(&config) != audio_limit(&previous) {
         let _ = store.tx.send(Write::AudioLimit(audio_limit(&config)));
     }

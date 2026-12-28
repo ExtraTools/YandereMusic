@@ -131,7 +131,7 @@ impl Engine {
             self.publish_queue();
         }
         if let Some((key, _)) = &self.prefetch {
-            if !self.q.queue.iter().any(|t| key.matches(&t.id)) {
+            if !self.q.queue.iter().any(|t| key.accepts(t)) {
                 self.prefetch = None;
             }
         }

@@ -13,17 +13,12 @@ const TRIMMED: [usize; 2] = [10 << 20, 4 << 20];
 
 type Waiter = Box<dyn FnOnce(&Image)>;
 
-struct Entry {
-    image: Image,
-    bytes: usize,
-    tick: u64,
-}
+#[path = "../../shared/cover_cache.rs"]
+mod cover_cache;
 
 #[derive(Default)]
 struct Inner {
-    cache: HashMap<String, Entry>,
-    bytes: usize,
-    tick: u64,
+    cache: cover_cache::CoverCache<Image>,
     waiting: HashMap<String, Vec<Waiter>>,
 }
 
@@ -60,11 +55,7 @@ impl Images {
     /// Картинка, если она уже в кэше.
     pub fn cached(&self, url: &str, px: u32) -> Option<Image> {
         let mut inner = self.inner.borrow_mut();
-        inner.tick += 1;
-        let tick = inner.tick;
-        let e = inner.cache.get_mut(&format!("{url}#{px}"))?;
-        e.tick = tick;
-        Some(e.image.clone())
+        inner.cache.get(&format!("{url}#{px}")).cloned()
     }
 
     /// `px` — сторона в физических пикселях. Колбэк вызывается сразу, если картинка уже в кэше.
@@ -89,11 +80,7 @@ impl Images {
         // Один адрес в разных размерах — разные записи: картинка декодируется точно под место.
         let key = format!("{url}#{px}");
         let mut inner = self.inner.borrow_mut();
-        inner.tick += 1;
-        let tick = inner.tick;
-        if let Some(e) = inner.cache.get_mut(&key) {
-            e.tick = tick;
-            let image = e.image.clone();
+        if let Some(image) = inner.cache.get(&key).cloned() {
             drop(inner);
             f(&image);
             return;
@@ -129,34 +116,27 @@ impl Images {
 
     /// Размер окна в физических пикселях: по нему растёт бюджет, чтобы видимое не качалось заново.
     pub fn set_screen(&self, width: u32, height: u32) {
-        self.screen.set(width as usize * height as usize * 4);
+        let next = width as usize * height as usize * 4;
+        if self.screen.replace(next) > next {
+            self.inner.borrow_mut().cache.trim(self.budget());
+        }
     }
 
     pub fn clear(&self) {
-        let mut inner = self.inner.borrow_mut();
-        inner.cache.clear();
-        inner.bytes = 0;
+        self.inner.borrow_mut().cache.clear();
     }
 
     /// Ушли со страницы: выкинуть самые старые обложки сверх `TRIMMED`.
     pub fn trim(&self) {
         let mut inner = self.inner.borrow_mut();
-        Self::evict(&mut inner, TRIMMED[self.lite.get() as usize]);
+        inner.cache.trim(TRIMMED[self.lite.get() as usize]);
     }
 
     /// Сменился режим работы: в лёгком кэш сразу ужимается до его бюджета.
     pub fn set_lite(&self, lite: bool) {
         self.lite.set(lite);
         let mut inner = self.inner.borrow_mut();
-        Self::evict(&mut inner, self.budget());
-    }
-
-    fn evict(inner: &mut Inner, limit: usize) {
-        while inner.bytes > limit && inner.cache.len() > 1 {
-            let oldest = inner.cache.iter().min_by_key(|(_, e)| e.tick).map(|(k, _)| k.clone()).unwrap();
-            let e = inner.cache.remove(&oldest).unwrap();
-            inner.bytes -= e.bytes;
-        }
+        inner.cache.trim(self.budget());
     }
 
     fn done(&self, key: String, img: Option<RgbaImage>) {
@@ -166,11 +146,7 @@ impl Images {
         let bytes = img.pixels.len();
         let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&img.pixels, img.width, img.height);
         let image = Image::from_rgba8(buf);
-        inner.tick += 1;
-        let tick = inner.tick;
-        inner.bytes += bytes;
-        inner.cache.insert(key, Entry { image: image.clone(), bytes, tick });
-        Self::evict(&mut inner, self.budget());
+        inner.cache.insert(key, image.clone(), bytes, self.budget());
         drop(inner);
         for w in waiters {
             w(&image);

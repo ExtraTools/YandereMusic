@@ -21,9 +21,23 @@ thread_local! {
     static LESS_AI_EDIT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+fn apply_fps(ui: &App) {
+    let p = ui.global::<Prof>();
+    let limit = yamusic_core::config::display::limit(
+        p.get_limit_fps(), p.get_target_fps() as u16, p.get_fps_max() as u16,
+    );
+    ui.window().set_frame_rate_limit(limit);
+}
+
+pub fn refresh_display(ui: &App) {
+    let p = ui.global::<Prof>();
+    p.set_fps_max(sys::maximum_frame_rate().into());
+    apply_fps(ui);
+}
+
 fn apply_saving(ui: &App, config: &yamusic_core::config::Config) {
     let art = !config.power_saving || config.save_allow_art;
-    let preload = !config.power_saving || config.save_allow_prefetch;
+    let preload = config.preload();
     yamusic_core::player::PREFETCH.store(preload, std::sync::atomic::Ordering::Release);
     let changed = yamusic_core::data::images::artwork() != art;
     yamusic_core::data::images::set_artwork(art);
@@ -74,7 +88,7 @@ fn bind_diagnostics(ui: &App, enabled: bool) {
             7 => "Нижняя панель",
             8 => "Журнал",
             9 => "Настройки обновлений",
-            10 => "Расширенные настройки",
+            10 => "Оптимизация",
             _ => "Профиль закрыт",
         });
     });
@@ -85,19 +99,26 @@ fn bind_diagnostics(ui: &App, enabled: bool) {
         let p = ui.global::<Prof>();
         if p.get_log_busy() { return; }
         p.set_log_busy(true);
+        let issues = p.get_log_issues();
         let weak = ui.as_weak();
         let task = std::thread::Builder::new().name("log-view".into()).spawn(move || {
-            let result = diagnostics::read(clear);
+            let result = diagnostics::read(clear, issues);
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let p = ui.global::<Prof>();
                 p.set_log_busy(false);
                 if p.get_screen() != 8 { return; }
                 match result {
-                    Ok(text) => {
-                        p.set_log_text(text.into());
+                    Ok(preview) => {
+                        p.set_log_size(preview.size.into());
+                        p.set_log_used(preview.megabytes);
+                        p.set_log_text(preview.text.into());
                         if clear { crate::toast("Журнал очищен"); }
                     }
-                    Err(_) => p.set_log_text("Не удалось открыть журнал".into()),
+                    Err(_) => {
+                        p.set_log_size("".into());
+                        p.set_log_used(0.);
+                        p.set_log_text("Не удалось открыть журнал".into());
+                    }
                 }
             });
         });
@@ -165,6 +186,9 @@ pub fn bind(ui: &App, player: &Player) {
     p.set_kids(!c.allow_explicit);
     p.set_to_end(c.add_to_end);
     p.set_wave_motion(c.wave_motion);
+    p.set_limit_fps(c.limit_fps);
+    p.set_target_fps(c.target_fps.clamp(15, 1000).into());
+    refresh_display(ui);
     p.set_transitions(c.android_transitions);
     p.set_cache_mb(c.cover_cache_mb.min(512) as i32);
     p.set_music_mb(c.audio_cache_mb.clamp(128, 2048) as i32);
@@ -181,6 +205,7 @@ pub fn bind(ui: &App, player: &Player) {
     p.set_auto_wifi(c.update_on_wifi);
     bind_release_alerts(ui, c.check_updates && c.release_alerts);
     p.set_allow_art(c.save_allow_art);
+    p.set_preload(c.preload_tracks);
     p.set_allow_preload(c.save_allow_prefetch);
     p.set_allow_motion(c.save_allow_motion);
     apply_saving(ui, &c);
@@ -218,6 +243,9 @@ pub fn bind(ui: &App, player: &Player) {
         c.allow_explicit = allow;
         c.add_to_end = p.get_to_end();
         c.wave_motion = p.get_wave_motion();
+        c.limit_fps = p.get_limit_fps();
+        c.target_fps = p.get_target_fps().clamp(15, 1000) as u16;
+        apply_fps(&ui);
         c.android_transitions = p.get_transitions();
         c.cover_cache_mb = p.get_cache_mb().clamp(0, 512) as u32;
         c.audio_cache_mb = p.get_music_mb().clamp(128, 2048) as u32;
@@ -235,6 +263,7 @@ pub fn bind(ui: &App, player: &Player) {
             crate::updates::changed(c.check_updates, c.update_on_wifi);
         }
         c.save_allow_art = p.get_allow_art();
+        c.preload_tracks = p.get_preload();
         c.save_allow_prefetch = p.get_allow_preload();
         c.save_allow_motion = p.get_allow_motion();
         apply_saving(&ui, &c);

@@ -1,6 +1,7 @@
 // Классические «Треки», альбом, плейлист и подкаст: шапка 384, сжимается до 170, и строки треков.
 
-import { Cover, ScrollBar, Shimmer } from "widgets.slint";
+import { LibraryTabs } from "library_tabs.slint";
+import { Cover, ScrollBar, Shimmer, Field } from "widgets.slint";
 import { App, T } from "state.slint";
 import { Classic, ClassicLabel, CIcons, PageTitle, HeaderButton, CommandButton, BlurredCover } from "classic_base.slint";
 import { ClassicTrack, ClassicColumns } from "classic_rows.slint";
@@ -24,7 +25,7 @@ export component ClassicHeader inherits Rectangle {
 }
 
 export component ClassicList inherits Rectangle {
-    property <bool> plain: (Classic.tracks-page && App.list-kind == "likes") || App.list-kind == "plain" || App.list-kind == "dislikes" || App.list-kind == "artist";
+    property <bool> plain: App.list-kind == "likes" || App.list-kind == "plain" || App.list-kind == "dislikes" || App.list-kind == "artist";
     property <bool> album: App.list-kind == "album";
     property <bool> likes: App.list-kind == "likes";
     property <length> content-w: min(1280px, self.width - 64px);
@@ -48,11 +49,61 @@ export component ClassicList inherits Rectangle {
         property <int> first: max(0, floor((-self.content-y - root.rows-y) / root.row-h) - App.list-disks.length);
         property <int> shown: min(App.tracks.length - first, ceil(self.height / root.row-h) + 2 + App.list-disks.length);
 
+        if root.likes && App.device-mode: ClassicLabel {
+            x: root.left;
+            y: 90px;
+            width: root.content-w - 16px;
+            height: 24px;
+            font-size: 15px;
+            font-weight: 500;
+            color: Classic.sub;
+            overflow: elide;
+            text: App.device-scanning ? "Проверяем папку…" : App.list-meta;
+        }
         if root.plain: PageTitle {
             x: root.left;
             y: 121.6px;
             width: root.content-w - 100px;
-            text: root.likes ? T.t("Треки") : App.list-title;
+            text: root.likes && !App.device-mode ? T.t("Треки") : App.list-title;
+        }
+        if root.likes: LibraryTabs {
+            x: root.left;
+            y: 207px;
+            width: min(292px, root.content-w * 0.52);
+            dark: Classic.dark;
+        }
+        if root.likes: Rectangle {
+            x: root.left + min(292px, root.content-w * 0.52) + 14px;
+            y: 207px;
+            width: root.left + root.content-w - self.x;
+            height: 38px;
+            border-radius: 19px;
+            background: Classic.rail;
+            if App.list-filter == "": ClassicLabel {
+                x: 16px; width: parent.width - 32px; overflow: elide;
+                text: App.device-mode && parent.width > 220px ? "Поиск по скачанным" : "Поиск трека";
+                color: Classic.sub;
+            }
+            if App.list-filter != "": CommandButton {
+                x: parent.width - 38px;
+                icon: CIcons.close;
+                clicked => { App.list-filter = ""; App.filter-changed(""); }
+            }
+            Field {
+                x: 16px;
+                width: parent.width - 56px;
+                text <=> App.list-filter;
+                color: Classic.fg;
+                font-size: 15px;
+                vertical-alignment: center;
+                edited => { App.filter-changed(self.text); }
+            }
+        }
+        if root.likes && !App.list-loading && App.tracks.length == 0: ClassicLabel {
+            x: root.left;
+            y: root.rows-y + 18px;
+            text: App.list-filter != "" ? "Ничего не найдено" : App.device-mode ? "Пока нет скачанных треков" : "Здесь появятся любимые треки";
+            color: Classic.sub;
         }
         if root.plain: ClassicColumns {
             x: root.left;
@@ -316,11 +367,17 @@ export component ClassicList inherits Rectangle {
             }
         }
     }
+    if root.likes && root.scroll < 40px: CommandButton {
+        x: root.left + root.content-w - 86px;
+        y: 152px - root.scroll;
+        icon: CIcons.download;
+        clicked => { if App.device-mode { App.storage-action("folder"); } else { App.list-download(); } }
+    }
     if root.plain && root.scroll < 40px: CommandButton {
         x: root.left + root.content-w - 36px;
         y: 152px - root.scroll;
         icon: CIcons.refresh;
-        clicked => { App.refresh-page(); }
+        clicked => { if App.device-mode { App.storage-action("rescan"); } else { App.refresh-page(); } }
     }
     ScrollBar {
         y: root.plain ? Classic.top : head.height;

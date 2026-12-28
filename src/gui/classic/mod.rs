@@ -182,6 +182,10 @@ impl Ctx {
         if page == Page::Artists {
             return self.refresh_my_artists();
         }
+        if page == Page::List && self.ui().global::<App>().get_device_mode() {
+            self.ui().global::<App>().invoke_storage_action("rescan".into());
+            return;
+        }
         let (net, key) = {
             let st = self.st.borrow();
             let key = match page {
