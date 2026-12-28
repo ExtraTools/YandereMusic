@@ -2,6 +2,8 @@
 
 [**Последняя версия**](https://github.com/ExtraTools/YandexMusicRS/releases/latest)  ·  [История изменений](https://github.com/ExtraTools/YandexMusicRS/blob/main/CHANGELOG.md)  ·  [SHA-256](SHA256SUMS)  ·  [Код приложения](https://github.com/ExtraTools/YandexMusicRS/tree/main)
 
+**Windows 10 и 11 · x64 · 2.3.1**  ·  [Установщик](https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.3.1-build31/YandexMusicRS-2.3.1-Windows-x64-Setup.exe)  ·  [Переносная версия](https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.3.1-build31/YandexMusicRS-2.3.1-Windows-x64-Portable.zip)
+
 **Windows 10 и 11 · x64 · 2.3**  ·  [Установщик](https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.3-build30/YandexMusicRS-2.3-Windows-x64-Setup.exe)  ·  [Переносная версия](https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.3-build30/YandexMusicRS-2.3-Windows-x64-Portable.zip)
 
 **Windows 10 и 11 · x64 · 2.2**  ·  [Установщик](https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.2-build28/YandereMusic-2.2-Windows-x64-Setup.exe)  ·  [Переносная версия](https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.2-build28/YandereMusic-2.2-Windows-x64-Portable.zip)
@@ -16,6 +18,7 @@
 
 | Версия | Android · ARM64 | Патч | Исходники |
 |:--|:--|:--|:--|
+| [**2.3.1**](https://github.com/ExtraTools/YandexMusicRS/releases/tag/v2.3.1-build31) | [APK · 12,9 МБ](https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.3.1-build31/Music-2.3.1-build31-arm64.apk) | [с 2.3](https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.3.1-build31/Music-2.3-to-2.3.1-arm64.ympatch) | [ZIP](sources/YandexMusicRS-2.3.1-build31-source.zip) |
 | [**2.3**](https://github.com/ExtraTools/YandexMusicRS/releases/tag/v2.3-build30) | [APK · 12,9 МБ](https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.3-build30/Music-2.3-build30-arm64.apk) | [с 2.2.1](https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.3-build30/Music-2.2.1-to-2.3-arm64.ympatch) | [ZIP](sources/YandexMusicRS-2.3-build30-source.zip) |
 | [**2.2.1**](https://github.com/ExtraTools/YandexMusicRS/releases/tag/v2.2.1-build29) | [APK · 14,6 МБ](https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.2.1-build29/Music-2.2.1-build29-arm64.apk) | [с 2.2](https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.2.1-build29/Music-2.2-to-2.2.1-arm64.ympatch) | [ZIP](sources/YandereMusic-2.2.1-build29-source.zip) |
 | [**2.2**](https://github.com/ExtraTools/YandexMusicRS/releases/tag/v2.2-build28) | [APK · 14,6 МБ](https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.2-build28/Music-2.2-build28-arm64.apk) | [с 2.1](https://github.com/ExtraTools/YandexMusicRS/releases/download/v2.2-build28/Music-2.1-to-2.2-arm64.ympatch) | [ZIP](sources/YandereMusic-2.2-build28-source.zip) |
