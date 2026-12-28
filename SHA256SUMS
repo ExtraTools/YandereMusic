@@ -108,3 +108,7 @@ ed207cb0b94e9f7d4cab034d3783bdcf3e6369260e4f6a6bcce01493115ab53f  windows/2.1/ya
 c73b29c1c29c44c301f30f390b2517e4167813da22079790e14b3dd889b8b300  windows/2.2/YandereMusic-2.2-Windows-x64-Portable.zip
 40d85ddbb1189fa81af0bb9ff7a9277e2471e5462d6ccaa16dcc963ae5330ecb  windows/2.2/YandereMusic-2.2-Windows-x64-Setup.exe
 2fde63356c2c4d86ce479f3715b6a6ff3eeb087ad8992a88050bccef0466ab95  windows/2.2/yamusic-rs.exe
+16cd6e43a9b8471f5cc3cf50568669bb03284d8dd93ce0d04d3ae97f5e6865e3  apk/Music-2.2.1-build29-arm64.apk
+11b482094e63160217412774a1eb1983a5b774aa02ec48b9e469b565623a919e  patches/Music-2.2-to-2.2.1-arm64.ympatch
+b675a5932bec2bb361827307a5c7fd179589ea1794c4603a693dcacc734ada66  tools/Music-2.2-to-2.2.1.jar
+1b15ac71db428c6fe27fcbb5957090a65656f3e8d65de3d35b3b059817144ec7  sources/YandereMusic-2.2.1-build29-source.zip
