@@ -2,6 +2,12 @@
 
 [**Скачать последнюю версию**](https://github.com/ExtraTools/YandexMusicRS/releases/latest)  ·  [Архив файлов](https://github.com/ExtraTools/YandexMusicRS/tree/releases)
 
+## [2.3.1](https://github.com/ExtraTools/YandexMusicRS/releases/tag/v2.3.1-build31)
+
+<!-- rs:all -->
+
+- Багфикс.
+
 ## [2.3](https://github.com/ExtraTools/YandexMusicRS/releases/tag/v2.3-build30)
 
 <!-- rs:all -->

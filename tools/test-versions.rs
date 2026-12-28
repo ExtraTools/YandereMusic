@@ -42,6 +42,7 @@ fn shared_history_keeps_platform_and_bullet_boundaries() {
     let list = history::releases();
     // Новые выпуски сдвигают позиции, но не меняют платформы прежних версий.
     for (version, platform) in [
+        ("2.3.1", "all"),
         ("2.3", "all"),
         ("2.2.1", "android"),
         ("2.2", "all"),

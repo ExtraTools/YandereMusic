@@ -37,13 +37,14 @@ pub(super) fn notes(body: &str) -> String {
     body.lines()
         .filter_map(|line| line.strip_prefix("- "))
         .filter(|s| !s.trim().is_empty() && !s.contains("://"))
-        .take(12)
-        .map(|s| {
+        .filter_map(|s| {
             let text: String = s.chars().filter(|c| !c.is_control()
                 && !matches!(c, '*' | '`' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
                 .take(300).collect();
-            format!("• {text}")
+            let text = text.trim();
+            (!text.is_empty()).then(|| format!("• {text}"))
         })
+        .take(12)
         .collect::<Vec<_>>()
         .join("\n")
 }

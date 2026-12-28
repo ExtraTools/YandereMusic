@@ -95,6 +95,12 @@ pub(super) fn intermediate(rows: Vec<Entry>) -> Vec<ReleaseNote> {
 mod tests {
     use super::*;
     #[test]
+    fn empty_formatting_does_not_hide_real_notes() {
+        let text = "- ***\n".repeat(12) + "- Багфикс.";
+        assert_eq!(notes(&text), "• Багфикс.");
+    }
+
+    #[test]
     fn bundled_history_has_one_row_per_version() {
         let list = releases();
         assert_eq!(list[0].version, env!("ANDROID_VERSION_NAME"));
