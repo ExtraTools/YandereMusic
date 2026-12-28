@@ -800,7 +800,9 @@ pub(super) fn bind_window(ui: &AppWindow, places: &Rc<Places>, player: &Player) 
             app.set_mini(true);
             app.set_maximized(false);
             if app.get_classic() {
-                with_ctx(|c| c.load_cover_big());
+                with_ctx(|c| {
+                    if let Some(track) = c.player.state().track { c.load_cover_big(&track); }
+                });
             }
             // KWin в ответ на set_maximized(false) присылает текущий размер и перебивает размер плашки.
             w.set_maximized(false);

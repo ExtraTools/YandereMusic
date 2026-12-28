@@ -185,8 +185,18 @@ pub(super) struct Cover<T> {
     pub set: fn(&mut T, Image),
 }
 
+#[path = "../../shared/window_rows.rs"]
+mod window_rows;
+
+type Row<T> = (T, Vec<Cover<T>>);
+
+enum Rows<T> {
+    Ready(Vec<Row<T>>),
+    Window(window_rows::WindowRows<Row<T>>),
+}
+
 pub(super) struct CoverModel<T> {
-    rows: Vec<(T, Vec<Cover<T>>)>,
+    rows: Rows<T>,
     images: Images,
     /// Обложки в пути: строка и номер обложки в ней.
     asked: RefCell<HashSet<(usize, usize)>>,
@@ -225,7 +235,15 @@ impl<T> Drop for Asked<T> {
 }
 
 impl<T: Clone + 'static> CoverModel<T> {
-    pub fn new(images: &Images, rows: Vec<(T, Vec<Cover<T>>)>) -> Rc<CoverModel<T>> {
+    pub fn new(images: &Images, rows: Vec<Row<T>>) -> Rc<Self> {
+        Self::from_rows(images, Rows::Ready(rows))
+    }
+
+    pub fn window(images: &Images, len: usize, build: impl Fn(usize) -> Row<T> + 'static) -> Rc<Self> {
+        Self::from_rows(images, Rows::Window(window_rows::WindowRows::new(len, build)))
+    }
+
+    fn from_rows(images: &Images, rows: Rows<T>) -> Rc<Self> {
         Rc::new_cyclic(|this| CoverModel { rows, images: images.clone(), asked: Default::default(), notify: Default::default(), this: this.clone() })
     }
 
@@ -250,11 +268,21 @@ impl<T: Clone + 'static> Model for CoverModel<T> {
     type Data = T;
 
     fn row_count(&self) -> usize {
-        self.rows.len()
+        match &self.rows {
+            Rows::Ready(rows) => rows.len(),
+            Rows::Window(rows) => rows.len(),
+        }
     }
 
     fn row_data(&self, row: usize) -> Option<T> {
-        let (data, covers) = self.rows.get(row)?;
+        let current;
+        let (data, covers) = match &self.rows {
+            Rows::Ready(rows) => rows.get(row)?,
+            Rows::Window(rows) => {
+                current = rows.get(row)?;
+                current.as_ref()
+            }
+        };
         let mut data = data.clone();
         for (slot, cover) in covers.iter().enumerate() {
             if let Some(image) = self.ask((row, slot), cover) {

@@ -22,6 +22,94 @@ impl Tile {
     }
 }
 
+#[path = "../../shared/window_rows.rs"]
+mod window_rows;
+
+/// Модель владеет текстом нескольких экранов и миниатюрами только текущего окна.
+/// При ответе из кэша меняется одна строка, а не весь список.
+struct Rows {
+    text: window_rows::WindowRows<crate::Row>,
+    covers: RefCell<HashMap<usize, Image>>,
+    notify: slint::ModelNotify,
+}
+
+impl Model for Rows {
+    type Data = crate::Row;
+
+    fn row_count(&self) -> usize {
+        self.text.len()
+    }
+
+    fn row_data(&self, index: usize) -> Option<crate::Row> {
+        let mut row = (*self.text.get(index)?).clone();
+        if let Some(cover) = self.covers.borrow().get(&index) {
+            row.cover = cover.clone();
+        }
+        Some(row)
+    }
+
+    fn model_tracker(&self) -> &dyn slint::ModelTracker {
+        &self.notify
+    }
+}
+
+#[derive(Default)]
+pub struct RowArt {
+    range: std::ops::Range<usize>,
+    tiles: HashMap<usize, Tile>,
+    rows: Option<Rc<Rows>>,
+}
+
+impl RowArt {
+    pub fn set_window(&mut self, first: i32, end: i32) -> bool {
+        let range = first.max(0) as usize..end.max(0) as usize;
+        if self.range == range { return false; }
+        self.range = range;
+        true
+    }
+
+    /// Список заменён. Даже у строки с тем же номером теперь может быть другая обложка.
+    pub fn new_model(
+        &mut self,
+        images: &Images,
+        len: usize,
+        build: impl Fn(usize) -> crate::Row + 'static,
+    ) -> slint::ModelRc<crate::Row> {
+        self.tiles.clear();
+        images.prune_rows();
+        let model = Rc::new(Rows {
+            text: window_rows::WindowRows::new(len, build),
+            covers: RefCell::default(),
+            notify: slint::ModelNotify::default(),
+        });
+        self.rows = Some(model.clone());
+        slint::ModelRc::from(model)
+    }
+
+    pub fn load<'a>(&mut self, images: &Images, px: u32, uri: impl Fn(usize) -> Option<&'a str>) {
+        let Some(model) = &self.rows else { return };
+        let before = self.tiles.len();
+        self.tiles.retain(|&i, _| {
+            if self.range.contains(&i) { return true; }
+            let removed = model.covers.borrow_mut().remove(&i).is_some();
+            if removed { model.notify.row_changed(i); }
+            false
+        });
+        if before != self.tiles.len() { images.prune_rows(); }
+        for i in (self.range.start..self.range.end.min(model.row_count())).rev() {
+            let Some(uri) = uri(i).filter(|s| !s.is_empty()) else { continue };
+            let tile = self.tiles.entry(i).or_default();
+            if tile.pending() || model.covers.borrow().contains_key(&i) { continue; }
+            let weak = Rc::downgrade(model);
+            images.get_for_tile(&yamusic_core::api::pic(uri, px), px, tile, move |img| {
+                let Some(model) = weak.upgrade() else { return };
+                model.covers.borrow_mut().insert(i, img.clone());
+                model.notify.row_changed(i);
+            });
+        }
+    }
+}
+
 enum Owner {
     Portrait,
     Tile(Weak<()>),

@@ -131,7 +131,7 @@ pub(super) struct MenuState {
 pub(super) struct LyricsState {
     pub for_key: Option<String>,
     pub track: Option<String>,
-    pub lines: Vec<yamusic_core::api::SyncLine>,
+    pub timing: super::lyric_timing::Timing,
     /// Текст без меток времени: все строки видны, прокрутка свободная.
     pub is_static: bool,
     pub target: i32,
@@ -144,7 +144,7 @@ impl Default for LyricsState {
         Self {
             for_key: None,
             track: None,
-            lines: Vec::new(),
+            timing: Default::default(),
             is_static: false,
             target: -1,
             wheel_timer: None,

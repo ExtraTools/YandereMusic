@@ -14,6 +14,7 @@ component NavLink inherits Rectangle {
     in property <string> shortcut;
     property <bool> selected: shortcut == "likes" ? App.page == Page.list && App.list-kind == "likes"
         : shortcut == "downloads" ? App.downloads-open : App.page == page && shortcut == "";
+    property <color> resting: Theme.dark ? #bdbdc7 : #484854;
     height: 43px;
     accessible-role: button;
     accessible-label: text;
@@ -30,7 +31,7 @@ component NavLink inherits Rectangle {
         x: 12px;
         source: selected ? icon-selected : icon;
         size: 24px;
-        colorize: selected ? #080808 : ta.has-hover ? Theme.controls-color-primary-text-enabled-variant : Theme.controls-color-primary-text-enabled;
+        colorize: selected ? #080808 : ta.has-hover ? Theme.controls-color-primary-text-enabled-variant : root.resting;
         animate colorize { duration: App.motion ? Theme.duration-transition : 0ms; easing: ease; }
     }
     if !App.nav-collapsed: Text {
@@ -40,7 +41,7 @@ component NavLink inherits Rectangle {
         overflow: elide;
         font-size: 15px;
         font-weight: selected ? 800 : 600;
-        color: selected ? #080808 : ta.has-hover ? Theme.controls-color-primary-text-enabled-variant : Theme.controls-color-primary-text-enabled;
+        color: selected ? #080808 : ta.has-hover ? Theme.controls-color-primary-text-enabled-variant : root.resting;
         animate color { duration: App.motion ? Theme.duration-transition : 0ms; easing: ease; }
     }
     ta := TouchArea {

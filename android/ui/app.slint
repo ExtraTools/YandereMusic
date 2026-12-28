@@ -325,12 +325,30 @@ export component App inherits EdgeSwipeGuard {
     private property <length> track-column: root.wide-wave
         ? min(600px, (root.width - root.rail-width) * 0.52) : min(560px, root.width - root.rail-width);
     private property <length> track-edge: clamp((root.track-column - 284px) / 3.4, 10px, 32px);
+    // Одна геометрия для запроса портрета и его отрисовки. В альбомном окне
+    // под именем часто нет места для фото, остаётся только обложка.
+    private property <bool> wave-current: root.started && Now.has-track;
+    private property <length> wave-h: root.height - root.nav-height;
+    private property <length> wave-header: T.top + 4px;
+    private property <length> wave-usable: max(0px, root.wave-h - T.top);
+    private property <length> wave-wheel: root.wide-wave ? max(76px, (root.wave-h - 176px) / 2)
+        : max(root.wave-header + 238px, root.wave-h - clamp(root.wave-usable * 0.26, 142px, 202px));
+    private property <length> wave-track: root.wide-wave
+        ? min(max(root.wave-header + 180px, root.wave-h * 0.64), root.wave-h - 66px)
+        : min(root.wave-h - 66px, root.wave-wheel - clamp(root.wave-usable * 0.16,
+            root.wave-current && root.wave-wheel - root.wave-header >= 280px ? 106px : 68px, 138px));
+    private property <length> wave-art: clamp(root.wave-track - root.wave-header - 126px, 48px, 96px);
+    private property <length> portrait-y: root.wave-header + 132px;
+    private property <length> portrait-height: max(0px, root.wave-track - root.portrait-y - 12px);
+    private property <bool> portrait-fits: root.portrait-height >= root.wave-art * 2;
+    out property <bool> portrait-visible: root.logged-in && root.foreground && root.wave-visible && root.wave-current
+        && !player.open && !News.open && Now.artwork && root.portrait-fits;
     // В плеере перемотка идёт с полной точностью. На неподвижном фоне
     // нет смысла рисовать заново весь экран, пока край полосы в том же пикселе.
     out property <length> progress-bar-width: player.open || !Now.has-track ? 0px
         : root.on-page ? max(0px, root.mini-width - 36px)
         : !root.started || root.wave-moving ? 0px
-        : max(0px, root.track-column - 2 * (root.track-edge + 62px));
+        : max(0px, root.track-column - 2 * (root.track-edge + 62px + 18px));
     property <length> page-bottom: root.nav-height + (root.show-mini ? 84px : 16px);
     in property <bool> login-retry;
     in property <string> login-code;
@@ -350,7 +368,11 @@ export component App inherits EdgeSwipeGuard {
     // Плеер что-то поменял: перечитать его состояние.
     callback refresh();
     out property <bool> queue-visible: player.queue-open && player.open;
-    changed queue-visible => { root.refresh(); }
+    out property <bool> details-visible: root.logged-in && root.foreground && player.open && !player.queue-open;
+    out property <bool> lyrics-visible: root.details-visible && Now.has-lyrics && (Now.lyrics-mode || player.lyrics-full);
+    // Один сигнал на переход, даже если одновременно закрыли очередь и вернулись к тексту.
+    private property <int> player-view: root.queue-visible ? 3 : root.lyrics-visible ? 2 : root.details-visible ? 1 : root.portrait-visible ? 4 : 0;
+    changed player-view => { root.refresh(); }
 
     // Шаг колеса волн: расстояние между центрами соседних карточек.
     // Три карточки целиком помещаются даже на узком экране. При повороте
@@ -391,18 +413,11 @@ export component App inherits EdgeSwipeGuard {
         // Нижние карточки колеса не заходят на вкладки (#120).
         clip: true;
 
-        property <bool> current: root.started && Now.has-track;
-        property <length> header-y: T.top + 4px;
-        property <length> usable: max(0px, self.height - T.top);
-        // Карусель держим у навигации и оставляем место кнопкам на коротких экранах.
-        property <length> wheel-y: root.wide-wave ? max(76px, (self.height - 176px) / 2)
-            : max(self.header-y + 238px, self.height - clamp(self.usable * 0.26, 142px, 202px));
-        // Место для рекомендаций оставляем до ответа сети, чтобы кнопка не уехала под пальцем.
-        property <length> track-y: root.wide-wave
-            ? min(max(self.header-y + 180px, self.height * 0.64), self.height - 66px)
-            : min(self.height - 66px, self.wheel-y - clamp(self.usable * 0.16,
-                self.current && self.wheel-y - self.header-y >= 280px ? 106px : 68px, 138px));
-        property <length> art-size: clamp(track-y - header-y - 126px, 48px, 96px);
+        property <bool> current: root.wave-current;
+        property <length> header-y: root.wave-header;
+        property <length> wheel-y: root.wave-wheel;
+        property <length> track-y: root.wave-track;
+        property <length> art-size: root.wave-art;
         property <length> play-y: track-y - art-size - 12px;
 
         // Под заголовком может оказаться самая яркая часть волны.
@@ -465,10 +480,8 @@ export component App inherits EdgeSwipeGuard {
                     font-weight: 900;
                     font-size: 56px;
                 }
-                property <length> portrait-y: wave.header-y + 132px;
-                property <length> portrait-height: max(0px, wave.track-y - portrait-y - 12px);
                 // Обложка перекрывает низ фото, на низком экране от него осталась бы одна голова.
-                property <bool> show-portrait: Now.artwork && Now.cutout.width > 0 && portrait-height >= wave.art-size * 2;
+                property <bool> show-portrait: Now.artwork && Now.cutout.width > 0 && root.portrait-fits;
                 property <bool> show-art: Now.artwork && wave.play-y >= wave.header-y + 84px;
                 property <length> name-y: show-portrait ? wave.header-y + 62px
                     : max(wave.header-y + 48px, (show-art ? wave.play-y : wave.track-y) - 78px);
@@ -498,9 +511,9 @@ export component App inherits EdgeSwipeGuard {
                 }
                 if playing-wave.show-portrait: TouchArea {
                     x: (parent.width - self.width) / 2;
-                    y: parent.portrait-y;
+                    y: root.portrait-y;
                     width: min(parent.width - 48px, self.height * 1.12);
-                    height: parent.portrait-height;
+                    height: root.portrait-height;
                     Image {
                         x: 0;
                         y: 0;
@@ -605,17 +618,18 @@ export component App inherits EdgeSwipeGuard {
                 Rectangle {
                     height: 30px; width: min(parent.width, label.preferred-width + 24px);
                     border-radius: 15px;
-                    background: info.pressed ? #ffffff22 : transparent;
+                    background: info.pressed ? #39343f : #14111b99;
+                    border-width: 1px; border-color: #ffffff19;
                     label := HorizontalLayout {
                         spacing: 6px; alignment: center;
-                        SignalMark { width: 14px; height: 14px; }
+                        SignalMark { y: 8px; width: 14px; height: 14px; }
                         Text {
                             text: Now.audio-format;
-                            color: #ffffffdc; font-size: 13px; font-weight: 600;
+                            color: #ffffffdc; font-size: 13px; font-weight: 600; vertical-alignment: center;
                             overflow: elide;
                         }
                         Path {
-                            width: 5px; height: 9px; viewbox-width: 6; viewbox-height: 10;
+                            y: 10.5px; width: 5px; height: 9px; viewbox-width: 6; viewbox-height: 10;
                             stroke: #ffffffaa; stroke-width: 1.5px; stroke-line-cap: round;
                             commands: "M1 1L5 5L1 9";
                         }
@@ -625,20 +639,23 @@ export component App inherits EdgeSwipeGuard {
             }
 
             // Плашка трека. Во время игры слева кружок паузы, справа кружок лайка.
-            Rectangle {
+            if Now.has-track || Now.loading || Now.status != "" || Now.wave-retry: Rectangle {
                 x: parent.edge + (wave.current ? 62px : 0px);
                 y: wave.track-y;
                 width: max(0px, parent.width - 2 * self.x);
                 height: 56px;
                 border-radius: 28px;
                 clip: true;
-                background: Now.wave-retry && plate-swipe.pressed ? #ffffff38 : #ffffff1a;
-                Rectangle {
-                    x: 0;
-                    width: Now.has-track ? parent.width * clamp(Now.progress, 0, 1) : 0px;
-                    y: parent.height - 3px;
-                    height: 3px;
-                    background: T.accent;
+                background: Now.wave-retry && plate-swipe.pressed ? #413b47 : #24202bce;
+                border-width: 1px; border-color: #ffffff18;
+                if wave.current: Rectangle {
+                    x: 18px; width: max(0px, parent.width - 36px);
+                    y: parent.height - 4px; height: 3px; border-radius: 1.5px;
+                    background: #ffffff20;
+                    Rectangle {
+                        x: 0; width: parent.width * clamp(Now.progress, 0, 1);
+                        border-radius: 1.5px; background: T.accent;
+                    }
                 }
                 if !Now.has-track: Text {
                     width: parent.width - 32px;
@@ -777,7 +794,8 @@ export component App inherits EdgeSwipeGuard {
                 width: 56px;
                 height: 56px;
                 border-radius: 28px;
-                background: heart.pressed ? #ffffff3d : #ffffff1a;
+                background: heart.pressed ? #413b47 : #24202bce;
+                border-width: 1px; border-color: #ffffff18;
                 accessible-role: button;
                 accessible-label: Now.liked ? "Убрать из любимых" : "Мне нравится";
                 accessible-action-default => { Now.like(); }
@@ -1070,6 +1088,7 @@ export component App inherits EdgeSwipeGuard {
         player := Player {
             width: root.width;
             height: root.height;
+            foreground: root.foreground;
             dragging: player-swipe.swiping;
             drag: player-swipe.swiping ? max(0px, player-swipe.current-position.y - player-swipe.pressed-position.y) : 0px;
             open-menu => { menu.open = true; }
@@ -1094,7 +1113,12 @@ export component App inherits EdgeSwipeGuard {
         width: root.width;
         height: root.height;
     }
-    PickSheet {
+    // Одна модель у трёх плиток плеера и у полного списка в шторке.
+    private property <{ first: int, end: int }> playlist-window: !root.foreground || !Now.artwork
+        ? { first: 0, end: 0 } : picker.visible ? { first: picker.first, end: picker.end }
+        : { first: 0, end: player.preview-count };
+    changed playlist-window => { Now.playlist-window(self.playlist-window.first, self.playlist-window.end); }
+    picker := PickSheet {
         width: root.width;
         height: root.height;
     }

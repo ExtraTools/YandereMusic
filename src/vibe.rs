@@ -520,8 +520,16 @@ fn tri_noise(mut p: [f32; 3], time: f32) -> f32 {
     smoothstep(0.0, 8.0, rz + (rz + z.sin() * 2.8).sin() * 2.2)
 }
 
-/// Искра в направлении `angle`: зависит только от угла и времени.
-fn spark(angle: f32, time: f32) -> f32 {
+/// Положение шва зависит только от угла. Тригонометрию считаем один раз.
+#[derive(Clone, Copy)]
+struct Direction {
+    idx: f32,
+    idx1: f32,
+    seam: f32,
+}
+
+fn direction(k: usize) -> Direction {
+    let angle = -std::f32::consts::PI + std::f32::consts::TAU * k as f32 / LUT as f32;
     let idx = (angle / PI_GL) / 2.0;
     // Тот же шум, повёрнутый на 3.1415: у шва угла первый шум рвётся, второй нет.
     let (s, c) = PI_GL.sin_cos();
@@ -529,8 +537,13 @@ fn spark(angle: f32, time: f32) -> f32 {
     let pa1 = (x * s + y * c).atan2(x * c - y * s);
     let idx1 = (pa1 / PI_GL) / 2.0;
     let idx21 = (pa1 / PI_GL + 1.0) / 2.0 * PI_GL;
-    let mut v = tri_noise([idx, 0.0, 0.0], time);
     let seam = smoothstep(0.9, 1.0, idx21.sin());
+    Direction { idx, idx1, seam }
+}
+
+fn spark(direction: Direction, time: f32) -> f32 {
+    let Direction { idx, idx1, seam } = direction;
+    let mut v = tri_noise([idx, 0.0, 0.0], time);
     if seam > 0.0 {
         v += (tri_noise([idx1, 0.0, idx1], time) - v) * seam;
     }
@@ -583,6 +596,7 @@ struct Renderer {
     axis: Vec<f32>,
     /// Место пикселя в таблице искры: отсчёт × `LUT_SUB` + доля.
     angle: Vec<u16>,
+    directions: Vec<Direction>,
     lut: Vec<f32>,
     grid_n: usize,
     /// Общий шум и шум трёх кругов в узлах сетки. NaN — узел в этом кадре ещё не считали.
@@ -643,6 +657,7 @@ impl Renderer {
             }).collect(),
             axis,
             angle,
+            directions: (0..LUT).map(direction).collect(),
             lut: vec![0.0; LUT + 1],
             grid_n,
             grids: std::array::from_fn(|_| vec![f32::NAN; grid_n * grid_n]),
@@ -711,6 +726,16 @@ impl Renderer {
     /// (x0, y0, x1, y1 в пикселях холста) и вне кругов пиксели остаются прозрачными.
     /// Возвращает закрашенный прямоугольник: x0, y0, x1, y1.
     fn render(&mut self, u: &Uniforms, circles: usize, opacity: f32, crop: [usize; 4]) -> [usize; 4] {
+        // Число слоёв постоянно весь кадр. Выбираем вариант цикла до обхода пикселей.
+        match circles {
+            0 => self.draw::<0>(u, opacity, crop),
+            1 => self.draw::<1>(u, opacity, crop),
+            2 => self.draw::<2>(u, opacity, crop),
+            _ => self.draw::<3>(u, opacity, crop),
+        }
+    }
+
+    fn draw<const N: usize>(&mut self, u: &Uniforms, opacity: f32, crop: [usize; 4]) -> [usize; 4] {
         let res = self.res;
         let [px0, py0, px1, py1] = self.painted;
         for row in py0..py1 {
@@ -718,9 +743,8 @@ impl Renderer {
         }
         let mut painted = [res, res, 0, 0];
         let time = u.time;
-        for (k, v) in self.lut.iter_mut().take(LUT).enumerate() {
-            let a = -std::f32::consts::PI + std::f32::consts::TAU * k as f32 / LUT as f32;
-            *v = spark(a, time);
+        for (v, &dir) in self.lut.iter_mut().zip(&self.directions) {
+            *v = spark(dir, time);
         }
         self.lut[LUT] = self.lut[0];
         for g in &mut self.grids {
@@ -750,12 +774,18 @@ impl Renderer {
                 dc: [u.colors[i + 3][0] - u.colors[i][0], u.colors[i + 3][1] - u.colors[i][1], u.colors[i + 3][2] - u.colors[i][2]],
             };
         }
-        let circles = circles.min(3);
+        let circles = N;
         let [x0, y0, x1, y1] = crop.map(|v| v.min(res));
 
         for row in y0..y1 {
             let uy = self.axis[res - 1 - row];
             let y = self.points[row];
+            // Вертикальная координата и цвет градиента общие для всей строки.
+            let levels = layers.map(|l| {
+                let ly = uy * l.scale + l.shift[1];
+                let m = ly * 2.0;
+                (ly * ly, [l.c1[0] + l.dc[0] * m, l.c1[1] + l.dc[1] * m, l.c1[2] + l.dc[2] * m])
+            });
             let mut cells = [Cell::default(); 4];
             for col in x0..x1 {
                 let ux = self.axis[col];
@@ -787,8 +817,8 @@ impl Renderer {
                     if len >= outer {
                         continue;
                     }
-                    let (lx, ly) = (ux * l.scale + l.shift[0], uy * l.scale + l.shift[1]);
-                    let llen = (lx * lx + ly * ly).sqrt();
+                    let lx = ux * l.scale + l.shift[0];
+                    let llen = (lx * lx + levels[i].0).sqrt();
                     let r0 = self.noise(i + 1, x, y, &mut cells[i + 1], &l, time);
                     let v0 = smoothstep(r0 + 0.1 + (l.sin_t + 1.0), r0, llen);
                     let a = v0 * smoothstep(outer, 0.5, len);
@@ -798,9 +828,8 @@ impl Renderer {
                     let d0 = (llen - r0).abs();
                     let glow = l.strength_base / (1.0 + d0 + d0 * 10.0);
                     let flash = if l.like == 0.0 { 0.0 } else { 0.6 * l.like * (1.0 - smoothstep(0.2, outer * 0.8, len)) };
-                    let m = ly * 2.0;
                     for (ch, value) in rgb.iter_mut().enumerate() {
-                        let col = (l.c1[ch] + l.dc[ch] * m + glow).clamp(0.0, 1.0) + flash;
+                        let col = (levels[i].1[ch] + glow).clamp(0.0, 1.0) + flash;
                         *value += (col - *value) * a;
                     }
                     alpha = alpha.max(a);
@@ -1197,6 +1226,33 @@ mod tests {
             let p999 = sorted[sorted.len() * 999 / 1000];
             println!("время {time}: средняя разница {mean:.2}, 99,9% пикселей не дальше {p999:.0} из 255");
             assert!(mean < 0.5 && p999 < 10.0, "время {time}: средняя {mean}, 99,9% — {p999}");
+        }
+    }
+
+    #[test]
+    fn crop_keeps_visible_pixels_and_clears_previous_frame() {
+        let n = 96;
+        let mut full = Renderer::new(n);
+        let mut part = Renderer::new(n);
+        let frames = replay();
+        for (i, layers, crop) in [
+            (10, 3, [0, 0, n, n]),
+            (70, 2, [10, 14, 85, 52]),
+            (110, 3, [22, 16, 94, 72]),
+            (130, 1, [12, 0, 73, 90]),
+            (150, 0, [0, 0, n, n]),
+        ] {
+            let frame = frames[i];
+            full.render(&frame, layers, OPACITY, [0, 0, n, n]);
+            part.render(&frame, layers, OPACITY, crop);
+            for (p, pixel) in part.canvas.iter().enumerate() {
+                let (x, y) = (p % n, p / n);
+                if (crop[0]..crop[2]).contains(&x) && (crop[1]..crop[3]).contains(&y) {
+                    assert_eq!(*pixel, full.canvas[p], "кадр {i}, пиксель {x}×{y}");
+                } else {
+                    assert_eq!(pixel.a, 0, "след прошлого кадра в {x}×{y}");
+                }
+            }
         }
     }
 

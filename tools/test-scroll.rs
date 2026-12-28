@@ -314,7 +314,19 @@ fn check_panel(ui: &App, w: u32, h: u32) {
                     assert!(!snap.as_bytes().is_empty());
                     tap(28., 52.);
                     assert_eq!(ui.global::<Prof>().get_screen(), 2);
-                    println!("{w}×{h} · лайки, меню, профиль и экран обновлений прошли");
+                    // Скрылась клавиатура. Первое нажатие в освободившейся
+                    // области должно сразу попасть на вкладку, даже с анимациями.
+                    let taller = y + 168.;
+                    win.dispatch_event(WindowEvent::Resized {
+                        size: slint::LogicalSize::new(x, taller),
+                    });
+                    selected.set(-1);
+                    tap(x * 0.50, taller - 36.);
+                    assert_eq!(
+                        selected.get(), 4,
+                        "закрытая панель забрала нажатие при изменении высоты"
+                    );
+                    println!("{w}×{h} · лайки, меню, профиль, обновления и изменение высоты прошли");
                     slint::quit_event_loop().unwrap();
                 }
                 _ => {}
@@ -603,6 +615,38 @@ fn track_y(h: u32, playing: bool) -> f32 {
     wheel - (free * 0.16).clamp(if playing { 106. } else { 68. }, 138.)
 }
 
+/// Регистрирует обращения самой разметки. Контроль одних запросов обложек
+/// не обнаружит создание невидимых компонентов для всех 500 строк.
+#[derive(Default)]
+struct ObservedRows {
+    seen: std::cell::RefCell<std::collections::BTreeSet<usize>>,
+    notify: slint::ModelNotify,
+}
+
+impl slint::Model for ObservedRows {
+    type Data = Row;
+
+    fn row_count(&self) -> usize { 500 }
+
+    fn row_data(&self, index: usize) -> Option<Row> {
+        if index >= self.row_count() { return None; }
+        self.seen.borrow_mut().insert(index);
+        Some(Row::default())
+    }
+
+    fn model_tracker(&self) -> &dyn slint::ModelTracker {
+        &self.notify
+    }
+}
+
+impl ObservedRows {
+    fn check(&self, expected: usize) {
+        let seen = self.seen.take();
+        assert!(seen.contains(&expected), "нет видимой строки {expected}");
+        assert!(seen.len() <= 24, "запрошено {} строк за один показ", seen.len());
+    }
+}
+
 fn check_controls(ui: &App, w: u32, h: u32) {
     ui.set_wave_ready(true);
     ui.set_tab(0);
@@ -623,10 +667,33 @@ fn check_controls(ui: &App, w: u32, h: u32) {
     let signal = Rc::new(Cell::new(""));
     let now = ui.global::<Now>();
     now.set_wave_retry(true);
+    let jump = Rc::new(Cell::new(-1));
+    now.on_jump({
+        let jump = jump.clone();
+        move |i| jump.set(i)
+    });
+    now.on_retry_lyrics({
+        let signal = signal.clone();
+        move || signal.set("повтор текста")
+    });
+    let queue_rows = Rc::new(ObservedRows::default());
+    let playlists = Rc::new(ObservedRows::default());
+    let mut queue_step = 0;
+    let mut scrolled = (0, 0);
     let queue_window = Rc::new(Cell::new((0, 0)));
     now.on_queue_window({
         let range = queue_window.clone();
         move |first, end| range.set((first, end))
+    });
+    let playlist_window = Rc::new(Cell::new((0, 0)));
+    now.on_playlist_window({
+        let range = playlist_window.clone();
+        move |first, end| range.set((first, end))
+    });
+    let picked = Rc::new(Cell::new(-1));
+    ui.global::<Pages>().on_pick({
+        let picked = picked.clone();
+        move |i| picked.set(i)
     });
     let sleep = Rc::new(Cell::new((0, false)));
     now.on_start_timer({
@@ -694,17 +761,59 @@ fn check_controls(ui: &App, w: u32, h: u32) {
             }
             2 => {
                 assert_eq!(ui.get_progress_bar_width(), 0., "точная позиция в плеере");
+                assert!(ui.get_details_visible() && !ui.get_lyrics_visible());
+                assert!(!ui.get_portrait_visible(), "фото за плеером не нужно");
+                now.set_has_lyrics(true);
+                tap(x / 2., base + 262.);
+                assert!(ui.get_lyrics_visible(), "текст доступен на паузе");
+                ui.set_foreground(false);
+                assert!(!ui.get_details_visible() && !ui.get_lyrics_visible());
+                ui.set_foreground(true);
+                now.set_lyrics_failed(true);
+                let _ = win.take_snapshot().unwrap();
+                tap(x / 2., (top + base) / 2. + 43.);
+                assert_eq!(signal.replace(""), "повтор текста");
+                now.set_lyrics_failed(false);
                 tap(x - 24., 48.);
                 assert!(ui.get_queue_visible(), "кнопка очереди");
-                now.set_queue(ModelRc::new(VecModel::from(vec![Row::default(); 30])));
+                assert!(!ui.get_details_visible() && !ui.get_lyrics_visible());
+                now.set_queue(ModelRc::from(queue_rows.clone()));
             }
             3 => {
                 let (first, end) = queue_window.get();
-                assert_eq!(first, 0);
-                assert!((3..20).contains(&end), "запрос обложек за пределами окна: {end}");
+                queue_step += 1;
+                match queue_step {
+                    1 => {
+                        queue_rows.check(0);
+                        assert_eq!(first, 0);
+                        assert!((3..20).contains(&end), "окно обложек {first}..{end}");
+                        win.dispatch_event(WindowEvent::PointerScrolled {
+                            position: LogicalPosition::new(x / 2., y / 2.),
+                            delta_x: 0.,
+                            delta_y: -180. * 68.,
+                        });
+                        return;
+                    }
+                    2 => {
+                        queue_rows.check(182);
+                        assert!(first > 0 && end - first < 20);
+                        scrolled = (first, end);
+                        ui.set_foreground(false);
+                        return;
+                    }
+                    3 => {
+                        assert_eq!((first, end), (0, 0), "обложки очереди в фоне");
+                        ui.set_foreground(true);
+                        return;
+                    }
+                    _ => assert_eq!((first, end), scrolled, "потеря позиции очереди"),
+                }
+                tap(x / 2., 72. + 168. + 68. * 2. + 32.);
+                assert_eq!(jump.get(), 182, "индекс трека после прокрутки и возврата");
+                assert!(!ui.get_queue_visible() && ui.get_lyrics_visible());
+                now.set_lyrics_mode(false);
                 tap(24., 48.);
-                assert!(!ui.get_queue_visible());
-                tap(24., 48.);
+                assert!(!ui.get_details_visible());
                 now.set_has_track(false);
                 ui.set_started(false);
                 ui.set_system_motion(true);
@@ -795,7 +904,34 @@ fn check_controls(ui: &App, w: u32, h: u32) {
             19 => {
                 tap(x / 2., y - 44.);
                 assert!(sleep.get().1, "таймер до конца трека");
-                println!("{w}×{h} · волна, лайк, очередь, анимация, эквалайзер, настройки, таймер и поиск прошли");
+                now.set_playlists(ModelRc::from(playlists.clone()));
+                pages.set_pick_open(true);
+            }
+            20 => {
+                playlists.check(0);
+                let (first, end) = playlist_window.get();
+                assert_eq!(first, 0);
+                assert!((3..20).contains(&end), "лишние обложки плейлистов: {end}");
+                win.dispatch_event(WindowEvent::PointerScrolled {
+                    position: LogicalPosition::new(x / 2., y / 2.),
+                    delta_x: 0.,
+                    delta_y: -720.,
+                });
+            }
+            21 => {
+                playlists.check(12);
+                let (first, end) = playlist_window.get();
+                assert!(first > 0 && end - first < 20, "окно плейлистов {first}..{end}");
+                tap(x / 2., 24. + 76. + 72. * 2. + 36.);
+                assert_eq!(picked.get(), 12, "индекс плейлиста после прокрутки");
+                assert!(!pages.get_pick_open());
+            }
+            22 => {
+                now.set_artwork(false);
+            }
+            23 => {
+                assert_eq!(playlist_window.get(), (0, 0), "окно должно освободить обложки");
+                println!("{w}×{h} · волна, лайк, очередь, плейлисты, анимация, эквалайзер, настройки, таймер и поиск прошли");
                 slint::quit_event_loop().unwrap();
             }
             _ => {}
@@ -945,6 +1081,7 @@ fn check_signal(ui: &App, w: u32, h: u32) {
     });
     let timer = slint::Timer::default();
     let weak = ui.as_weak();
+    let mut first_frame_deadline = std::time::Instant::now();
     let mut tick = 0;
     ui.show().unwrap();
     timer.start(
@@ -973,8 +1110,14 @@ fn check_signal(ui: &App, w: u32, h: u32) {
                     now.set_remote_device_active(true);
                     assert!(now.get_audio_format().is_empty());
                     now.set_remote_device_active(false);
+                    first_frame_deadline = std::time::Instant::now() + Duration::from_secs(2);
                 }
                 1 => {
+                    // После первой тяжёлой отрисовки Slint может сначала вызвать
+                    // просроченный тестовый таймер, а уже затем таймер фона.
+                    if count == 0 && std::time::Instant::now() < first_frame_deadline {
+                        return;
+                    }
                     assert!(count > 0, "таймер волны не запустился");
                     let img = win.take_snapshot().unwrap();
                     let pixel = |x: u32, y: u32| img.as_slice()[(y * w + x) as usize];

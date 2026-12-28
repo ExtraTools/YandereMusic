@@ -1071,7 +1071,8 @@ component SunButton inherits Rectangle {
 }
 
 export component RadioHome inherits Rectangle {
-    property <bool> active: App.has-track && (App.playing || (!App.user-paused && App.loading));
+    // При паузе кнопка остаётся под указателем, пока у трека есть позиция.
+    property <bool> active: App.has-track && (App.playing || App.position > 0 || (!App.user-paused && App.loading));
     property <bool> context: App.has-track && App.wave-context;
     property <length> tray: clamp(self.height * 0.225, 112px, 178px);
     property <length> scene: self.height - tray;
@@ -1084,7 +1085,9 @@ export component RadioHome inherits Rectangle {
         x0: max(0, -canvas-x / canvas),
         y0: max(0, -canvas-y / canvas),
         x1: min(1, (root.width - canvas-x) / canvas),
-        y1: min(1, (root.height - canvas-y) / canvas),
+        // С 78% высоты изображение закрыто непрозрачным фоном. Два пикселя
+        // для интерполяции добавляет обработчик vibe-crop.
+        y1: min(1, (root.height * 0.78 - canvas-y) / canvas),
     };
     changed crop => { App.vibe-crop(crop.x0, crop.y0, crop.x1, crop.y1); }
     init => {
@@ -1184,7 +1187,8 @@ export component RadioHome inherits Rectangle {
             x: root.active ? parent.height + 8px : 0px;
             width: parent.width - self.x * 2;
             border-radius: self.height / 2;
-            background: details.has-hover ? #383139cc : #221d24e0;
+            background: details.has-hover ? #403946 : #24202bce;
+            border-width: 1px; border-color: #ffffff19;
             clip: true;
             if !root.active: Cover {
                 x: 7px;
@@ -1208,18 +1212,21 @@ export component RadioHome inherits Rectangle {
                 clicked => { App.open-fullscreen(0); }
             }
             if root.active && App.duration > 0: Rectangle {
-                x: 0;
-                y: parent.height - 3px;
-                height: 3px;
-                width: parent.width * clamp(App.position / App.duration, 0, 1);
-                background: #ffe000;
+                x: 18px; width: parent.width - 36px;
+                y: parent.height - 4px; height: 3px; border-radius: 1.5px;
+                background: #ffffff20;
+                Rectangle {
+                    x: 0; width: parent.width * clamp(App.position / App.duration, 0, 1);
+                    border-radius: 1.5px; background: #ffeb00;
+                }
             }
         }
         Rectangle {
             x: parent.width - self.width;
             width: parent.height;
             border-radius: self.width / 2;
-            background: heart.has-hover ? #494048be : root.active ? #221d24e0 : transparent;
+            background: heart.has-hover ? #494048be : root.active ? #24202bce : transparent;
+            border-width: root.active ? 1px : 0px; border-color: #ffffff19;
             Icon {
                 source: App.liked ? Icons.liked : Icons.like;
                 size: root.unit * 0.43;
@@ -1228,6 +1235,36 @@ export component RadioHome inherits Rectangle {
                 animate transform-scale { duration: App.motion ? 140ms : 0ms; }
             }
             heart := TouchArea { mouse-cursor: pointer; clicked => { App.like(); } }
+        }
+    }
+
+    if root.active && App.track-format != "" && root.center-y + 2.61 * root.unit + 46px <= root.scene: Rectangle {
+        y: root.center-y + 2.61 * root.unit + 10px;
+        height: 30px; width: min(root.width - 32px, info.preferred-width + 26px);
+        border-radius: 15px;
+        background: quality.has-hover ? #37323c : #14111b99;
+        border-width: 1px; border-color: #ffffff19;
+        accessible-role: button;
+        accessible-label: T.t("Настройки звука") + ". " + App.track-format;
+        accessible-action-default => { App.eq-open = !App.eq-open; }
+        info := HorizontalLayout {
+            spacing: 7px; alignment: center;
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 15px; height: 14px;
+                for level[i] in [0.3, 0.64, 1, 0.46, 0.72]: Rectangle {
+                    x: i * 3px; height: parent.height * level;
+                    width: 2px; border-radius: 1px; background: #ffeb00;
+                }
+            }
+            Text {
+                text: App.track-format; color: #ffffffe6; font-size: 13px;
+                font-weight: 600; overflow: elide; vertical-alignment: center;
+            }
+        }
+        quality := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { App.eq-open = !App.eq-open; }
         }
     }
 

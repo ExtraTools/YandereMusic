@@ -12,6 +12,7 @@ mod downloads;
 mod fullscreen;
 mod keys;
 mod light;
+mod lyric_timing;
 mod menus;
 mod modals;
 mod nav;
@@ -99,13 +100,17 @@ impl Ctx {
     }
 
     fn track_item(&self, t: &Track) -> TrackItem {
+        Self::make_track_item(t, self.ui().global::<App>().get_classic())
+    }
+
+    fn make_track_item(t: &Track, classic: bool) -> TrackItem {
         TrackItem {
             id: t.id.as_str().into(),
-            title: t.title.clone().into(),
-            version: t.version.clone().into(),
-            artists: t.artists.clone().into(),
-            album: t.album_title.clone().into(),
-            duration: if self.ui().global::<App>().get_classic() { classic::m_ss(t.duration_ms / 1000) } else { mm_ss(t.duration_ms) }.into(),
+            title: t.title.as_str().into(),
+            version: t.version.as_str().into(),
+            artists: t.artists.as_str().into(),
+            album: t.album_title.as_str().into(),
+            duration: if classic { classic::m_ss(t.duration_ms / 1000) } else { mm_ss(t.duration_ms) }.into(),
             cover: Image::default(),
             explicit: t.explicit,
             best: t.best,
@@ -154,12 +159,31 @@ impl Ctx {
         ModelRc::from(CoverModel::new(&self.images, rows))
     }
 
-    fn track_model(self: &Rc<Self>, tracks: &[Track]) -> ModelRc<TrackItem> {
-        let model = Rc::new(VecModel::from(tracks.iter().map(|t| self.track_item(t)).collect::<Vec<_>>()));
-        for (i, t) in tracks.iter().enumerate() {
-            self.load_cover(&model, i, t.cover.as_deref(), 40.0, |r, img| r.cover = img);
-        }
-        ModelRc::from(model)
+    fn covered_track(track: &Track, classic: bool, px: u32) -> (TrackItem, Vec<covers::Cover<TrackItem>>) {
+        let cover = track.cover.as_deref().filter(|uri| !uri.is_empty()).map(|uri| covers::Cover {
+            url: yamusic_core::api::pic(uri, px),
+            px,
+            set: |row: &mut TrackItem, image| row.cover = image,
+        });
+        (Self::make_track_item(track, classic), cover.into_iter().collect())
+    }
+
+    /// Обложка нужна только при чтении строки видимым компонентом.
+    fn track_model(&self, tracks: &[Track]) -> ModelRc<TrackItem> {
+        let px = self.size_for(40.0);
+        let classic = self.ui().global::<App>().get_classic();
+        let rows = tracks.iter().map(|t| Self::covered_track(t, classic, px)).collect();
+        ModelRc::from(CoverModel::new(&self.images, rows))
+    }
+
+    /// Одна ссылка на очередь ядра. Не создаём строки, списки исполнителей
+    /// и адреса обложек для всей очереди на каждой смене трека.
+    fn queue_model(&self, tracks: std::sync::Arc<[Track]>) -> ModelRc<TrackItem> {
+        let px = self.size_for(40.0);
+        let classic = self.ui().global::<App>().get_classic();
+        ModelRc::from(CoverModel::window(&self.images, tracks.len(), move |i| {
+            Self::covered_track(&tracks[i], classic, px)
+        }))
     }
 }
 

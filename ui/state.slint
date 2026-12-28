@@ -271,6 +271,8 @@ export global App {
     in property <[LyricLine]> lyrics;
     in property <int> lyric-current: -1;
     in property <bool> lyrics-loading;
+    in property <bool> lyrics-failed;
+    callback retry-lyrics();
     in property <string> lyrics-writers;
     in property <string> lyrics-source;
     // Стадия текста, как SyncLyricsScroller: 0 вступление, 1 отсчёт перед первой строкой, 2 строки, 3 финал.

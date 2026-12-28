@@ -62,6 +62,7 @@ export struct Row {
     subtitle: string,
     cover: image,
     explicit: bool,
+    duration: string,
 }
 
 /// Карточка исполнителя под плеером.
@@ -126,6 +127,8 @@ export global Now {
     in property <int> repeat;
     in property <bool> shuffle;
     in property <bool> has-lyrics;
+    in property <bool> lyrics-failed;
+    callback retry-lyrics();
     in property <[string]> lyrics;
     // Строка, которая поётся сейчас; -1 — текст без времени.
     in property <int> lyric: -1;
@@ -135,6 +138,7 @@ export global Now {
     in property <[Row]> playlists;
     in property <[Row]> queue;
     callback queue-window(int, int);
+    callback playlist-window(int, int);
     // 0 автоматическое, 1 превосходное, 2 оптимальное, 3 экономичное.
     in property <int> quality;
     in property <bool> timer-on;
@@ -249,52 +253,66 @@ export component Cover inherits Rectangle {
     }
 }
 
-/// Трек в списке: обложка 52, название, исполнители и «ещё».
+/// Общая строка очереди и похожих треков. Время известно из метаданных трека.
 export component TrackRow inherits Rectangle {
     in property <Row> item;
     in property <color> fg: #fff;
     callback clicked();
     height: 64px;
     accessible-role: button;
-    accessible-label: root.item.title + ", " + root.item.subtitle;
+    accessible-label: root.item.title + ", " + root.item.subtitle + " " + root.item.duration;
     accessible-action-default => { root.clicked(); }
     background: touch.pressed ? root.fg.with-alpha(0.10) : transparent;
-    Cover {
-        x: T.gutter;
-        y: 6px;
-        width: 52px;
-        height: 52px;
-        visible: Now.artwork;
+    border-radius: 14px;
+    if Now.artwork: Cover {
+        x: T.gutter; y: 6px;
+        width: 52px; height: 52px; radius: 12px;
         source: root.item.cover;
     }
-    Text {
-        x: Now.artwork ? 80px : T.gutter;
-        y: 12.8px;
-        width: max(0px, root.width - self.x - 24px);
-        text: (Now.saved(root.item.local-key, Now.catalog-revision) ? "✓  " : "") + root.item.title;
-        color: root.fg;
-        font-size: 17px;
-        font-weight: 500;
-        overflow: elide;
+    meta := Rectangle {
+        x: Now.artwork ? T.gutter + 64px : T.gutter;
+        width: max(0px, duration-label.x - self.x - 12px);
+        height: 44px;
+        HorizontalLayout {
+            y: 0px; height: 23px;
+            alignment: start; spacing: 5px;
+            if Now.saved(root.item.local-key, Now.catalog-revision): Image {
+                y: 4px; width: 15px; height: 15px;
+                source: Now.icons.check; colorize: T.accent;
+            }
+            Text {
+                text: root.item.title;
+                color: root.fg; font-size: 16px; font-weight: 600;
+                overflow: elide; vertical-alignment: center;
+            }
+            if root.item.explicit: Image {
+                y: 4.5px; width: 14px; height: 14px;
+                source: Now.icons.explicit; colorize: root.fg.with-alpha(0.70);
+            }
+        }
+        Text {
+            y: 24px; width: meta.width;
+            text: root.item.subtitle;
+            color: root.fg.with-alpha(0.72);
+            font-size: 14px; overflow: elide;
+        }
     }
-    Text {
-        x: Now.artwork ? 80px : T.gutter;
-        y: 34.9px;
-        width: max(0px, root.width - self.x - 24px);
-        text: root.item.subtitle;
-        color: root.fg.transparentize(0.27);
-        font-size: 14px;
-        overflow: elide;
+    duration-label := Text {
+        x: root.width - self.width - T.gutter;
+        text: root.item.duration;
+        font-size: 13px; font-weight: 500;
+        color: root.fg.with-alpha(0.70);
     }
-    touch := TouchArea {
-        clicked => { root.clicked(); }
-    }
+    touch := TouchArea { clicked => { root.clicked(); } }
 }
 
 /// Нижняя шторка. Закрывается тапом мимо и «Назад».
 export component Sheet inherits Rectangle {
     in-out property <bool> open;
     in property <length> panel-height;
+    in property <length> top-inset: T.top;
+    out property <length> scroll-offset: -list.content-y;
+    out property <length> viewport: list.height;
     in property <color> panel-color: T.sheet;
     // Шторка с циферблатом оставляет жест закрытия только над регулятором.
     in property <length> swipe-height: root.panel-height + T.bottom;
@@ -321,13 +339,16 @@ export component Sheet inherits Rectangle {
         }
         panel := Rectangle {
             x: (root.width - self.width) / 2;
-            y: (root.open ? root.height - self.height : root.height) + root.drag;
-            animate y {
+            // Двигаем только открытую часть шторки. При первом замере окна
+            // и при повороте закрытая шторка сразу остаётся за нижним краем.
+            property <float> reveal: root.open ? max(0, 1 - root.drag / max(1px, self.height)) : 0;
+            y: root.height - self.height * self.reveal;
+            animate reveal {
                 duration: swipe.swiping ? 0ms : T.slide;
                 easing: ease-out;
             }
             width: min(root.width, 520px);
-            height: min(root.panel-height + T.bottom, max(0px, root.height - T.top));
+            height: min(root.panel-height + T.bottom, max(0px, root.height - root.top-inset));
             background: root.panel-color;
             border-top-left-radius: 28px;
             border-top-right-radius: 28px;
@@ -422,12 +443,18 @@ export component MiniPlayer inherits Rectangle {
     property <color> ink: root.immersive ? #fff : T.fg;
     property <color> accent: root.immersive ? T.accent : T.mark;
     property <bool> show-cover: Now.artwork && root.width >= 250px;
+    property <string> byline: Now.artists != "" ? Now.artists : Now.artist;
+    property <color> base: root.immersive && !T.amoled ? #1a1a1f : T.mini;
+    // Ограничиваем яркость заливки даже для белой обложки.
+    property <color> glow: T.amoled || !root.show-cover ? root.base
+        : Now.bg.mix(root.base, root.immersive || T.dark
+            ? min(0.32, 44 / max(1, Now.bg.red, Now.bg.green, Now.bg.blue)) : 0.13);
     property <length> text-left: root.show-cover ? 66px : 16px;
     callback open();
     height: 64px;
     border-radius: 20px;
     clip: true;
-    background: root.immersive ? #18181cf5 : T.mini;
+    background: @linear-gradient(105deg, root.glow, root.base 88%);
     border-width: 1px;
     border-color: root.immersive ? #ffffff1a : T.line;
     Rectangle {
@@ -462,7 +489,7 @@ export component MiniPlayer inherits Rectangle {
             }
             Text {
                 x: root.text-left;
-                y: 10px;
+                y: root.byline == "" && !Now.downloaded ? 20px : 10px;
                 width: max(0px, parent.width - self.x);
                 text: Now.title;
                 color: root.ink;
@@ -479,7 +506,7 @@ export component MiniPlayer inherits Rectangle {
                 x: root.text-left + (Now.downloaded ? 18px : 0px);
                 y: 33px;
                 width: max(0px, parent.width - self.x);
-                text: Now.artists != "" ? Now.artists : Now.artist;
+                text: root.byline;
                 color: root.ink.with-alpha(0.76);
                 font-size: T.caption;
                 overflow: elide;
@@ -526,11 +553,11 @@ export component MiniPlayer inherits Rectangle {
             animate width { duration: T.quick; easing: ease-out; }
             height: self.width;
             border-radius: self.width / 2;
-            background: root.ink.with-alpha(0.12);
+            background: play.pressed ? T.accent-down : T.accent;
             Image {
                 width: 24px; height: 24px;
                 source: Now.playing ? Now.icons.pause : Now.icons.play;
-                colorize: root.ink;
+                colorize: #121214;
             }
         }
         play := TouchArea { clicked => { Now.play-pause(); } }
@@ -704,11 +731,13 @@ component SignalCard inherits Rectangle {
         if Now.signal.codec != "": Text {
             text: Now.signal.codec;
             font-family: T.display-font;
+            vertical-alignment: center;
             font-size: 32px; font-weight: 800; color: T.accent;
         }
         if Now.signal.rate != "": Text {
             text: Now.signal.rate;
             font-family: T.display-font;
+            vertical-alignment: center;
             font-size: 21px; font-weight: 700; color: white;
         }
     }

@@ -324,6 +324,8 @@ fn run() -> Result<(), slint::PlatformError> {
     // В фоне и на паузе таймер позиции стоит. Команды приходят через notify.
     let weak = ui.as_weak();
     let queue = queue::bind(&ui);
+    ui.global::<Now>().on_retry_lyrics(now::retry_lyrics);
+    ui.global::<Now>().on_playlist_window(now::playlist_window);
     let last_signal = std::cell::Cell::new(None);
     let timer = Rc::new(slint::Timer::default());
     ui.on_refresh(move || {
@@ -628,7 +630,7 @@ fn update_position(ui: &App, clock: &progress::Clock, position: f32, duration: f
     if clock.position_changed(position) {
         now.set_position_text(now::time(position).into());
     }
-    now.set_lyric(now::lyric_at(position));
+    if ui.get_lyrics_visible() { now.set_lyric(now::lyric_at(position)); }
     now.set_timer_on(sleep.is_some());
     now.set_timer_after_track(matches!(sleep, Some(SleepTimer::AfterTrack(_))));
     let left = match sleep {
@@ -665,6 +667,9 @@ fn sync(ui: &App, player: &Player, s: &Shared, wave: &RefCell<Option<wave_gl::Wa
     if s.playing || (s.loading && !s.paused && s.track.is_some()) {
         ui.set_started(true);
         warn_no_plus(s);
+    }
+    if ui.get_details_visible() || ui.get_portrait_visible() {
+        now::sync_details();
     }
     now.set_liked(s.track.as_ref().is_some_and(|t| player.is_liked(&t.id)));
     now.set_duration_text(now::time(s.duration.max(0.0)).into());

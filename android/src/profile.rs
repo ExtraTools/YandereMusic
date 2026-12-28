@@ -34,11 +34,11 @@ fn apply_saving(ui: &App, config: &yamusic_core::config::Config) {
         crate::request_refresh();
         if art {
             refresh_avatar(ui);
-            crate::now::refresh_art();
             crate::pages::refresh_art();
         } else {
             crate::IMAGES.with(|images| images.reset());
         }
+        crate::now::refresh_art();
     }
 }
 

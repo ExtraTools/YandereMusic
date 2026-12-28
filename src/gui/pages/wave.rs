@@ -594,6 +594,9 @@ pub(super) fn bind(app: &App) {
             let hi = |v: f32| (v * side + 2.0).clamp(0.0, side).ceil() as usize;
             let crop = [lo(x0), lo(y0), hi(x1), hi(y1)];
             let mut st = c.st.borrow_mut();
+            // При изменении размера окна несколько положений границы попадают
+            // в один пиксель холста. Не будим остановившуюся волну повторно.
+            if st.wave.vibe.crop == crop { return; }
             st.wave.vibe.crop = crop;
             if let Some(h) = &st.wave.vibe.handle {
                 h.send(crate::vibe::Msg::Crop(crop));

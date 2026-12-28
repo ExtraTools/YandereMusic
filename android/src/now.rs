@@ -1,7 +1,9 @@
 //! Что играет: картинки трека, текст песни, исполнители, похожие треки и плейлисты для плеера.
-//! Качается в фоне при смене трека, состояние живёт в UI-потоке.
+//! Картинки и подробности запрашиваются в фоне по мере показа. Состояние живёт в UI-потоке.
 
-use crate::covers::Images;
+mod details;
+
+use crate::covers::{Images, RowArt};
 use crate::{App, ArtistCard, DeviceRow, Now, Row};
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 use std::cell::RefCell;
@@ -42,6 +44,11 @@ pub(crate) fn track_signal((origin, info): (AudioOrigin, SignalInfo)) -> crate::
     }
 }
 
+struct ArtistLink {
+    id: String,
+    cover: Option<String>,
+}
+
 struct State {
     ui: slint::Weak<App>,
     api: Arc<Api>,
@@ -49,11 +56,13 @@ struct State {
     uid: String,
     track: Option<Track>,
     synced: crate::progress::Lyrics,
-    artists: Vec<String>,
+    details: details::Details,
+    artists: Vec<ArtistLink>,
     liked_artists: HashSet<String>,
     disliked_artists: HashSet<String>,
     similar: Vec<Track>,
-    playlists: Vec<Playlist>,
+    playlists: Arc<[Playlist]>,
+    playlist_art: RowArt,
     devices: Vec<api::ynison::Device>,
     devices_seq: u64,
 }
@@ -86,17 +95,20 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     NOW.with(|n| n.borrow_mut().as_mut().map(f))
 }
 
-/// Ответ из фонового потока: применить, только если трек всё ещё тот же.
-fn deliver<T: Send + 'static>(session: crate::Session, id: String, res: api::Res<T>, what: &'static str, f: impl FnOnce(&mut State, &App, T) + Send + 'static) {
+/// Для ответа нужны и та же сессия окна, и тот же экземпляр трека.
+fn deliver<T: Send + 'static>(
+    session: crate::Session,
+    ticket: std::sync::Weak<()>,
+    res: api::Res<T>,
+    what: &'static str,
+    f: impl FnOnce(&mut State, &App, Option<T>) + Send + 'static,
+) {
     session.post(move || {
-        with(|s| match res {
-            Ok(v) if s.track.as_ref().is_some_and(|t| t.id == id) => {
-                if let Some(ui) = s.ui.upgrade() {
-                    f(s, &ui, v);
-                }
-            }
-            Ok(_) => {}
-            Err(e) => log(format!("{what}: {e}")),
+        if ticket.strong_count() == 0 { return; }
+        with(|s| {
+            let Some(ui) = s.ui.upgrade() else { return };
+            let value = res.map_err(|e| log(format!("{what}: {e}"))).ok();
+            f(s, &ui, value);
         });
     });
 }
@@ -107,6 +119,8 @@ pub fn clear(ui: &App) {
     let now = ui.global::<Now>();
     now.set_has_track(false);
     now.set_track_id("".into());
+    now.set_lyrics_failed(false);
+    now.set_lyrics_mode(false);
     now.set_toast("".into());
     now.set_lyrics(ModelRc::default());
     now.set_artist_cards(ModelRc::default());
@@ -128,11 +142,13 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
             uid: String::new(),
             track: None,
             synced: Default::default(),
+            details: Default::default(),
             artists: Vec::new(),
             liked_artists: HashSet::new(),
             disliked_artists: HashSet::new(),
             similar: Vec::new(),
-            playlists: Vec::new(),
+            playlists: Arc::default(),
+            playlist_art: RowArt::default(),
             devices: Vec::new(),
             devices_seq: 0,
         })
@@ -185,15 +201,44 @@ fn load_playlists(s: &State) {
 
 pub fn refresh_art() {
     with(|s| {
-        if let (Some(ui), Some(t)) = (s.ui.upgrade(), s.track.as_ref()) {
-            load_art(s, &ui, t);
+        s.details.reset_art();
+        let Some(ui) = s.ui.upgrade() else { return };
+        let now = ui.global::<Now>();
+        if !now.get_artwork() {
+            // Отдельные ссылки у Slint могут пережить сброс общего кэша.
+            ART_GENERATION.set(ART_GENERATION.get().wrapping_add(1));
+            for pic in [Pic::Cover, Pic::CoverBig, Pic::Avatar, Pic::Cutout] {
+                set_pic(&now, pic, Image::default());
+            }
+            let cards = now.get_artist_cards();
+            for (i, mut card) in cards.iter().enumerate() {
+                card.photo = Image::default();
+                cards.set_row_data(i, card);
+            }
+            let similar = now.get_similar();
+            for (i, mut row) in similar.iter().enumerate() {
+                row.cover = Image::default();
+                similar.set_row_data(i, row);
+            }
+        } else if let Some(t) = s.track.as_ref() {
+            load_art(s, &ui, t, Art::Preview);
         }
     });
+    sync_details();
 }
 
-fn load_art(s: &State, ui: &App, t: &Track) {
-    let generation = ART_GENERATION.get().wrapping_add(1);
-    ART_GENERATION.set(generation);
+enum Art {
+    Preview,
+    Portrait,
+    Player,
+}
+
+fn load_art(s: &State, ui: &App, t: &Track, part: Art) {
+    if matches!(part, Art::Preview) {
+        ART_GENERATION.set(ART_GENERATION.get().wrapping_add(1));
+    }
+    if !ui.global::<Now>().get_artwork() { return; }
+    let generation = ART_GENERATION.get();
     let px = |dp: f32| (dp * ui.window().scale_factor()).round() as u32;
     let image = |s: &State, uri: Option<&String>, size: u32, pic: Pic| {
         let Some(uri) = uri else { return };
@@ -211,6 +256,18 @@ fn load_art(s: &State, ui: &App, t: &Track) {
         }
     };
     let first = t.artist_list.first();
+    match part {
+        Art::Player => {
+            image(s, t.cover.as_ref(), px(355.0), Pic::CoverBig);
+            image(s, first.and_then(|a| a.cover.as_ref()), px(52.0), Pic::Avatar);
+            return;
+        }
+        Art::Portrait => {
+            image(s, first.and_then(|a| a.cutout.as_ref()), px(355.0), Pic::Cutout);
+            return;
+        }
+        Art::Preview => {}
+    }
     if let Some(uri) = &t.cover {
         let size = px(52.0).clamp(1, 192);
         let now = ui.global::<Now>();
@@ -221,21 +278,20 @@ fn load_art(s: &State, ui: &App, t: &Track) {
         }
     }
     image(s, t.cover.as_ref(), px(96.0), Pic::Cover);
-    image(s, t.cover.as_ref(), px(355.0), Pic::CoverBig);
-    image(s, first.and_then(|a| a.cover.as_ref()), px(52.0), Pic::Avatar);
-    image(s, first.and_then(|a| a.cutout.as_ref()), px(355.0), Pic::Cutout);
 }
 
-/// Заиграл другой трек: всё про старый убрать, про новый — запросить.
+/// При смене трека нужны только данные плашки и волны. Остальное зависит
+/// от открытого экрана, в том числе когда трек сменился в самом плеере.
 pub fn track_changed(track: Option<&Track>) {
     with(|s| {
         let same = s.track.as_ref().zip(track).filter(|(old, t)| old.id == t.id);
         let keep_art = same.is_some_and(|(old, t)| old.cover == t.cover);
         let keep_artist = same.is_some_and(|(old, t)| old.artist_list.first() == t.artist_list.first());
         if (s.track.is_none() && track.is_none()) || same.is_some_and(|(old, t)| {
-            keep_art && keep_artist && old.artists == t.artists && old.title == t.title
+            keep_art && keep_artist && old.artist_list == t.artist_list && old.color == t.color && old.artists == t.artists && old.title == t.title
                 && old.version == t.version && old.lyrics == t.lyrics && old.explicit == t.explicit
         }) { return; }
+        s.details = details::Details::default();
         s.track = track.cloned();
         if track.is_none() { ART_GENERATION.set(ART_GENERATION.get().wrapping_add(1)); }
         s.synced = Default::default();
@@ -256,6 +312,7 @@ pub fn track_changed(track: Option<&Track>) {
         now.set_bg(t.color.map_or(slint::Color::from_rgb_u8(0x1f, 0x1f, 0x1f), |[r, g, b]| slint::Color::from_rgb_u8(r, g, b)));
         now.set_duration_text(time(t.duration_ms as f32 / 1000.0).into());
         now.set_has_lyrics(t.lyrics);
+        now.set_lyrics_failed(false);
         now.set_lyrics(ModelRc::default());
         now.set_lyric(-1);
         now.set_artist_cards(ModelRc::default());
@@ -268,42 +325,86 @@ pub fn track_changed(track: Option<&Track>) {
             set_pic(&now, Pic::Avatar, Image::default());
             set_pic(&now, Pic::Cutout, Image::default());
         }
-        load_art(s, &ui, t);
+        load_art(s, &ui, t, Art::Preview);
         now.set_has_track(true);
+    });
+}
 
-        if t.lyrics {
-            let (api, id) = (s.api.clone(), t.id.clone());
+/// Не тратим трафик на текст и нижнюю часть плеера, пока слушатель
+/// листает коллекцию, остаётся на волне или погасил экран.
+pub fn sync_details() {
+    with(|s| {
+        let Some(ui) = s.ui.upgrade() else { return };
+        s.load_card_art(&ui);
+        let Some(t) = s.track.as_ref() else { return };
+        let now = ui.global::<Now>();
+        if ui.get_portrait_visible() && s.details.take_portrait() {
+            load_art(s, &ui, t, Art::Portrait);
+        }
+        let requests = s.details.take(ui.get_details_visible(), ui.get_lyrics_visible() && t.lyrics, now.get_artwork());
+        if requests.artwork {
+            load_art(s, &ui, t, Art::Player);
+        }
+        if requests.lyrics {
+            let (api, id, ticket) = (s.api.clone(), t.id.clone(), s.details.ticket());
             crate::Session::spawn(move |session| {
+                if ticket.strong_count() == 0 { return; }
                 let res = api.lyrics(&id);
-                deliver(session, id, res, "текст песни", |s, ui, l| {
+                deliver(session, ticket, res, "текст песни", |s, ui, lyrics| {
+                    let now = ui.global::<Now>();
+                    let Some(l) = lyrics else {
+                        now.set_lyrics_failed(true);
+                        return;
+                    };
                     let lines: Vec<slint::SharedString> = if l.synced.is_empty() {
                         l.text.iter().map(|x| x.as_str().into()).collect()
                     } else {
                         l.synced.iter().map(|x| x.text.as_str().into()).collect()
                     };
                     s.synced = crate::progress::Lyrics::new(l.synced.into_iter().map(|line| line.from));
-                    let now = ui.global::<Now>();
                     now.set_has_lyrics(!lines.is_empty());
                     now.set_lyrics(ModelRc::new(VecModel::from(lines)));
+                    // На паузе таймер не работает. Подсветить текущую строку сразу.
+                    crate::request_refresh();
                 });
             });
         }
-
-        let artists: Vec<String> = t.artist_list.iter().map(|a| a.id.clone()).filter(|id| !id.is_empty()).take(4).collect();
+        if !requests.related { return; }
+        let artists: Vec<_> = t.artist_list.iter().filter(|a| !a.id.is_empty()).take(4).map(|a| a.id.clone()).collect();
         if !artists.is_empty() {
-            let (api, id) = (s.api.clone(), t.id.clone());
+            let (api, ticket) = (s.api.clone(), s.details.ticket());
             crate::Session::spawn(move |session| {
-                let res: api::Res<Vec<_>> = Ok(artists.iter().filter_map(|a| api.artist_brief(a).ok()).collect());
-                deliver(session, id, res, "исполнители трека", |s, ui, list| s.set_artists(ui, list));
+                let mut list = Vec::new();
+                for id in artists {
+                    if !session.active() || ticket.strong_count() == 0 { return; }
+                    if let Ok(artist) = api.artist_brief(&id) { list.push(artist); }
+                }
+                deliver(session, ticket, Ok(list), "исполнители трека", |s, ui, list| {
+                    if let Some(list) = list { s.set_artists(ui, list); }
+                });
             });
         }
-
-        let (api, id) = (s.api.clone(), t.id.clone());
+        let (api, id, ticket) = (s.api.clone(), t.id.clone(), s.details.ticket());
         crate::Session::spawn(move |session| {
+            if ticket.strong_count() == 0 { return; }
             let res = api.similar_tracks(&id);
-            deliver(session, id, res, "похожие треки", |s, ui, list| s.set_similar(ui, list));
+            deliver(session, ticket, res, "похожие треки", |s, ui, list| {
+                if let Some(list) = list { s.set_similar(ui, list); }
+            });
         });
     });
+}
+
+pub fn retry_lyrics() {
+    with(|s| {
+        let Some(ui) = s.ui.upgrade() else { return };
+        let now = ui.global::<Now>();
+        if now.get_lyrics_failed() {
+            now.set_lyrics_failed(false);
+            s.details.retry_lyrics();
+        }
+    });
+    sync_details();
 }
 
 /// Номер строки, которая поётся на секунде `pos`; -1 — текст без времени.
@@ -317,6 +418,14 @@ pub fn api() -> Option<Arc<Api>> {
 
 pub fn similar() -> Vec<Track> {
     with(|s| s.similar.clone()).unwrap_or_default()
+}
+
+pub fn playlist_window(first: i32, end: i32) {
+    with(|s| {
+        if s.playlist_art.set_window(first, end) {
+            if let Some(ui) = s.ui.upgrade() { s.load_playlist_art(&ui); }
+        }
+    });
 }
 
 pub fn playlist(i: usize) -> Option<(String, Playlist)> {
@@ -388,7 +497,7 @@ pub fn mark_active_device(active_id: Option<&str>) {
 /// Лайк исполнителя с карточки: сразу перекрасить сердце, запрос — в фоне.
 /// Исполнитель карточки под плеером; -1 — первый исполнитель трека.
 pub fn artist_id(i: i32) -> Option<String> {
-    with(|s| s.artists.get(i.max(0) as usize).cloned()).flatten()
+    with(|s| s.artists.get(i.max(0) as usize).map(|a| a.id.clone())).flatten()
 }
 
 pub fn uid() -> String {
@@ -400,7 +509,7 @@ pub fn artist_liked(id: &str) -> bool {
 }
 
 pub fn toggle_artist_like(i: usize) {
-    if let Some(id) = with(|s| s.artists.get(i).cloned()).flatten() {
+    if let Some(id) = with(|s| s.artists.get(i).map(|a| a.id.clone())).flatten() {
         toggle_artist(&id);
     }
 }
@@ -455,9 +564,9 @@ pub fn toggle_artist_dislike(id: &str) -> bool {
 fn refresh_liked(s: &State) {
     let Some(ui) = s.ui.upgrade() else { return };
     let model = ui.global::<Now>().get_artist_cards();
-    for (i, id) in s.artists.iter().enumerate() {
+    for (i, artist) in s.artists.iter().enumerate() {
         if let Some(mut card) = model.row_data(i) {
-            card.liked = s.liked_artists.contains(id);
+            card.liked = s.liked_artists.contains(&artist.id);
             model.set_row_data(i, card);
         }
     }
@@ -475,39 +584,50 @@ impl State {
                 liked: self.liked_artists.contains(&a.id),
             })
             .collect();
-        self.artists = list.iter().map(|(a, _)| a.id.clone()).collect();
-        let model = Rc::new(VecModel::from(cards));
-        let px = (355.0 * ui.window().scale_factor()).round() as u32;
-        for (i, (a, _)) in list.iter().enumerate() {
-            self.row_image(&model, i, a.cover.as_ref(), px, |c: &mut ArtistCard, img| c.photo = img);
-        }
-        ui.global::<Now>().set_artist_cards(ModelRc::from(model));
+        self.artists = list.into_iter().map(|(a, _)| ArtistLink { id: a.id, cover: a.cover }).collect();
+        ui.global::<Now>().set_artist_cards(ModelRc::new(VecModel::from(cards)));
+        self.details.cards.artists = true;
+        self.load_card_art(ui);
     }
 
     fn set_similar(&mut self, ui: &App, mut list: Vec<Track>) {
         list.truncate(3);
-        let model = Rc::new(VecModel::from(list.iter().map(track_row).collect::<Vec<_>>()));
-        let px = (52.0 * ui.window().scale_factor()).round() as u32;
-        for (i, t) in list.iter().enumerate() {
-            self.row_image(&model, i, t.cover.as_ref(), px, |r: &mut Row, img| r.cover = img);
-        }
-        ui.global::<Now>().set_similar(ModelRc::from(model));
+        let model = VecModel::from(list.iter().map(track_row).collect::<Vec<_>>());
+        ui.global::<Now>().set_similar(ModelRc::new(model));
         self.similar = list;
+        self.details.cards.similar = true;
+        self.load_card_art(ui);
+    }
+
+    fn load_card_art(&mut self, ui: &App) {
+        let now = ui.global::<Now>();
+        let cards = self.details.take_cards(ui.get_details_visible() && now.get_artwork());
+        if cards.artists {
+            let px = (355.0 * ui.window().scale_factor()).round() as u32;
+            self.row_images(now.get_artist_cards(), px, self.artists.iter().map(|a| a.cover.as_ref()), |r, img| r.photo = img);
+        }
+        if cards.similar {
+            let px = (52.0 * ui.window().scale_factor()).round() as u32;
+            self.row_images(now.get_similar(), px, self.similar.iter().map(|t| t.cover.as_ref()), |r, img| r.cover = img);
+        }
     }
 
     fn set_playlists(&mut self, list: Vec<Playlist>) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let rows: Vec<Row> = list
-            .iter()
-            .map(|p| Row { title: p.title.clone().into(), subtitle: tracks_word(p.track_count).into(), ..Default::default() })
-            .collect();
-        let model = Rc::new(VecModel::from(rows));
+        self.playlists = list.into();
+        let source = self.playlists.clone();
+        let rows = self.playlist_art.new_model(&self.images, source.len(), move |i| {
+            let p = &source[i];
+            Row { title: p.title.as_str().into(), subtitle: tracks_word(p.track_count).into(), ..Default::default() }
+        });
+        ui.global::<Now>().set_playlists(rows);
+        self.load_playlist_art(&ui);
+    }
+
+    fn load_playlist_art(&mut self, ui: &App) {
         let px = (80.0 * ui.window().scale_factor()).round() as u32;
-        for (i, p) in list.iter().enumerate() {
-            self.row_image(&model, i, p.covers.first(), px, |r: &mut Row, img| r.cover = img);
-        }
-        ui.global::<Now>().set_playlists(ModelRc::from(model));
-        self.playlists = list;
+        let playlists = &self.playlists;
+        self.playlist_art.load(&self.images, px, |i| playlists.get(i)?.covers.first().map(String::as_str));
     }
 
     fn set_devices(&mut self, ui: &App, list: Vec<api::ynison::Device>) {
@@ -521,26 +641,35 @@ impl State {
         self.devices = list;
     }
 
-    fn row_image<T: Clone + 'static>(&self, model: &Rc<VecModel<T>>, i: usize, uri: Option<&String>, px: u32, set: fn(&mut T, Image)) {
-        let Some(uri) = uri else { return };
-        let m = model.clone();
-        self.images.get(&api::pic(uri, px), px, move |img| {
-            if let Some(mut row) = m.row_data(i) {
-                set(&mut row, img.clone());
-                m.set_row_data(i, row);
-            }
-        });
+    fn row_images<'a, T: Clone + 'static>(
+        &self, rows: ModelRc<T>, px: u32,
+        covers: impl Iterator<Item = Option<&'a String>>,
+        set: fn(&mut T, Image),
+    ) {
+        let Ok(model): Result<Rc<dyn Model<Data = T>>, _> = rows.try_into() else { return };
+        for (i, uri) in covers.enumerate() {
+            let Some(uri) = uri else { continue };
+            let weak = Rc::downgrade(&model);
+            self.images.get(&api::pic(uri, px), px, move |img| {
+                let Some(model) = weak.upgrade() else { return };
+                if let Some(mut row) = model.row_data(i) {
+                    set(&mut row, img.clone());
+                    model.set_row_data(i, row);
+                }
+            });
+        }
     }
 }
 
 /// Строка трека для списков; обложку дозагружает тот, кто строит модель.
 pub fn track_row(t: &Track) -> Row {
     Row {
-        title: t.title.clone().into(),
-        subtitle: t.artists.clone().into(),
+        title: t.title.as_str().into(),
+        subtitle: t.artists.as_str().into(),
         local_key: crate::download::local_key(t).into(),
         cover: Image::default(),
         explicit: t.explicit,
+        duration: if t.duration_ms > 0 { time(t.duration_ms as f32 / 1000.0).into() } else { Default::default() },
     }
 }
 

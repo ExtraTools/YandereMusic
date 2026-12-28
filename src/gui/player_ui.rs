@@ -261,13 +261,13 @@ impl Ctx {
             self.st.borrow_mut().lyrics.track = tid.map(str::to_owned);
             self.reset_lyrics();
         }
-        self.update_lyric_current(s.position);
         if app.get_fullscreen() && app.get_fs_mode() == 2 && !app.get_mini() && window_shown(ui.window()) {
-            self.sync_lyrics();
+            if let Some(id) = tid { self.sync_lyrics(id); }
+            self.update_lyric_current(s.position);
         }
         let timed_lyrics = {
             let lyrics = &self.st.borrow().lyrics;
-            !lyrics.is_static && !lyrics.lines.is_empty()
+            !lyrics.is_static && !lyrics.timing.is_empty()
         };
         self.clock.sync(&ui, &self.player, s.playing && !s.buffering, timed_lyrics);
         let Some(t) = s.track.filter(|_| started) else {
@@ -315,7 +315,7 @@ impl Ctx {
             }
             app.set_cover_big(Image::default());
             if app.get_fullscreen() || (app.get_mini() && app.get_classic()) {
-                self.load_cover_big();
+                self.load_cover_big(&t);
             }
             self.update_artist_current();
             self.update_likes_current();
@@ -515,7 +515,7 @@ impl Ctx {
         let ui = self.ui();
         let app = ui.global::<App>();
         let (rows, caption) = self.st.borrow_mut().playback.queue_changes(&s.upcoming, &s.source, app.get_classic());
-        if rows { app.set_queue(self.track_model(&s.upcoming)); }
+        if rows { app.set_queue(self.queue_model(s.upcoming.clone())); }
         if !caption { return; }
         let (header, title) = match &s.source {
             Source::Wave => (String::new(), "Моя волна".to_string()),

@@ -13,13 +13,14 @@ component TransportButton inherits BarButton {
 component BarPlayButton inherits TransportButton {
     width: 40px;
     height: 40px;
-    icon-size: 40px;
+    icon-size: 23px;
     property <bool> can-pause: App.playing || (App.loading && !App.user-paused);
-    icon: can-pause ? Icons.pause-filled : Icons.play-filled;
+    icon: can-pause ? Icons.pause-m : Icons.play-m;
     tip: can-pause ? T.t("Пауза") : T.t("Воспроизведение");
-    ink: #ffe000;
+    background: !self.enabled ? #ffffff22 : self.hovered ? #fff15a : #ffeb00;
+    ink: #121214;
     ink-hover: self.ink;
-    ink-off: self.ink;
+    ink-off: #ffffff66;
     clicked => { App.play-pause(); }
 }
 
@@ -32,13 +33,22 @@ export component PlayerBar inherits Rectangle {
     property <brush> ink-off: #ffffff14;
     property <bool> on: App.has-track;
     property <length> c: self.width / 2;
+    // Ширина боковой панели меняется. На узком окне сжимаем зазоры между
+    // кнопками и оставляем место для названия, на широком сохраняем центр.
+    property <length> step: clamp(36px + (self.width - 660px) * 0.06, 36px, 52px);
+    property <length> outer: 46px + 2 * self.step;
+    property <length> tools-step: clamp(self.width / 18, 36px, 48px);
+    property <length> tools-left: self.width - 49px - 3 * self.tools-step;
+    property <length> text-edge: self.c - self.outer - 24px;
+    property <length> inset: 18px;
+    property <length> rail-width: max(1px, self.width - 2 * self.inset);
     property <bool> vol-open: vol-btn.hovered || vol-pop.hovered;
     property <bool> dragging: drag-progress >= 0;
-    // Полоса и бегунок видны при наведении на плеер или на зону перемотки.
-    property <bool> show-progress: on && (bar-ta.has-hover || seek-ta.has-hover || dragging);
+    // Подсказка времени следует за указателем только в зоне перемотки.
+    property <bool> show-progress: on && App.duration > 0 && (seek-ta.has-hover || dragging);
     property <float> rail-alpha: show-progress ? 1 : on ? 0.72 : 0;
     animate rail-alpha { duration: App.motion && !dragging ? Theme.duration-transition : 0ms; easing: ease; }
-    property <float> hover-progress: max(0, min(1, seek-ta.mouse-x / root.width));
+    property <float> hover-progress: clamp((seek-ta.mouse-x - root.inset) / root.rail-width, 0, 1);
 
     inner := Rectangle {
         border-radius: 22px;
@@ -50,13 +60,13 @@ export component PlayerBar inherits Rectangle {
 
         // Высота увеличивается на время перемотки.
         if rail-alpha > 0: Rectangle {
-            y: 0;
-            height: show-progress ? 4px : 2px;
+            y: 1px; x: root.inset; width: root.rail-width;
+            height: show-progress ? 4px : 3px; border-radius: 2px;
             background: #ffffff.with-alpha(0.12 * root.rail-alpha);
             Rectangle {
                 x: 0;
                 width: parent.width * shown;
-                background: #ffe000;
+                background: #ffeb00; border-radius: 2px;
                 opacity: root.rail-alpha;
             }
         }
@@ -99,7 +109,7 @@ export component PlayerBar inherits Rectangle {
             if on: Rectangle {
                 x: 81px;
                 y: 19px;
-                width: c - 188px - self.x - 16px;
+                width: max(0px, root.text-edge - self.x);
                 height: 20px;
                 HorizontalLayout {
                     alignment: start;
@@ -132,7 +142,7 @@ export component PlayerBar inherits Rectangle {
                     }
                     if App.track-explicit: ExplicitMark { y: 1px; ink: #ffffff80; }
                     more := Rectangle {
-                        width: 36px;
+                        width: root.width < 820px ? 26px : 36px;
                         height: 20px;
                         Icon {
                             source: Icons.more-small;
@@ -142,7 +152,7 @@ export component PlayerBar inherits Rectangle {
                         }
                         more-ta := TouchArea {
                             mouse-cursor: MouseCursor.pointer;
-                            clicked => { App.open-track-menu(more.absolute-position.x + 18px, more.absolute-position.y); }
+                            clicked => { App.open-track-menu(more.absolute-position.x + more.width / 2, more.absolute-position.y); }
                         }
                     }
                     Rectangle { horizontal-stretch: 1; }
@@ -152,7 +162,7 @@ export component PlayerBar inherits Rectangle {
             if on && App.artist-list.length > 0: ArtistLinks {
                 x: 81px;
                 y: 40px;
-                width: min(self.content-width, c - 188px - self.x - 16px);
+                width: min(self.content-width, max(0px, root.text-edge - self.x));
                 height: 20px;
                 names: App.artist-list;
                 ink: #ffffff80;
@@ -162,7 +172,7 @@ export component PlayerBar inherits Rectangle {
             if on && App.artist-list.length == 0: Label {
                 x: 81px;
                 y: 40px;
-                width: min(self.preferred-width, c - 188px - self.x - 16px);
+                width: min(self.preferred-width, max(0px, root.text-edge - self.x));
                 height: 20px;
                 text: App.artists;
                 overflow: elide;
@@ -172,19 +182,19 @@ export component PlayerBar inherits Rectangle {
                 color: #ffffff80;
             }
 
-            BarButton { x: c - 188px; y: 18px; width: 44px; height: 44px; icon: App.disliked ? Icons.disliked : Icons.dislike; active: App.disliked; ink-active: #ff7770; tip: T.t("Не нравится"); enabled: on; clicked => { App.dislike(); } }
-            TransportButton { x: c - 128px; y: 24px; icon: Icons.shuffle; tip: T.t("Перемешать"); enabled: on && !App.is-wave && !App.nonmusic; active: App.shuffle; ink-hover: self.ink; clicked => { App.toggle-shuffle(); } }
-            TransportButton { x: c - 80px; y: 18px; width: 44px; height: 44px; icon: Icons.prev-small; icon-size: 20px; tip: T.t("Предыдущая песня"); enabled: on && App.can-prev; clicked => { App.prev(); } }
-            BarPlayButton { x: c - 32px; y: 20px; }
-            TransportButton { x: c + 12px; y: 18px; width: 44px; height: 44px; icon: Icons.next-small; icon-size: 20px; tip: T.t("Следующая песня"); enabled: on; clicked => { App.next(); } }
-            TransportButton { x: c + 72px; y: 24px; icon: App.repeat == 2 ? Icons.repeat-one : Icons.repeat; tip: App.repeat == 2 ? T.t("Повтор трека") : T.t("Повтор"); enabled: on && !App.nonmusic; active: App.repeat > 0; ink-hover: self.ink; clicked => { App.cycle-repeat(); } }
-            BarButton { x: c + 120px; y: 18px; width: 44px; height: 44px; icon: App.liked ? Icons.liked : Icons.like; active: App.liked; ink-active: #ffe000; tip: T.t("Нравится"); animate-like: true; enabled: on; clicked => { App.like(); } }
+            BarButton { x: c - root.outer - 18px; y: 22px; width: 36px; height: 36px; icon: App.disliked ? Icons.disliked : Icons.dislike; active: App.disliked; ink-active: #ff7770; tip: T.t("Не нравится"); enabled: on; clicked => { App.dislike(); } }
+            TransportButton { x: c - 46px - root.step - 16px; y: 24px; icon: Icons.shuffle; tip: T.t("Перемешать"); enabled: on && !App.is-wave && !App.nonmusic; active: App.shuffle; ink-hover: self.ink; clicked => { App.toggle-shuffle(); } }
+            TransportButton { x: c - 66px; y: 20px; width: 40px; height: 40px; icon: Icons.prev-small; icon-size: 20px; tip: T.t("Предыдущая песня"); enabled: on && App.can-prev; clicked => { App.prev(); } }
+            BarPlayButton { x: c - 23px; y: 17px; width: 46px; height: 46px; icon-size: 26px; }
+            TransportButton { x: c + 26px; y: 20px; width: 40px; height: 40px; icon: Icons.next-small; icon-size: 20px; tip: T.t("Следующая песня"); enabled: on; clicked => { App.next(); } }
+            TransportButton { x: c + 46px + root.step - 16px; y: 24px; icon: App.repeat == 2 ? Icons.repeat-one : Icons.repeat; tip: App.repeat == 2 ? T.t("Повтор трека") : T.t("Повтор"); enabled: on && !App.nonmusic; active: App.repeat > 0; ink-hover: self.ink; clicked => { App.cycle-repeat(); } }
+            BarButton { x: c + root.outer - 18px; y: 22px; width: 36px; height: 36px; icon: App.liked ? Icons.liked : Icons.like; active: App.liked; ink-active: #ffe000; tip: T.t("Нравится"); animate-like: true; enabled: on; clicked => { App.like(); } }
 
             if on && App.track-format != "": Rectangle {
-                x: parent.width - 200px - self.width;
+                x: root.tools-left - 8px - self.width;
                 y: 25px;
                 height: 30px;
-                width: max(20px, min(format.preferred-width + 20px, parent.width - c - 372px));
+                width: max(20px, min(format.preferred-width + 20px, root.tools-left - c - root.outer - 36px));
                 // Короткое название вроде FLAC занимает меньше 98 пикселей даже на широком экране.
                 visible: self.width >= format.preferred-width + 20px;
                 border-radius: 15px;
@@ -204,9 +214,9 @@ export component PlayerBar inherits Rectangle {
                     clicked => { App.eq-open = !App.eq-open; }
                 }
             }
-            BarButton { x: parent.width - 193px; y: 24px; icon: Icons.lyrics; tip: T.t("Текст песни"); enabled: on && App.has-lyrics; clicked => { App.open-fullscreen(2); } }
-            BarButton { x: parent.width - 145px; y: 24px; icon: Icons.queue; tip: T.t("Очередь"); enabled: on; clicked => { App.open-fullscreen(1); } }
-            BarButton { x: parent.width - 97px; y: 24px; icon: Icons.settings; tip: T.t("Настройки звука"); active: App.eq-open; clicked => { App.eq-open = !App.eq-open; } }
+            BarButton { x: root.tools-left; y: 24px; icon: Icons.lyrics; tip: T.t("Текст песни"); enabled: on && App.has-lyrics; clicked => { App.open-fullscreen(2); } }
+            BarButton { x: root.tools-left + root.tools-step; y: 24px; icon: Icons.queue; tip: T.t("Очередь"); enabled: on; clicked => { App.open-fullscreen(1); } }
+            BarButton { x: root.tools-left + 2 * root.tools-step; y: 24px; icon: Icons.settings; tip: T.t("Настройки звука"); active: App.eq-open; clicked => { App.eq-open = !App.eq-open; } }
             vol-btn := BarButton {
                 x: parent.width - 49px;
                 y: 24px;
@@ -229,7 +239,7 @@ export component PlayerBar inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         pointer-event(e) => {
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
-                root.drag-progress = max(0, min(1, self.mouse-x / root.width));
+                root.drag-progress = root.hover-progress;
             }
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && root.drag-progress >= 0 {
                 App.seek(root.hover-progress * App.duration);
@@ -239,14 +249,14 @@ export component PlayerBar inherits Rectangle {
         }
         moved => {
             if self.pressed {
-                root.drag-progress = max(0, min(1, self.mouse-x / root.width));
+                root.drag-progress = root.hover-progress;
             }
         }
     }
 
     if show-progress: Rectangle {
         opacity: root.rail-alpha;
-        x: root.width * shown - self.width / 2;
+        x: root.inset + root.rail-width * shown - self.width / 2;
         y: 2px - self.height / 2;
         width: 12px;
         height: self.width;
@@ -255,8 +265,8 @@ export component PlayerBar inherits Rectangle {
     }
     if show-progress: Rectangle {
         opacity: root.rail-alpha;
-        property <float> at: root.shown;
-        x: max(0px, min(root.width - self.width, root.width * at - self.width / 2));
+        property <float> at: root.hover-progress;
+        x: clamp(root.inset + root.rail-width * at - self.width / 2, 0px, root.width - self.width);
         y: -32px;
         width: time.preferred-width + 16px;
         height: 24px;
@@ -286,7 +296,7 @@ export component MiniPlayer inherits Rectangle {
     property <float> shown: seeking ? seek-fraction : App.duration > 0 ? max(0, min(1, App.position / App.duration)) : 0;
     meta-fade := FadeOnKey { width: 0px; height: 0px; key: App.title + "\n" + App.artists; }
     cover-fade := FadeOnKey { width: 0px; height: 0px; key: meta-fade.key; duration: 1s; }
-    background: on ? App.tint : Theme.background-color-primary-enabled-player;
+    background: on ? @linear-gradient(105deg, App.tint, #1a1920 90%) : Theme.background-color-primary-enabled-player;
     animate background { duration: App.motion ? Theme.duration-transition : 0ms; }
 
     ta := TouchArea {

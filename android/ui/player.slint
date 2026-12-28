@@ -51,6 +51,32 @@ component SkipButton inherits Rectangle {
     tap := TouchArea { clicked => { root.skip(); } }
 }
 
+// Для текста без тайминга и сетевой ошибки сохраняем одну и ту же область.
+component LyricsStatus inherits Rectangle {
+    SignalMark {
+        y: parent.height / 2 - (Now.lyrics-failed ? 62px : 35px);
+        width: 36px; height: 32px;
+    }
+    Text {
+        y: parent.height / 2 - (Now.lyrics-failed ? 22px : -8px);
+        width: parent.width - 16px;
+        text: Now.lyrics-failed ? "Не удалось загрузить текст" : "Загружаем текст…";
+        font-weight: 600; font-size: 15px; color: #ffffffe0;
+        horizontal-alignment: center; wrap: word-wrap;
+    }
+    if Now.lyrics-failed: Rectangle {
+        y: parent.height / 2 + 20px;
+        height: 46px; width: min(parent.width - 16px, 144px);
+        border-radius: 23px;
+        background: retry.pressed ? T.accent-down : T.accent;
+        accessible-role: button;
+        accessible-label: "Повторить загрузку текста";
+        accessible-action-default => { Now.retry-lyrics(); }
+        Text { text: "Повторить"; font-size: 16px; font-weight: 700; color: #141414; }
+        retry := TouchArea { clicked => { Now.retry-lyrics(); } }
+    }
+}
+
 /// Строки текста песни: поющаяся держится на высоте `anchor`, остальные тусклые.
 component LyricsLines inherits Rectangle {
     in property <length> font-size;
@@ -99,6 +125,7 @@ component LyricsLines inherits Rectangle {
 
 export component Player inherits Rectangle {
     in-out property <bool> open;
+    in property <bool> foreground: true;
     in-out property <bool> lyrics-full;
     in-out property <bool> queue-open;
     // Насколько плеер утянули вниз и тянут ли сейчас.
@@ -132,13 +159,18 @@ export component Player inherits Rectangle {
     property <length> card-w: root.split ? 320px : root.w;
     property <length> similar-y: root.card-y + (Now.artist-cards.length > 0 ? root.card-h + 32px : 0);
     property <int> playlist-preview: min(3, Now.playlists.length);
+    out property <int> preview-count: root.open && !root.queue-open && !root.lyrics-full
+        && root.playlists-y + flick.content-y < flick.height + 96px ? root.playlist-preview : 0;
     property <length> playlists-y: root.similar-y + (Now.similar.length > 0 ? 64.4px + Now.similar.length * 76.6px + 21px : 0);
     property <length> buttons-y: root.playlists-y + (root.playlist-preview > 0 ? 74.3px + root.playlist-preview * 96px + 3px : 0);
     // Плеер уехал вверх вместе с кнопками: внизу появляется плашка.
     property <bool> mini: flick.content-y < -(root.base + 210px);
 
-    y: root.open ? root.drag : root.height;
-    animate y {
+    // Высота окна может измениться до первого кадра. Анимируем долю
+    // раскрытия, чтобы скрытый плеер не перехватывал касание после поворота.
+    property <float> reveal: root.open ? max(0, 1 - root.drag / max(1px, root.height)) : 0;
+    y: root.height * (1 - root.reveal);
+    animate reveal {
         duration: root.dragging ? 0ms : T.slide;
         easing: ease-out;
     }
@@ -216,15 +248,16 @@ export component Player inherits Rectangle {
                         }
                     }
                 }
-            if Now.lyrics-mode && Now.has-lyrics: Rectangle {
+            if root.open && !root.lyrics-full && !root.queue-open && Now.lyrics-mode && Now.has-lyrics: Rectangle {
                 x: root.art-x;
                 y: root.art-y;
                 width: root.art-size;
                 height: root.art-size;
-                border-radius: 12px;
-                background: #ffffff14;
+                border-radius: clamp(root.art-size * 0.075, 14px, 26px);
+                background: #ffffff10;
                 clip: true;
-                LyricsLines {
+                if Now.lyrics.length == 0: LyricsStatus {}
+                if Now.lyrics.length > 0: LyricsLines {
                     x: 24px;
                     width: parent.width - 48px;
                     anchor: 40px;
@@ -232,7 +265,7 @@ export component Player inherits Rectangle {
                     font-size: clamp(root.art-size / 11, 19px, 32px);
                     gap: 20px;
                 }
-                TouchArea {
+                if Now.lyrics.length > 0: TouchArea {
                     clicked => { root.lyrics-full = true; }
                 }
                 IconButton {
@@ -662,10 +695,14 @@ export component Player inherits Rectangle {
     }
 
     // Текст песни на весь экран.
-    if root.lyrics-full: Rectangle {
+    if root.open && root.lyrics-full && !root.queue-open: Rectangle {
         background: T.amoled ? #000 : @linear-gradient(170deg, root.tone, #100e14);
         TouchArea { }
-        if Now.lyric >= 0: LyricsLines {
+        if Now.lyrics.length == 0: LyricsStatus {
+            y: root.lyrics-y;
+            height: max(0px, root.height - self.y - 96px - T.bottom);
+        }
+        if Now.lyrics.length > 0 && Now.lyric >= 0: LyricsLines {
             x: (root.width - self.width) / 2;
             y: root.lyrics-y;
             width: root.lyrics-width;
@@ -674,7 +711,7 @@ export component Player inherits Rectangle {
             font-size: clamp(root.width / 12, 24px, 36px);
             gap: 24px;
         }
-        if Now.lyric < 0: Flickable {
+        if Now.lyrics.length > 0 && Now.lyric < 0: Flickable {
             x: (root.width - self.width) / 2;
             y: root.lyrics-y;
             width: root.lyrics-width;
@@ -718,7 +755,8 @@ export component Player inherits Rectangle {
             // Запас в две строки по обе стороны окна для плавной прокрутки.
             property <int> first: max(0, floor((-self.content-y - 168px) / 68px) - 2);
             property <int> end: max(0, ceil((self.height - self.content-y - 168px) / 68px) + 2);
-            property <bool> demand: root.open && Now.artwork;
+            // Сохраняем позицию списка в фоне, но освобождаем заявки на обложки.
+            property <bool> demand: root.foreground && root.open && Now.artwork;
             function request-art() {
                 if self.demand { Now.queue-window(self.first, self.end); }
                 else { Now.queue-window(0, 0); }
@@ -727,8 +765,9 @@ export component Player inherits Rectangle {
             changed first => { self.request-art(); }
             changed end => { self.request-art(); }
             changed demand => { self.request-art(); }
+            SignalMark { x: T.gutter; y: 21px; width: 19px; height: 18px; }
             Text {
-                x: T.gutter; y: 14px;
+                x: T.gutter + 28px; y: 14px;
                 text: "Сейчас играет";
                 color: #fff;
                 font-size: T.heading; font-family: T.display-font; font-weight: 800;
@@ -746,10 +785,12 @@ export component Player inherits Rectangle {
                 color: #fff;
                 font-weight: 700;
             }
-            for row[i] in Now.queue: TrackRow {
-                y: 168px + i * 68px;
-                item: row;
-                clicked => { Now.jump(i); root.queue-open = false; }
+            // Обложки и делегаты запрашиваются для одного окна с запасом на прокрутку.
+            for slot in max(0, min(queue.end, Now.queue.length) - queue.first): TrackRow {
+                property <int> row-index: queue.first + slot;
+                y: 168px + self.row-index * 68px;
+                item: Now.queue[self.row-index];
+                clicked => { Now.jump(self.row-index); root.queue-open = false; }
             }
         }
     }
@@ -758,7 +799,7 @@ export component Player inherits Rectangle {
     if (flick.content-y < -4px && !root.lyrics-full) || root.queue-open: Rectangle {
         y: 0;
         height: root.header-y + 52px;
-        background: T.amoled ? #000 : #17171bf5;
+        background: T.amoled ? #000 : root.queue-open ? root.tone.darker(0.32) : #17171bf5;
     }
     IconButton {
         x: 0;

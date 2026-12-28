@@ -1,6 +1,6 @@
 // Шторки плеера, меню трека, настройки звука и таймер сна.
 
-import { Now, Sheet, WaveAction, Cover, Toggle, AudioQualityList, DeviceIcon, T } from "common.slint";
+import { Now, Row, Sheet, IconButton, WaveAction, Cover, Toggle, AudioQualityList, DeviceIcon, T } from "common.slint";
 import { Pages } from "pages.slint";
 
 component MenuItem inherits Rectangle {
@@ -214,6 +214,8 @@ export component TrackSheet inherits Sheet {
 /// Выбор плейлиста для трека из меню.
 export component PickSheet inherits Sheet {
     open <=> Pages.pick-open;
+    out property <int> first: max(0, floor((self.scroll-offset - 76px) / 72px) - 2);
+    out property <int> end: min(Now.playlists.length, ceil((self.scroll-offset + self.viewport - 76px) / 72px) + 2);
     panel-height: 100px + max(1, Now.playlists.length) * 72px;
     Text {
         x: 16px;
@@ -230,8 +232,11 @@ export component PickSheet inherits Sheet {
         color: T.secondary;
         font-size: 16px;
     }
-    for row[i] in Now.playlists: Rectangle {
-        y: 76px + i * 72px;
+    for slot in root.visible ? max(0, root.end - root.first) : 0: Rectangle {
+        property <int> index: root.first + slot;
+        property <Row> playlist: Now.playlists[self.index];
+        property <length> inset: Now.artwork ? 84px : T.gutter;
+        y: 76px + self.index * 72px;
         height: 72px;
         Cover {
             x: 16px;
@@ -239,23 +244,23 @@ export component PickSheet inherits Sheet {
             width: 56px;
             height: 56px;
             visible: Now.artwork;
-            source: row.cover;
+            source: parent.playlist.cover;
         }
         Text {
-            x: 84px;
+            x: parent.inset;
             y: 16px;
-            width: parent.width - 100px;
-            text: row.title;
+            width: parent.width - self.x - T.gutter;
+            text: parent.playlist.title;
             color: T.fg;
             font-size: 17px;
             font-weight: 500;
             overflow: elide;
         }
         Text {
-            x: 84px;
+            x: parent.inset;
             y: 40px;
-            width: parent.width - 100px;
-            text: row.subtitle;
+            width: parent.width - self.x - T.gutter;
+            text: parent.playlist.subtitle;
             color: T.secondary;
             font-size: 14px;
             overflow: elide;
@@ -263,7 +268,7 @@ export component PickSheet inherits Sheet {
         TouchArea {
             clicked => {
                 root.open = false;
-                Pages.pick(i);
+                Pages.pick(parent.index);
             }
         }
     }
@@ -561,15 +566,26 @@ export component SortSheet inherits Sheet {
 
 export component QualitySheet inherits Sheet {
     panel-height: options.y + options.height + 20px;
+    top-inset: max(T.top, min(56px, root.height * 0.09));
     Text {
+        x: 52px;
         y: 30px;
-        width: parent.width;
+        width: max(0px, parent.width - 104px);
         text: "Качество звука";
         color: T.fg;
         font-family: T.display-font;
         font-weight: 700;
-        font-size: T.heading;
+        font-size: min(T.heading, 19px);
+        overflow: elide;
         horizontal-alignment: center;
+    }
+    IconButton {
+        x: parent.width - self.width - 6px;
+        y: 18px;
+        icon: Now.icons.chevron-down;
+        tint: T.fg;
+        label: "Свернуть настройки звука";
+        clicked => { root.open = false; }
     }
     options := AudioQualityList {
         x: 12px;
