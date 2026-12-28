@@ -2,6 +2,8 @@
 
 [**Последняя версия**](https://github.com/ExtraTools/YandereMusic/releases/latest)  ·  [История изменений](https://github.com/ExtraTools/YandereMusic/blob/main/CHANGELOG.md)  ·  [SHA-256](SHA256SUMS)  ·  [Код приложения](https://github.com/ExtraTools/YandereMusic/tree/main)
 
+**Windows 10 и 11 · x64 · 2.2**  ·  [Установщик](https://github.com/ExtraTools/YandereMusic/releases/download/v2.2-build28/YandereMusic-2.2-Windows-x64-Setup.exe)  ·  [Переносная версия](https://github.com/ExtraTools/YandereMusic/releases/download/v2.2-build28/YandereMusic-2.2-Windows-x64-Portable.zip)
+
 **Windows 10 и 11 · x64 · 2.1**  ·  [Установщик](https://github.com/ExtraTools/YandereMusic/releases/download/v2.1-build27/YandereMusic-2.1-Windows-x64-Setup.exe)  ·  [Переносная версия](https://github.com/ExtraTools/YandereMusic/releases/download/v2.1-build27/YandereMusic-2.1-Windows-x64-Portable.zip)
 
 **Windows 10 и 11 · x64 · 2.0.2**  ·  [Установщик](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0.2-build26/YandereMusic-2.0.2-Windows-x64-Setup.exe)  ·  [Переносная версия](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0.2-build26/YandereMusic-2.0.2-Windows-x64-Portable.zip)
@@ -12,6 +14,7 @@
 
 | Версия | Android · ARM64 | Патч | Исходники |
 |:--|:--|:--|:--|
+| [**2.2**](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.2-build28) | [APK · 14,6 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v2.2-build28/Music-2.2-build28-arm64.apk) | [с 2.1](https://github.com/ExtraTools/YandereMusic/releases/download/v2.2-build28/Music-2.1-to-2.2-arm64.ympatch) | [ZIP](sources/YandereMusic-2.2-build28-source.zip) |
 | [**2.1**](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.1-build27) | [APK · 14,6 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v2.1-build27/Music-2.1-build27-arm64.apk) | [с 2.0.2](https://github.com/ExtraTools/YandereMusic/releases/download/v2.1-build27/Music-2.0.2-to-2.1-arm64.ympatch) | [ZIP](sources/YandereMusic-2.1-build27-source.zip) |
 | [**2.0.2**](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.0.2-build26) | [APK · 14,3 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0.2-build26/Music-2.0.2-build26-arm64.apk) | [с 2.0.1](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0.2-build26/Music-2.0.1-to-2.0.2-arm64.ympatch) | [ZIP](sources/YandereMusic-2.0.2-build26-source.zip) |
 | [**2.0.1**](https://github.com/ExtraTools/YandereMusic/releases/tag/v2.0.1-build25) | [APK · 14,3 МБ](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0.1-build25/Music-2.0.1-build25-arm64.apk) | [с 2.0](https://github.com/ExtraTools/YandereMusic/releases/download/v2.0.1-build25/Music-2.0-to-2.0.1-arm64.ympatch) | [ZIP](sources/YandereMusic-2.0.1-build25-source.zip) |
