@@ -25,6 +25,12 @@ public final class MusicActivity extends NativeActivity implements UpdateInstall
     private boolean resumed;
     private boolean installAfterPermission;
 
+    private static native void reportAlpha(String status, int state, int percent);
+
+    public void alphaAction(int action) {
+        runOnUiThread(() -> AlphaInstall.command(this, action));
+    }
+
     private static native void reportUpdate(String status, int state, int percent, int preparedBuild);
 
     static void updateStatus(String status, int state, int percent) {
@@ -83,6 +89,7 @@ public final class MusicActivity extends NativeActivity implements UpdateInstall
         super.onResume();
         resumed = true;
         UpdateInstaller.resumed(this);
+        AlphaInstall.resumed(this, MusicActivity::reportAlpha);
         // Пользователь мог изменить разрешение или канал в системных настройках.
         if (releaseNotices) ReleaseJob.refresh(getApplicationContext());
         if (installAfterPermission) {
@@ -93,6 +100,7 @@ public final class MusicActivity extends NativeActivity implements UpdateInstall
 
     @Override protected void onPause() {
         resumed = false;
+        AlphaInstall.paused(this);
         UpdateInstaller.paused(this);
         super.onPause();
     }
@@ -178,6 +186,7 @@ public final class MusicActivity extends NativeActivity implements UpdateInstall
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        AlphaInstall.permissionResult(this, request);
         if (request == EXPORT_LOG) {
             pickingLog = false;
             if (result != RESULT_OK) return;

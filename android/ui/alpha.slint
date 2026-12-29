@@ -1,0 +1,223 @@
+import { T } from "common.slint";
+
+// The bright badge is the only change to the stable Updates page.
+export component AlphaLaunch inherits Rectangle {
+    callback clicked();
+    accessible-role: button;
+    accessible-label: "Посмотреть RS Alpha";
+    accessible-action-default => { root.clicked(); }
+    height: 52px;
+    border-radius: self.height / 2;
+    border-width: 1px;
+    border-color: press.pressed ? #ff7585 : #df1637;
+    background: press.pressed ? #750c23 : @linear-gradient(148deg,
+        #9d0320 0%, #810019 21%, #dc1336 22%, #6b0615 27%, #25040c 59%, #35030c 78%, #8d0d24 100%);
+    Image {
+        x: (parent.width - self.width - label.preferred-width - 6px) / 2;
+        width: min(31px, parent.width * 0.27); height: self.width;
+        source: @image-url("alpha.webp");
+        image-fit: contain;
+    }
+    label := Text {
+        x: (parent.width - self.preferred-width + min(31px, parent.width * 0.27) + 6px) / 2;
+        text: "Alpha"; color: #fff;
+        font-size: min(16px, parent.width / 6.4); font-weight: 800;
+        font-family: T.display-font;
+    }
+    press := TouchArea { clicked => { root.clicked(); } }
+}
+
+component Symbol inherits Path {
+    in property <int> kind;
+    in property <color> tone: #ff4258;
+    width: 20px; height: 20px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: self.tone;
+    fill: self.kind == 8 ? self.tone : transparent;
+    stroke-width: 1.8px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: self.kind == 0 ? "M6 3V15 M6 21a3 3 0 1 1 0-6a3 3 0 1 1 0 6 M18 9a3 3 0 1 1 0-6a3 3 0 1 1 0 6 M9 17Q18 16 18 9"
+        : self.kind == 1 ? "M3 11V14 M7.5 6V18 M12 2V22 M16.5 7V17 M21 10V14"
+        : self.kind == 2 ? "M6 18C-1 18 0 8 6 8 C9 -1 21 3 19 11 C25 11 24 19 19 19 M12 12V22 M8 18L12 22L16 18"
+        : self.kind == 3 ? "M4 3H13Q15 3 15 5V13Q15 15 13 15H4Q2 15 2 13V5Q2 3 4 3 M8 18V19Q8 21 10 21H19Q21 21 21 19V10Q21 8 19 8H18 M6 9L8 11L12 6.5"
+        : self.kind == 4 ? "M12 3V16M6.5 11L12 16.5L17.5 11M4 18V21H20V18"
+        : self.kind == 5 ? "M4 12H20 M14 6L20 12L14 18"
+        : self.kind == 6 ? "M5 5L19 19M19 5L5 19"
+        : self.kind == 7 ? "M4 12L10 18L21 6"
+        : "M2 17A10 10 0 0 1 22 17Z M7 9L4 4 M17 9L20 4 M7 12.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M15 12.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0";
+}
+
+component Detail inherits Rectangle {
+    in property <string> caption;
+    in property <int> kind;
+    height: max(42px, words.preferred-height);
+    Rectangle {
+        width: 38px; height: 38px;
+        x: 0; y: 1px;
+        border-width: 1px; border-color: #631125; border-radius: 12px;
+        background: @linear-gradient(133deg, #450f1c, #1d0911);
+        Symbol { kind: root.kind; }
+    }
+    words := Text {
+        width: root.width - self.x; x: 50px; y: 0;
+        text: root.caption;
+        font-weight: 500; font-size: min(16px, max(14px, root.width / 22));
+        wrap: word-wrap;
+        color: #e6dfe2;
+    }
+}
+
+// Silk is an invitation. Release history belongs to the BLD app.
+export component AlphaPanel inherits Rectangle {
+    in property <length> bottom;
+    in property <int> state;
+    in property <int> percent;
+    in property <string> status;
+    in property <bool> motion;
+    callback perform(int);
+    background: #060306;
+    private property <length> page: min(self.width, 558px);
+    private property <bool> short: (root.height - root.bottom - T.top) < 465px;
+    private property <bool> busy: root.state == 1;
+    private property <bool> disabled: root.state == 6 || root.state == 4;
+    private property <bool> pulse: false;
+    TouchArea {}
+    Timer {
+        interval: 390ms;
+        running: root.pulse;
+        triggered => { root.pulse = false; }
+    }
+    body := Flickable {
+        y: T.top + 52px;
+        width: parent.width;
+        height: max(0px, dock.y - self.y);
+        content-width: self.width;
+        content-height: story.y + story.height + 16px;
+        interactive: self.content-height > self.height;
+        property <length> limit: min(0px, self.height - self.content-height);
+        changed limit => { self.content-y = clamp(self.content-y, self.limit, 0px); }
+
+        art := Rectangle {
+            width: parent.width; height: min(root.page * 0.55, 215px, max(146px, body.height * 0.40));
+            y: 0;
+            clip: true;
+            Rectangle {
+                x: (parent.width - root.page) / 2 - root.page * 0.36; y: -parent.height * 0.57;
+                width: root.page * 1.41; height: parent.height * 1.82;
+                background: @radial-gradient(circle, #bd001b 0%, #610011 36%, #31000b9a 55%, #06030600 77%);
+            }
+            Rectangle {
+                background: @linear-gradient(180deg,#060306 0%, #06030600 24%, #06030600 61%, #060306 99%);
+            }
+            Rectangle {
+                width: root.page; x: (parent.width - self.width) / 2;
+                logo := Image {
+                    x: parent.width * 0.047;
+                    source: @image-url("alpha.webp"); image-fit: contain;
+                    width: min(parent.width * 0.445, parent.height * 0.94) * (root.pulse && root.motion ? 1.05 : 1);
+                    y: max(8px, parent.height * 0.44 - self.height / 2); height: self.width;
+                    animate width { duration: 230ms; easing: ease-out; }
+                }
+                id := Rectangle {
+                    width: min(parent.width * 0.434, (parent.height - 70px) * 2.3); x: parent.width * 0.5225;
+                    height: mark.height + 54px;
+                    y: max(8px, parent.height * 0.44 - self.height / 2);
+                    Symbol { width: 15px; height: self.width; kind: 0; x: 1px; y: 2px; }
+                    Text {
+                        x: 23px; y: 0; text: "RS ALPHA"; font-size: min(12px, parent.width / 12.6);
+                        font-weight: 800; letter-spacing: 1.6px; color: #ff6376;
+                    }
+                    mark := Image {
+                        source: @image-url("alpha-version.png"); image-fit: contain;
+                        width: parent.width; height: min(self.width * 0.43, 82px);
+                        y: 24px; opacity: root.pulse && root.motion ? 0.70 : 1;
+                        animate opacity { duration: 210ms; }
+                    }
+                    Symbol { x: 0; y: parent.height - 18px; width: 17px; height: 17px; kind: 8; }
+                    Text {
+                        x: 23px; y: parent.height - 20px;
+                        text: "Android 8+ · ARM64"; font-weight: 700;
+                        color: #fff4f6; font-size: min(14px, (parent.width - self.x) / 10.6);
+                    }
+                }
+                TouchArea { clicked => { root.pulse = true; } }
+            }
+        }
+        story := VerticalLayout {
+            y: art.height + 4px; x: (parent.width - self.width) / 2;
+            width: root.page - 40px;
+            height: self.preferred-height;
+            spacing: 16px;
+            Text {
+                text: root.state == 3 ? "Спасибо за тестирование!" : "Попробуй RS Alpha";
+                font-family: T.display-font; font-weight: 800;
+                font-size: min(26px, parent.width / 12.5);
+                color: #fff; wrap: word-wrap;
+            }
+            Text {
+                text: "YandexMusicBLD — тестовая версия RS на языке Blood. Послушай «Мою волну» и проверь, как работает плеер на твоём телефоне.";
+                color: #d8cfd5; font-size: min(16px, max(14px, parent.width / 21)); wrap: word-wrap;
+            }
+            Detail { kind: 1; caption: "Войди в аккаунт заново или выбери музыку с телефона."; }
+            Detail { kind: 2; caption: "Заметил ошибку? В настройках Alpha открой «Журнал событий» и сохрани TXT."; }
+        }
+    }
+
+    Rectangle {
+        height: T.top + 56px; y: 0;
+        background: @linear-gradient(180deg, #060306 0%, #060306 75%, #06030600 100%);
+    }
+    Text {
+        y: T.top; height: 56px;
+        text: "Обновления"; color: #fff; font-family: T.display-font;
+        font-size: min(22px, parent.width / 16); font-weight: 800;
+        vertical-alignment: center;
+    }
+    dock := Rectangle {
+        width: root.page; x: (parent.width - self.width) / 2;
+        height: (root.short ? 60px : 72px) + (root.short && root.status == "" ? 0px : max(49px, help.preferred-height + 10px));
+        y: root.height - root.bottom - self.height; background: #060306;
+        if body.content-height + body.content-y > body.height + 1px: Rectangle {
+            y: -17px; height: 17px; background: @linear-gradient(180deg,#06030600,#060306);
+        }
+        notice := Rectangle {
+            x: (parent.width - self.width) / 2; width: min(parent.width - 44px, 284px);
+            height: cta.y;
+            y: 0; visible: !root.short || root.status != "";
+            Symbol { x: 1px; width: 20px; height: 20px; kind: 3; }
+            help := Text {
+                x: 30px; width: parent.width - self.x;
+                text: root.status != "" ? root.status : "Alpha установится отдельно.\nОсновная RS останется на телефоне.";
+                color: root.state == 4 || root.state == 5 ? #ff8390 : #d1c5cb;
+                wrap: word-wrap; font-size: 14px; font-weight: 500;
+            }
+        }
+        cta := Rectangle {
+            x: T.gutter; width: parent.width - 2 * self.x;
+            height: root.short ? 48px : 56px; y: parent.height - self.height - 7px;
+            border-radius: self.height / 2; clip: true;
+            background: root.disabled ? #33151e : cta-press.pressed ? #ba0923 : @linear-gradient(117deg, #ff384a, #e00021);
+            accessible-role: button;
+            accessible-label: caption.text; accessible-enabled: !root.disabled;
+            accessible-action-default => { if !root.disabled { root.perform(root.busy ? 2 : 1); } }
+            if root.busy: Rectangle {
+                width: parent.width * root.percent / 100; x: 0; background: #64000b68;
+                animate width {duration: 110ms;}
+            }
+            Symbol {
+                x: (parent.width - caption.preferred-width - 29px) / 2;
+                tone: #fff; kind: root.busy ? 6 : root.state == 7 ? 0 : root.state == 3 ? 5 : root.state == 2 ? 7 : 4;
+            }
+            caption := Text {
+                x: (parent.width - self.preferred-width + 29px) / 2;
+                text: root.busy ? "Отменить · " + root.percent + "%" : root.state == 6 ? "Проверяем…"
+                    : root.state == 3 ? "Открыть Alpha" : root.state == 2 ? "Установить Alpha"
+                    : root.state == 7 ? "Проверить доступ" : root.state == 4 ? "Установка недоступна" : root.state == 5 ? "Скачать ещё раз" : "Скачать RS Alpha";
+                font-size: min(17px, parent.width / 15); font-weight: 800; color: #fff;
+            }
+            cta-press := TouchArea { enabled: !root.disabled; clicked => { root.perform(root.busy ? 2 : 1); } }
+        }
+    }
+}

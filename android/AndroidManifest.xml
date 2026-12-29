@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.local.yamusicrs.likes"
-    android:versionCode="31"
-    android:versionName="2.3.1">
+    android:versionCode="32"
+    android:versionName="2.3.2">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -23,6 +23,7 @@
 
     <!-- Шрифты и шейдер волны читаются из установленной Яндекс Музыки, если она есть. -->
     <queries>
+        <package android:name="app.local.yandexmusicbld" />
         <package android:name="ru.yandex.music" />
     </queries>
 

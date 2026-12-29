@@ -67,7 +67,11 @@ fn bind_diagnostics(ui: &App, enabled: bool) {
         settings::save(c);
     });
     let weak = ui.as_weak();
+    let in_alpha = std::cell::Cell::new(false);
     p.on_screen_changed(move |screen| {
+        if in_alpha.replace(screen == 11) != (screen == 11) {
+            sys::alpha_action(if screen == 11 { 0 } else { -1 });
+        }
         if let Some(ui) = weak.upgrade() {
             // Загружаем встроенную историю один раз, когда открыли обновления.
             let p = ui.global::<Prof>();
@@ -89,6 +93,7 @@ fn bind_diagnostics(ui: &App, enabled: bool) {
             8 => "Журнал",
             9 => "Настройки обновлений",
             10 => "Оптимизация",
+            11 => "RS Alpha",
             _ => "Профиль закрыт",
         });
     });

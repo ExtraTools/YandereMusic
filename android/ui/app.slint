@@ -35,14 +35,14 @@ component TabIcon inherits Rectangle {
         animate width { duration: T.settle; easing: ease-out; }
         height: 32px;
         border-radius: 16px;
-        background: root.selected ? T.accent : tap.pressed ? root.tint.with-alpha(0.14) : transparent;
+        background: root.selected ? (Prof.screen == 11 ? #f20c32 : T.accent) : tap.pressed ? root.tint.with-alpha(0.14) : transparent;
     }
     Image {
         source: root.icon;
         y: clamp((parent.height - 54px) / 2, 0px, 5px) + 4px;
         width: 24px;
         height: 24px;
-        colorize: root.selected ? #141414 : root.tint;
+        colorize: root.selected ? (Prof.screen == 11 ? #fff : #141414) : root.tint;
     }
     Text {
         y: min(39px, parent.height - self.height - 2px);
@@ -331,7 +331,7 @@ export component App inherits EdgeSwipeGuard {
         || menu.open || quality.open || devices.open || timer.open;
     // Под открытой шторкой поле поиска не должно перехватывать «Назад».
     changed sheet-open => { if root.sheet-open { root.refocus(); } }
-    out property <bool> light-status: root.light-page && Prof.screen != 5 && !root.sheet-open
+    out property <bool> light-status: root.light-page && Prof.screen != 5 && Prof.screen != 11 && !root.sheet-open
         && (!Pages.page.overlay || Prof.screen > 0 || Pages.solid-header);
     out property <bool> light-navigation: root.light-page || (!T.dark && root.sheet-open);
     private property <int> bars: (root.light-status ? 1 : 0) + (root.light-navigation ? 2 : 0);
@@ -346,7 +346,7 @@ export component App inherits EdgeSwipeGuard {
     property <bool> show-tabs: !root.on-page || root.rail || (!root.typing && root.page-space >= 64px + 16px + (root.device-list ? 220px : 64px));
     property <length> nav-height: (root.rail || !root.show-tabs ? 0px : 64px) + root.pane-bottom;
     // Оставляем место для ползунков эквалайзера и выбора файла под статусом обновления.
-    property <length> min-body: root.device-list ? 220px : Prof.screen == 5 ? 254px : Prof.screen == 4 ? (root.pane-width >= 488px ? 214px : 342px) : 80px;
+    property <length> min-body: root.device-list ? 220px : (Prof.screen == 5 || Prof.screen == 11) ? 254px : Prof.screen == 4 ? (root.pane-width >= 488px ? 214px : 342px) : 80px;
     out property <bool> show-mini: Now.has-track && root.page-space >= (root.rail || !root.show-tabs ? 0px : 64px) + 84px + root.min-body;
     private property <length> mini-width: min(root.pane-width - 24px, 680px);
     private property <length> track-column: root.wide-wave
@@ -1113,6 +1113,8 @@ export component App inherits EdgeSwipeGuard {
             : @linear-gradient(180deg, T.bg.with-alpha(0), T.bg.with-alpha(0.25) 40%, T.bg);
     }
     if root.logged-in && root.on-page && root.show-mini && !Pages.viewer-open: MiniPlayer {
+        alpha: Prof.screen == 11;
+        immersive: Prof.screen == 11;
         x: root.pane-x + (root.pane-width - self.width) / 2;
         y: root.height - root.nav-height - self.height - 6px;
         width: root.mini-width;
@@ -1124,7 +1126,7 @@ export component App inherits EdgeSwipeGuard {
         y: root.height - self.height;
         width: root.rail ? root.rail-width : root.safe-width;
         height: root.rail ? root.height : root.nav-height;
-        background: root.on-page ? (root.rail ? T.card : T.bg) : (root.rail ? #00000052 : transparent);
+        background: Prof.screen == 11 ? #060306 : root.on-page ? (root.rail ? T.card : T.bg) : (root.rail ? #00000052 : transparent);
         if root.rail: Rectangle {
             x: parent.width - 1px;
             width: 1px;
@@ -1147,7 +1149,7 @@ export component App inherits EdgeSwipeGuard {
             label: Nav.label(id);
             rail: root.rail;
             selected: id < 0 ? Nav.overflow-selected(root.tab) : root.tab == id;
-            tint: root.on-page ? (self.selected ? T.fg : T.secondary) : (self.selected ? #fff : #ffffffbf);
+            tint: root.on-page && Prof.screen != 11 ? (self.selected ? T.fg : T.secondary) : (self.selected ? #fff : #ffffffbf);
             clicked => {
                 if id < 0 {
                     Nav.open = true;

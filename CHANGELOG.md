@@ -2,6 +2,14 @@
 
 [**Скачать последнюю версию**](https://github.com/ExtraTools/YandexMusicRS/releases/latest)  ·  [Архив файлов](https://github.com/ExtraTools/YandexMusicRS/tree/releases)
 
+## [2.3.2](https://github.com/ExtraTools/YandexMusicRS/releases/tag/v2.3.2-build32)
+
+<!-- rs:android -->
+
+- В «Обновлениях» появилась кнопка Alpha. Она открывает приглашение в тестирование YandexMusicBLD и проверяет доступность APK.
+- Alpha устанавливается рядом с RS. У неё своя иконка, настройки и загрузки. Войти в аккаунт нужно отдельно.
+- Перед установкой RS проверяет размер, контрольную сумму и подпись APK. Если Alpha уже установлена, её можно открыть прямо из RS.
+
 ## [2.3.1](https://github.com/ExtraTools/YandexMusicRS/releases/tag/v2.3.1-build31)
 
 <!-- rs:all -->

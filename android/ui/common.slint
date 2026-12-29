@@ -464,12 +464,13 @@ export component WaveAction inherits Rectangle {
 
 // Единые кнопки и жесты над вкладками и внутри прокрученного плеера.
 export component MiniPlayer inherits Rectangle {
+    in property <bool> alpha;
     in property <bool> immersive;
     property <color> ink: root.immersive ? #fff : T.fg;
-    property <color> accent: root.immersive ? T.accent : T.mark;
+    property <color> accent: root.alpha ? #ff3452 : root.immersive ? T.accent : T.mark;
     property <bool> show-cover: Now.artwork && root.width >= 250px;
     property <string> byline: Now.artists != "" ? Now.artists : Now.artist;
-    property <color> base: root.immersive && !T.amoled ? #1a1a1f : T.mini;
+    property <color> base: root.alpha ? #211e24 : root.immersive && !T.amoled ? #1a1a1f : T.mini;
     // Ограничиваем яркость заливки даже для белой обложки.
     property <color> glow: T.amoled || !root.show-cover ? root.base
         : Now.bg.mix(root.base, root.immersive || T.dark
@@ -581,11 +582,11 @@ export component MiniPlayer inherits Rectangle {
             animate width { duration: T.quick; easing: ease-out; }
             height: self.width;
             border-radius: self.width / 2;
-            background: play.pressed ? T.accent-down : T.accent;
+            background: root.alpha ? (play.pressed ? #6b626e : #46444b) : (play.pressed ? T.accent-down : T.accent);
             Image {
                 width: 24px; height: 24px;
                 source: Now.playing ? Now.icons.pause : Now.icons.play;
-                colorize: #121214;
+                colorize: root.alpha ? #fff : #121214;
             }
         }
         play := TouchArea { clicked => { Now.play-pause(); } }

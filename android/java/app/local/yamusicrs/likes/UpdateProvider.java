@@ -377,6 +377,9 @@ public final class UpdateProvider extends ContentProvider {
 
     private File file(Uri uri) {
         String name = uri.getLastPathSegment();
+        if (AlphaRelease.ASSET.equals(name) && uri.getPathSegments().size() == 1) {
+            return AlphaInstall.target(getContext());
+        }
         if (name == null || !name.matches("music-[0-9]+\\.apk") || uri.getPathSegments().size() != 1) {
             throw new IllegalArgumentException("Неверный адрес APK");
         }

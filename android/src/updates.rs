@@ -83,6 +83,7 @@ pub fn bind(ui: &App, staged: bool, previous: &str, synced: Vec<Change>) {
     apply_synced(&p, synced);
     p.on_release_lines(|text| ModelRc::new(VecModel::from(history::lines(&text))));
     p.on_check_update(|| check(true));
+    p.on_alpha_action(sys::alpha_action);
     p.on_download_update(|patch| download(patch, false));
     p.on_cancel_update(cancel);
     p.on_install_ready(sys::install_ready);
@@ -369,6 +370,27 @@ fn cancel() {
         state.waiting_wifi = false;
     });
     sys::cancel_update();
+}
+
+// Independent of the stable patch and version state in UpdateProvider.
+#[no_mangle]
+pub extern "system" fn Java_app_local_yamusicrs_likes_MusicActivity_reportAlpha(
+    mut env: jni::EnvUnowned,
+    _: jni::objects::JClass,
+    value: jni::objects::JString,
+    state: i32,
+    percent: i32,
+) {
+    if let jni::Outcome::Ok(detail) = env.with_env(|env| value.try_to_string(env)).into_outcome() {
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = crate::ui_weak().and_then(|w| w.upgrade()) {
+                let p = ui.global::<Prof>();
+                p.set_alpha_status(detail.into());
+                p.set_alpha_state(state);
+                p.set_alpha_percent(percent.clamp(0, 100));
+            }
+        });
+    }
 }
 
 // Коды состояний определены в UpdateProvider.java.

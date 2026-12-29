@@ -1,3 +1,4 @@
+import { AlphaLaunch, AlphaPanel } from "alpha.slint";
 import { RateControl } from "../../shared/ui/rate_control.slint";
 import { News, NewsRow } from "../../shared/ui/news.slint";
 import { Nav } from "navigation.slint";
@@ -11,7 +12,7 @@ import { Icons, Now, Sheet, Toggle, QualityOption, AudioQualityList, WaveGlow, T
 export { ReleaseLine, ReleaseNote, VersionGlyph }
 
 export global Prof {
-    // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления, 6 память, 7 панель, 8 журнал, 9 настройки обновлений, 10 оптимизация.
+    // 0 закрыт, 1 профиль, 2 настройки, 3 качество звука, 4 эквалайзер, 5 обновления, 6 память, 7 панель, 8 журнал, 9 настройки обновлений, 10 оптимизация, 11 Alpha.
     in-out property <int> screen;
     // После перехода по ярлыку возвращаемся сразу в профиль.
     in-out property <bool> shortcut;
@@ -79,11 +80,17 @@ export global Prof {
     callback export-log();
     callback screen-changed(int);
     changed screen => {
+        if root.screen != 9 { root.alpha-settings = false; }
         if root.screen != 6 && root.screen != 10 { root.cache-from-optimization = false; }
         root.screen-changed(root.screen);
     }
     callback pick-update(bool);
     callback check-update();
+    callback alpha-action(int);
+    in property <int> alpha-state: 6;
+    in property <string> alpha-status;
+    in property <int> alpha-percent;
+    in-out property <bool> alpha-settings;
     in property <bool> checking-update;
     pure callback release-lines(string) -> [ReleaseLine];
     in property <[ReleaseNote]> history;
@@ -146,7 +153,10 @@ export global Prof {
         if root.screen == 6 && root.cache-from-optimization {
             root.cache-from-optimization = false;
             root.screen = 10;
-        } else if root.screen == 9 {
+        } else if root.screen == 9 && root.alpha-settings {
+            root.alpha-settings = false;
+            root.screen = 11;
+        } else if root.screen == 9 || root.screen == 11 {
             root.screen = 5;
         } else if root.screen >= 3 {
             root.screen = root.shortcut ? 1 : 2;
@@ -1505,14 +1515,22 @@ component UpdatePage inherits Rectangle {
                 vertical-alignment: center;
             }
         }
+        private property <length> launch-width: clamp((self.width - T.gutter * 2) * 0.323, 92px, 144px);
+        private property <bool> pair: root.idle && !root.choose && !Prof.update-ready;
+        if dock.pair: AlphaLaunch {
+            x: parent.width - T.gutter - self.width;
+            width: dock.launch-width; y: parent.height - self.height - 6px;
+            clicked => { Prof.screen = 11; }
+        }
         if root.idle || root.fetching: UpdateButton {
-            x: T.gutter; width: parent.width - 2 * self.x;
+            x: T.gutter; width: parent.width - 2 * self.x - (dock.pair ? dock.launch-width + 10px : 0px);
             y: parent.height - self.height - 6px;
             primary: !root.fetching;
             title: root.fetching ? "Отменить загрузку"
                 : Prof.update-ready ? "Установить обновление"
                 : root.has-patch ? "Скачать обновление"
                 : root.choose ? "Скачать APK · " + Prof.apk-size
+                : self.width < 190px ? (Prof.update-error ? "Повторить" : "Проверить")
                 : Prof.update-error ? "Повторить проверку"
                 : Prof.update-current ? "Проверить ещё раз" : "Проверить обновления";
             clicked => {
@@ -1797,12 +1815,25 @@ export component ProfileScreens inherits Rectangle {
         bottom: root.bottom;
     }
     // Возврат из настроек не сбрасывает прокрутку и раскрытые описания.
-    if Prof.screen == 5 || Prof.screen == 9: UpdatePage {
+    if Prof.screen == 5 || Prof.screen == 9 || Prof.screen == 11: UpdatePage {
         visible: Prof.screen == 5;
         motion: root.animate-updates && (!Prof.saving || Prof.allow-motion);
         bottom: root.bottom;
     }
     if Prof.screen == 9: UpdateSettings { bottom: root.bottom; }
+    if Prof.screen == 11: AlphaPanel {
+        bottom: root.bottom;
+        motion: root.animate-updates && (!Prof.saving || Prof.allow-motion);
+        state: Prof.alpha-state;
+        status: Prof.alpha-status;
+        percent: Prof.alpha-percent;
+        perform(action) => { Prof.alpha-action(action); }
+        BackArrow { ink: #fff; x: 4px; y: T.top + 4px; clicked => { Prof.back(); } }
+        UpdateIcon {
+            x: root.width - 52px; y: T.top + 4px;
+            clicked => { Prof.alpha-settings = true; Prof.screen = 9; }
+        }
+    }
     if Prof.screen == 4: EqPage {
         icons: root.icons;
         bottom: root.bottom;

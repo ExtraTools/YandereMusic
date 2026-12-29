@@ -223,6 +223,13 @@ pub fn restore_update() -> bool {
     }).is_some()
 }
 
+pub fn alpha_action(action: i32) {
+    with_env(|env, activity| {
+        env.call_method(activity, jni_str!("alphaAction"), jni_sig!("(I)V"), &[JValue::Int(action)])?;
+        Ok(())
+    });
+}
+
 pub fn install_ready() {
     with_env(|env, activity| {
         env.call_method(activity, jni_str!("installReady"), jni_sig!("()V"), &[])?;
