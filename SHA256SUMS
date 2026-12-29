@@ -126,3 +126,7 @@ e71bc06c603aaa0294405356c59a8e7e82bab5e1497949a1910832aeb6c70758  tools/Music-2.
 89d339d5c2d56965a6f8cc777f7c65dd243c02801d16c1ca7ff401d2efa4832f  windows/2.3.1/YandexMusicRS-2.3.1-Windows-x64-Portable.zip
 fee349a4a715f76c14e0de1b556a0eb15b8d6bb26718f8edde2d69499efe2ecd  windows/2.3.1/YandexMusicRS-2.3.1-Windows-x64-Setup.exe
 1115347c1d3f7ed2fa5b1684ec3f882d3c7f0d96c1fa33385f753bb386c7f3d3  windows/2.3.1/yamusic-rs.exe
+3ca6d60acd83965c26efce95f98fdf4c5f6adc106b6763a6971c037c91ed5e75  apk/Music-2.3.2-build32-arm64.apk
+25d448f44afe94ddd1e49af2f1d0fb1fcf9f219cf6658f563bdaef6ac01f95b9  patches/Music-2.3.1-to-2.3.2-arm64.ympatch
+43ac2c883070e7cd919d0a5606984e2dd070d81a6605ef1a26d080fa82be6d80  tools/Music-2.3.1-to-2.3.2.jar
+f22c832c204d85d8489716ca9a588acac9213d8b77edbc8229c022f235f7a6f1  sources/YandexMusicRS-2.3.2-build32-source.zip
